@@ -6,12 +6,10 @@ use std::io;
 
 pub mod vfs;
 
+/// Simulated filesystem for store tests. Enable `test-support` to use it from another crate.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "tests/sim.rs"]
 pub mod sim;
-#[cfg(any(test, feature = "test-support"))]
-#[path = "tests/testkit.rs"]
-pub mod testkit;
 
 #[cfg(test)]
 mod tests;
