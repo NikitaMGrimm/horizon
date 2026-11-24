@@ -553,6 +553,10 @@ impl SimVfs {
             .0
             .store(operations as i64, std::sync::atomic::Ordering::SeqCst);
     }
+    pub(crate) fn restore_power(&self) {
+        debug_assert!(!self.power_lost());
+        self.lose_power_after(Power::ALWAYS as u64);
+    }
     /// Whether the machine has stopped.
     pub fn power_lost(&self) -> bool {
         self.power.0.load(std::sync::atomic::Ordering::SeqCst) <= 0

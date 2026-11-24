@@ -1,3 +1,8 @@
+mod crash_controls;
+mod fault_controls;
+
+pub(crate) use fault_controls::{Defect, reference_factory};
+
 use std::{
     io,
     path::{Path, PathBuf},

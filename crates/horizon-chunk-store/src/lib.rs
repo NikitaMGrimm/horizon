@@ -4,7 +4,16 @@
 //! the real filesystem and a simulated drive.
 use std::io;
 
+pub mod sector;
 pub mod vfs;
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "tests/faultkit.rs"]
+pub mod faultkit;
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "tests/testkit.rs"]
+pub mod testkit;
 
 /// Simulated filesystem for store tests. Enable `test-support` to use it from another crate.
 #[cfg(any(test, feature = "test-support"))]
