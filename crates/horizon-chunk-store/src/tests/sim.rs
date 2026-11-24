@@ -6,7 +6,7 @@
 //! the filesystem a power loss could leave behind:
 //!
 //! - each 512-byte sector independently keeps one of its versions since the last sync,
-//!   including the synced version; the file length may stay synced or become current;
+//!   including the synced version; the file length may be any length since the last sync;
 //! - creations, renames and removals not followed by `sync_dir` survive only as a prefix
 //!   of the order they were made in.
 //!
@@ -16,7 +16,7 @@
 //! Faults other than power loss are off by default. [`SimVfs::set_faults`] makes chosen
 //! operations fail with a full disk or an I/O error (at the Nth operation, at random, or
 //! once a space budget is used up), see [`FaultPlan`]. A failed sync is modelled on
-//! Linux's behaviour after a writeback error: each change since the last sync either
+//! Linux's behaviour after a writeback error: each changed sector or length either
 //! reached the disk or is lost for good, the error is reported once, and the next sync
 //! succeeds without bringing the lost changes back. The lost changes stay visible to
 //! reads (the page cache still holds them) unless the plan evicts them.
@@ -64,16 +64,23 @@ impl FileState {
         if self.pending.is_empty() {
             return image;
         }
-        if rng.chance(50) {
-            let final_len = self
-                .pending
-                .iter()
-                .fold(image.len(), |len, change| match change {
-                    Pending::Write { offset, data } => len.max(*offset as usize + data.len()),
-                    Pending::SetLen(len) => *len as usize,
-                });
-            image.resize(final_len, 0);
+        let mut len = image.len();
+        let mut crash_len = len;
+        let mut lengths_seen = 1;
+        for change in &self.pending {
+            let next = match change {
+                Pending::Write { offset, data } => len.max(*offset as usize + data.len()),
+                Pending::SetLen(len) => *len as usize,
+            };
+            if next != len {
+                lengths_seen += 1;
+                if rng.below(lengths_seen) == 0 {
+                    crash_len = next;
+                }
+                len = next;
+            }
         }
+        image.resize(crash_len, 0);
         let mut latest = self.durable.clone();
         let mut seen = vec![1; image.len().div_ceil(SECTOR)];
         for change in &self.pending {
@@ -204,14 +211,25 @@ impl VFile for SimFile {
             if self.faults.keeps_pending() {
                 return Err(fault);
             }
-            // A writeback error: each change reached the disk or is gone for good. Either
-            // way it is no longer pending, so the next sync has nothing to retry.
+            // Resolved changes are no longer pending, so the next sync has nothing to retry.
             for change in state.pending.drain(..) {
-                if self.faults.lands() {
-                    match change {
-                        Pending::Write { offset, data } => apply(&mut state.durable, offset, &data),
-                        Pending::SetLen(len) => state.durable.resize(len as usize, 0),
+                match change {
+                    Pending::Write { mut offset, data } => {
+                        let mut remaining = data.as_slice();
+                        while !remaining.is_empty() {
+                            let len = remaining.len().min(SECTOR - offset as usize % SECTOR);
+                            let (sector, rest) = remaining.split_at(len);
+                            if self.faults.lands() {
+                                apply(&mut state.durable, offset, sector);
+                            }
+                            offset += len as u64;
+                            remaining = rest;
+                        }
                     }
+                    Pending::SetLen(len) if self.faults.lands() => {
+                        state.durable.resize(len as usize, 0);
+                    }
+                    Pending::SetLen(_) => {}
                 }
             }
             if self.faults.evicts() {
@@ -285,9 +303,11 @@ pub struct FaultPlan {
     /// The disk holds this many bytes of file contents: a write or `set_len` that would
     /// grow the files past it fails with `StorageFull`, whatever `ops` says. Shrinking or
     /// removing files gives space back; [`SimVfs::set_space`] raises it.
+    /// Space is freed at unlink, not at last close, so the full-disk campaign does not
+    /// cover ENOSPC caused by open replaced files.
     pub space: Option<u64>,
-    /// After a failed sync, the chance in percent that each unsynced change reached the
-    /// disk; the others are lost for good.
+    /// After a failed sync, the chance in percent that each unsynced sector write,
+    /// explicit length change or directory change reached disk; the others are lost.
     pub sync_lands: u8,
     /// After a failed sync, reads see the disk again: the lost changes vanish from the
     /// page cache too.
@@ -843,6 +863,25 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_can_keep_an_intermediate_file_length() {
+        let vfs = with_world();
+        let path = Path::new("/w/a");
+        let file = vfs.open(path, true).unwrap();
+        vfs.sync_dir(Path::new("/w")).unwrap();
+        file.sync().unwrap();
+        file.set_len(4096).unwrap();
+        file.write_at(&[1; 4096], 4096).unwrap();
+
+        let lengths: BTreeSet<_> = (0..128)
+            .map(|seed| {
+                let after = vfs.crash(Crash::Random, &mut Rng::new(seed));
+                after.open(path, false).unwrap().len().unwrap()
+            })
+            .collect();
+        assert_eq!(lengths, BTreeSet::from([0, 4096, 8192]));
+    }
+
+    #[test]
     fn a_crash_can_tear_a_write_and_keep_a_later_write() {
         let vfs = with_world();
         let dir = Path::new("/w");
@@ -1112,6 +1151,44 @@ mod tests {
                 .unwrap();
             assert_eq!(&buf, b"old");
         }
+    }
+
+    #[test]
+    fn a_failed_sync_tears_at_absolute_sector_boundaries() {
+        let mut torn = false;
+        for seed in 0..32 {
+            let vfs = with_world();
+            let path = Path::new("/w/a");
+            let file = vfs.open(path, true).unwrap();
+            vfs.sync_dir(Path::new("/w")).unwrap();
+            file.set_len((2 * SECTOR) as u64).unwrap();
+            file.sync().unwrap();
+            let offset = (SECTOR - 1) as u64;
+            file.write_at(&[1, 2], offset).unwrap();
+            vfs.set_faults(FaultPlan {
+                ops: Op::Sync.bit(),
+                nth: 1,
+                repeat: 1,
+                evict: true,
+                seed,
+                ..FaultPlan::NONE
+            });
+            assert!(file.sync().is_err());
+            let mut resolved = [0; 2];
+            assert_eq!(file.read_at(&mut resolved, offset).unwrap(), 2);
+            torn |= matches!(resolved, [1, 0] | [0, 2]);
+
+            file.sync().unwrap();
+            let after = vfs.crash(Crash::LoseAll, &mut Rng::new(seed));
+            let mut recovered = [0; 2];
+            let reopened = after.open(path, false).unwrap();
+            assert_eq!(reopened.read_at(&mut recovered, offset).unwrap(), 2);
+            assert_eq!(recovered, resolved);
+        }
+        assert!(
+            torn,
+            "no failed sync split the write at the sector boundary"
+        );
     }
 
     #[test]

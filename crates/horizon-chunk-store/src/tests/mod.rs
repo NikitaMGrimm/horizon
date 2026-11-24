@@ -27,6 +27,74 @@ fn real_vfs_syncs_every_new_directory_parent() -> io::Result<()> {
 }
 
 #[test]
+fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    struct PausedSync {
+        vfs: RealVfs,
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Vfs for PausedSync {
+        fn open(&self, path: &Path, create: bool) -> io::Result<Arc<dyn VFile>> {
+            self.vfs.open(path, create)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.vfs.exists(path)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            self.vfs.remove(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.vfs.rename(from, to)
+        }
+        fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+            self.vfs.list(dir)
+        }
+        fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+            self.vfs.create_dir_all(dir)
+        }
+        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            self.vfs.sync_dir(dir)
+        }
+    }
+
+    let temp = tempfile::tempdir()?;
+    let dir = &temp.path().join("world");
+    let (entered, in_sync) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    let (started, starting) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    thread::scope(|scope| {
+        let creator = scope.spawn(move || {
+            PausedSync {
+                vfs: RealVfs::new(SyncMode::Full),
+                entered,
+                release: Mutex::new(release),
+            }
+            .create_dir_all_durable(dir)
+        });
+        in_sync.recv().unwrap();
+        scope.spawn(move || {
+            started.send(()).unwrap();
+            let result = RealVfs::new(SyncMode::Full).create_dir_all_durable(dir);
+            finished.send(result).unwrap();
+        });
+        starting.recv().unwrap();
+        let early = done.recv_timeout(Duration::from_secs(1));
+        resume.send(()).unwrap();
+        creator.join().unwrap()?;
+        assert!(
+            matches!(early, Err(mpsc::RecvTimeoutError::Timeout)),
+            "the second mkdir returned before the parent sync: {early:?}"
+        );
+        done.recv().unwrap()
+    })
+}
+
+#[test]
 fn real_vfs_reads_and_writes_at_offsets() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let vfs = RealVfs::new(SyncMode::Full);
@@ -80,10 +148,11 @@ fn real_vfs_sync_checks_the_directory() -> io::Result<()> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Defect {
+pub(crate) enum Defect {
     None,
     SyncOnlyOnDrop,
     WrongBytesOnReadFault,
+    StaleVersionOnReadFault,
 }
 
 struct ReferenceStore {
@@ -99,6 +168,7 @@ struct ReferenceStore {
 struct ReferenceBoot {
     records: RwLock<BTreeMap<Key, Vec<u8>>>,
     dirty: Mutex<BTreeSet<Key>>,
+    previous: RwLock<BTreeMap<Key, Vec<u8>>>,
 }
 
 impl ReferenceBoot {
@@ -137,17 +207,21 @@ impl ReferenceBoot {
         Ok(Self {
             records: RwLock::new(records),
             dirty: Mutex::default(),
+            previous: RwLock::default(),
         })
     }
 }
 
-fn reference_factory(
+pub(crate) fn reference_factory(
     defect: Defect,
 ) -> impl Fn(Arc<dyn Vfs>, &Path) -> io::Result<Box<dyn RecordStore>> {
     let cache = Mutex::new(None::<(Weak<dyn Vfs>, Arc<ReferenceBoot>)>);
     move |vfs, root| {
         vfs.create_dir_all_durable(root)?;
-        let probe = if defect == Defect::WrongBytesOnReadFault {
+        let probe = if matches!(
+            defect,
+            Defect::WrongBytesOnReadFault | Defect::StaleVersionOnReadFault
+        ) {
             Some(vfs.open(&root.join("read-probe"), true)?)
         } else {
             None
@@ -175,11 +249,17 @@ fn reference_factory(
 impl RecordStore for ReferenceStore {
     fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>> {
         let mut value = self.boot.records.read().unwrap().get(&key).cloned();
-        if let Some(byte) = value.as_mut().and_then(|bytes| bytes.last_mut())
+        if value.is_some()
             && let Some(probe) = &self.probe
             && probe.read_at(&mut [0], 0).is_err()
         {
-            *byte ^= 1;
+            if self.defect == Defect::StaleVersionOnReadFault {
+                if let Some(previous) = self.boot.previous.read().unwrap().get(&key) {
+                    return Ok(Some(previous.clone()));
+                }
+            } else if let Some(byte) = value.as_mut().and_then(|bytes| bytes.last_mut()) {
+                *byte ^= 1;
+            }
         }
         Ok(value)
     }
@@ -188,6 +268,15 @@ impl RecordStore for ReferenceStore {
         let mut dirty = self.boot.dirty.lock().unwrap();
         let mut records = self.boot.records.write().unwrap();
         for &(key, value) in batch {
+            if self.defect == Defect::StaleVersionOnReadFault
+                && let Some(previous) = records.get(&key)
+            {
+                self.boot
+                    .previous
+                    .write()
+                    .unwrap()
+                    .insert(key, previous.clone());
+            }
             if let Some(value) = value {
                 records.insert(key, value.to_vec());
             } else {

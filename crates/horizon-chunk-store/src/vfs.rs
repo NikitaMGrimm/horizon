@@ -4,7 +4,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -70,9 +70,12 @@ pub trait Vfs: Send + Sync {
     /// directory's name is volatile until its parent is synced.
     fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
     /// Create directories and sync the parents of the new directories, outermost
-    /// first. After an error, already present names are not proof of durability;
-    /// sync their parents explicitly before relying on them.
+    /// first. This helper serializes its callers across VFS instances so one cannot
+    /// return while another is still syncing newly created parents. After an error,
+    /// already present names are not proof of durability; sync their parents explicitly.
     fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
+        static CREATE: Mutex<()> = Mutex::new(());
+        let _guard = CREATE.lock().unwrap_or_else(|err| err.into_inner());
         for name in self.create_dir_all(dir)? {
             self.sync_dir(parent_dir(&name))?;
         }

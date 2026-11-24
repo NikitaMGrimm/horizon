@@ -449,11 +449,20 @@ impl Run<'_> {
     }
 
     fn check_live_read(&mut self, history: &History, key: Key, got: &Option<Vec<u8>>) {
-        if history.versions[&key].contains(got) {
-            return;
-        }
+        let found = history.versions[&key]
+            .iter()
+            .rposition(|value| value == got);
+        let synced = history.synced.get(&key).copied();
         let report = &mut self.report.crash;
-        if let Some(bytes) = got {
+        if let Some(found) = found {
+            if let Some(synced) = synced.filter(|&synced| found < synced) {
+                report.lost_durable += 1;
+                report.note(
+                    self.seed,
+                    format!("{key:?}: version {found} read in the live read, version {synced} was synced"),
+                );
+            }
+        } else if let Some(bytes) = got {
             report.garbage += 1;
             report.note(
                 self.seed,
@@ -462,7 +471,7 @@ impl Run<'_> {
                     bytes.len()
                 ),
             );
-        } else if history.synced.contains_key(&key) {
+        } else if synced.is_some() {
             report.lost_durable += 1;
             report.note(
                 self.seed,
@@ -513,6 +522,47 @@ impl Run<'_> {
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn live_read_rejects_a_version_older_than_the_last_sync() {
+    use crate::tests::{Defect, reference_factory};
+
+    let vfs = Arc::new(SimVfs::new());
+    let factory = reference_factory(Defect::StaleVersionOnReadFault);
+    let store = factory(vfs.clone(), Path::new("/world")).unwrap();
+    let key = Key::chunk(0, 0);
+    let mut history = History::default();
+    for version in [b"old", b"new"] {
+        store.write(&[(key, Some(version))]).unwrap();
+        history.wrote(key, Some(version.to_vec()));
+    }
+    store.sync().unwrap();
+    history.synced_all();
+    vfs.set_faults(FaultPlan {
+        ops: Op::Read.bit(),
+        nth: 1,
+        repeat: 1,
+        ..FaultPlan::NONE
+    });
+    let mut report = FaultReport::default();
+    let mut run = Run {
+        seed: 0,
+        report: &mut report,
+        vfs,
+    };
+    let mut inst = Instance::default();
+    let Outcome::Ok(got) = run.op("read", &mut inst, || store.read(key)) else {
+        panic!("the broken store did not return stale bytes");
+    };
+    assert!(inst.faulted);
+    assert_eq!(got.as_deref(), Some(b"old".as_slice()));
+    run.check_live_read(&history, key, &got);
+    run.observe(&*store, &mut history, &[key], "after a live read");
+    assert_eq!(store.read(key).unwrap().as_deref(), Some(b"new".as_slice()));
+    assert_eq!(report.crash.lost_durable, 1, "{report}");
+    assert_eq!(report.crash.garbage, 0, "{report}");
 }
 
 /// Drop a store without letting a panic in its `Drop` end the campaign.
