@@ -96,6 +96,9 @@ lets it take `horizon-client-lib` until the types it needs move down, and only e
 What makes vanilla nicer to change, port and run, with no Horizon branding and no address of its own. It is the
 public API that mods, desktop-class ports and the Horizon layer build on.
 
+`horizon-chunk-store` is the file and record interface for the opt-in native chunk store. It sits
+outside `horizon-client`. Only `horizon-game` will link it through the save backend when enabled.
+
 - **Belongs:** the mod API and mod formats, the native mod host, the shader API and pack formats beyond vanilla
   (OptiFine, Polytone, `shaders/`), HDR, controllers, splitscreen, replay recording and playback, the HUD widget
   framework, UI pages and the settings system, agent control (`horizon-ctl`, MCP), the dedicated server's anticheat and chat
