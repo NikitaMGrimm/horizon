@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// Opens (or creates) a store in a folder of a filesystem.
@@ -212,38 +212,45 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
 
     // Readers run while a writer overwrites: each read is one whole version of its key.
     let keys: Vec<Key> = (0..64).map(|i| Key::new(kind, 200 + i, 200)).collect();
+    let mut initial = Vec::with_capacity(keys.len());
     for &key in &keys {
-        io_err("seed", store.write(&[(key, Some(&record(key, 0, 3000)))]))?;
+        let value = record(key, 0, 3000);
+        io_err("seed", store.write(&[(key, Some(&value))]))?;
+        initial.push(vec![value]);
     }
+    let submitted = Mutex::new(initial);
     let stop = std::sync::atomic::AtomicBool::new(false);
     let result: Result<(), String> = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..4)
             .map(|t| {
-                let (store, keys, stop) = (&store, &keys, &stop);
+                let (store, keys, submitted, stop) = (&store, &keys, &submitted, &stop);
                 scope.spawn(move || -> Result<(), String> {
                     let mut rng = Rng::new(t);
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        let key = keys[rng.below(keys.len() as u64) as usize];
+                    loop {
+                        let index = rng.below(keys.len() as u64) as usize;
+                        let key = keys[index];
                         let Some(got) = io_err("concurrent read", store.read(key))? else {
                             return fail(format!("{key:?} vanished under a reader"));
                         };
-                        if got.len() < 17 {
-                            return fail(format!("{key:?}: a reader got a short record"));
+                        if !submitted.lock().unwrap()[index].contains(&got) {
+                            return fail(format!(
+                                "{key:?}: a reader got bytes never submitted for this key"
+                            ));
                         }
-                        let version = u32::from_le_bytes(got[9..13].try_into().unwrap());
-                        if got != record(key, version, got.len()) {
-                            return fail(format!("{key:?}: a reader got a damaged record"));
+                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(());
                         }
                     }
-                    Ok(())
                 })
             })
             .collect();
         let mut rng = Rng::new(7);
         let mut written = Ok(());
         for version in 1..300u32 {
-            let key = keys[rng.below(keys.len() as u64) as usize];
+            let index = rng.below(keys.len() as u64) as usize;
+            let key = keys[index];
             let value = record(key, version, 500 + rng.below(8000) as usize);
+            submitted.lock().unwrap()[index].push(value.clone());
             if let Err(e) = store.write(&[(key, Some(&value))]) {
                 written = Err(format!("concurrent write: {e}"));
                 break;
@@ -271,11 +278,11 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
 pub struct CrashReport {
     pub runs: u64,
     pub crashes: u64,
-    /// The store did not open after a crash.
+    /// A store operation failed outside a power loss.
     pub unrecoverable: u64,
     /// A record that had been synced came back as an older version, or was gone.
     pub lost_durable: u64,
-    /// A read returned bytes that are no version ever written for that key.
+    /// A read returned unwritten bytes, or the store listed a key that could not survive.
     pub garbage: u64,
     /// A read failed. For a synced record this is data loss that the store detected.
     pub unreadable_durable: u64,
@@ -363,8 +370,8 @@ impl CrashPlan {
 }
 
 /// Random writes, syncs, reopens and maintenance over `seeds`, with three power losses
-/// in each run, and a check of everything the store returns after each. Deterministic
-/// per seed.
+/// in each run, and a check of everything the store returns after each. The factory
+/// gets a fresh nested path and is responsible for creating it durably. Deterministic per seed.
 pub fn crash_check(
     factory: Factory,
     kinds: &[u8],
@@ -372,7 +379,7 @@ pub fn crash_check(
     plan: CrashPlan,
 ) -> CrashReport {
     let mut report = CrashReport::default();
-    let root = Path::new("/world");
+    let root = Path::new("/saves/world");
     for seed in seeds {
         report.runs += 1;
         let mut rng = Rng::new(seed);
@@ -475,7 +482,7 @@ pub fn crash_check(
                                 match recover(factory, &mut vfs, root, plan, &mut rng) {
                                     Ok(store) => {
                                         report.crashes += 1;
-                                        verify(&*store, &mut history, &mut report, seed);
+                                        verify(&*store, kinds, &mut history, &mut report, seed);
                                         store
                                     }
                                     Err(e) => {
@@ -505,7 +512,7 @@ pub fn crash_check(
                     break 'run;
                 }
             };
-            verify(&*store, &mut history, &mut report, seed);
+            verify(&*store, kinds, &mut history, &mut report, seed);
         }
     }
     report
@@ -539,8 +546,48 @@ fn cut_power(vfs: &SimVfs, how: Crash, rng: &mut Rng) -> Arc<SimVfs> {
     Arc::new(vfs.crash(how, rng))
 }
 
-/// Read every key ever written and judge what comes back against its history.
-fn verify(store: &dyn RecordStore, history: &mut History, report: &mut CrashReport, seed: u64) {
+/// Check recovered keys and read the exercised regions before advancing the history.
+fn verify(
+    store: &dyn RecordStore,
+    kinds: &[u8],
+    history: &mut History,
+    report: &mut CrashReport,
+    seed: u64,
+) {
+    for &kind in kinds {
+        match store.keys(kind) {
+            Ok(listed) => {
+                for key in listed {
+                    let can_survive = history.versions.get(&key).is_some_and(|versions| {
+                        let first = history.synced.get(&key).copied().unwrap_or(0);
+                        versions[first..].iter().any(Option::is_some)
+                    });
+                    if key.kind != kind || !can_survive {
+                        report.garbage += 1;
+                        report.note(seed, format!("keys({kind}) listed unexpected key {key:?}"));
+                    }
+                }
+            }
+            Err(e) => {
+                report.unrecoverable += 1;
+                report.note(seed, format!("keys({kind}) failed after a crash: {e}"));
+            }
+        }
+    }
+    let regions: BTreeSet<_> = history
+        .versions
+        .keys()
+        .map(|key| (key.kind, key.x.div_euclid(32), key.z.div_euclid(32)))
+        .collect();
+    for (kind, region_x, region_z) in regions {
+        for slot in 0..1024 {
+            let key = Key::new(kind, region_x * 32 + slot % 32, region_z * 32 + slot / 32);
+            if !history.versions.contains_key(&key) && matches!(store.read(key), Ok(Some(_))) {
+                report.garbage += 1;
+                report.note(seed, format!("{key:?}: recovered a never-written slot"));
+            }
+        }
+    }
     let keys: Vec<Key> = history.versions.keys().copied().collect();
     for key in keys {
         let versions = &history.versions[&key];

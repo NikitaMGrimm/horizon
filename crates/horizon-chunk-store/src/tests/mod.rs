@@ -8,7 +8,7 @@ use std::{
 use crate::{
     KIND_CHUNK, KIND_ENTITIES, Key, RecordStore, StoreStats, Write,
     sim::Crash,
-    testkit::{CrashPlan, conformance, crash_check},
+    testkit::{CrashPlan, conformance, crash_check, record},
     vfs::{RealVfs, SyncMode, VFile, Vfs, WriteClass, read_exact_at},
 };
 
@@ -150,6 +150,10 @@ fn real_vfs_sync_checks_the_directory() -> io::Result<()> {
 enum Defect {
     None,
     SyncOnlyOnDrop,
+    SyncImmediateParent,
+    ListPhantomAfterCrash,
+    ReadPhantomAfterCrash,
+    UnwrittenConcurrentVersion,
 }
 
 struct ReferenceStore {
@@ -157,6 +161,7 @@ struct ReferenceStore {
     root: PathBuf,
     boot: Arc<ReferenceBoot>,
     defect: Defect,
+    recovered: bool,
 }
 
 /// The reference store's cache survives a handle reopen, but not a drive reboot.
@@ -211,9 +216,17 @@ fn reference_factory(
 ) -> impl Fn(Arc<dyn Vfs>, &Path) -> io::Result<Box<dyn RecordStore>> {
     let cache = Mutex::new(None::<(Weak<dyn Vfs>, Arc<ReferenceBoot>)>);
     move |vfs, root| {
-        vfs.create_dir_all_durable(root)?;
+        if defect == Defect::SyncImmediateParent {
+            vfs.create_dir_all(root)?;
+            vfs.sync_dir(root.parent().unwrap())?;
+        } else {
+            vfs.create_dir_all_durable(root)?;
+        }
         let mut cache = cache.lock().unwrap();
         let drive = Arc::downgrade(&vfs);
+        let recovered = cache
+            .as_ref()
+            .is_some_and(|(cached, _)| !drive.ptr_eq(cached));
         let boot = match &*cache {
             Some((cached, boot)) if drive.ptr_eq(cached) => boot.clone(),
             _ => {
@@ -227,12 +240,23 @@ fn reference_factory(
             root: root.to_owned(),
             boot,
             defect,
+            recovered,
         }))
     }
 }
 
 impl RecordStore for ReferenceStore {
     fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>> {
+        if (self.defect == Defect::ReadPhantomAfterCrash
+            && self.recovered
+            && key == Key::new(KIND_CHUNK, 0, 3))
+            || (self.defect == Defect::UnwrittenConcurrentVersion
+                && key.kind == KIND_CHUNK
+                && key.z == 200
+                && (200..264).contains(&key.x))
+        {
+            return Ok(Some(record(key, u32::MAX, 3000)));
+        }
         Ok(self.boot.records.read().unwrap().get(&key).cloned())
     }
 
@@ -258,7 +282,7 @@ impl RecordStore for ReferenceStore {
     }
 
     fn keys(&self, kind: u8) -> io::Result<Vec<Key>> {
-        Ok(self
+        let mut keys: Vec<_> = self
             .boot
             .records
             .read()
@@ -266,7 +290,11 @@ impl RecordStore for ReferenceStore {
             .keys()
             .filter(|key| key.kind == kind)
             .copied()
-            .collect())
+            .collect();
+        if self.defect == Defect::ListPhantomAfterCrash && self.recovered && kind == KIND_ENTITIES {
+            keys.push(Key::new(kind, 0, 64));
+        }
+        Ok(keys)
     }
 
     fn stats(&self) -> io::Result<StoreStats> {
@@ -336,4 +364,69 @@ fn crash_campaign_detects_lost_synced_records() {
     let report = crash_check(&broken, &kinds, 0..4, plan);
     eprintln!("sync only on Drop: {report}");
     assert!(!report.safe() && report.lost_durable > 0, "{report}");
+}
+
+#[test]
+fn crash_campaign_detects_phantom_records() {
+    let plan = CrashPlan {
+        how: Crash::LoseAll,
+        mid_operation: false,
+        ..CrashPlan::HARSH
+    };
+    for (defect, expected) in [
+        (Defect::ListPhantomAfterCrash, "listed unexpected key"),
+        (
+            Defect::ReadPhantomAfterCrash,
+            "recovered a never-written slot",
+        ),
+    ] {
+        let report = crash_check(
+            &reference_factory(defect),
+            &[KIND_CHUNK, KIND_ENTITIES],
+            0..1,
+            plan,
+        );
+        eprintln!("phantom records: {report}; {:?}", report.examples);
+        assert!(!report.safe() && report.garbage == report.crashes && report.crashes > 0);
+        assert!(
+            report
+                .examples
+                .iter()
+                .any(|example| example.contains(expected))
+        );
+    }
+}
+
+#[test]
+fn crash_campaign_detects_unsynced_ancestor() {
+    let plan = CrashPlan {
+        how: Crash::LoseAll,
+        mid_operation: false,
+        sync_each_write: true,
+    };
+    let report = crash_check(
+        &reference_factory(Defect::SyncImmediateParent),
+        &[KIND_CHUNK],
+        0..1,
+        plan,
+    );
+    eprintln!(
+        "sync only immediate parent: {report}; {:?}",
+        report.examples
+    );
+    assert!(!report.safe() && report.lost_durable > 0, "{report}");
+}
+
+#[test]
+fn conformance_detects_unwritten_concurrent_version() {
+    let error = conformance(
+        &reference_factory(Defect::UnwrittenConcurrentVersion),
+        &[KIND_CHUNK],
+    )
+    .unwrap_err();
+    eprintln!("unwritten concurrent version: {error}");
+    assert!(
+        error.contains("a reader got bytes never submitted for this key"),
+        "{error}"
+    );
 }
