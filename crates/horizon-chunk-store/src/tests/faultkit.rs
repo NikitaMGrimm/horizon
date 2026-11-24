@@ -353,7 +353,6 @@ impl Run<'_> {
                 if fired {
                     self.report.reported += 1;
                     inst.faulted = true;
-                    self.acknowledged.clear();
                 } else if inst.cleared {
                     self.report.refused_after_clear += 1;
                     inst.refused = true;
@@ -404,11 +403,10 @@ impl Run<'_> {
                             self.seed,
                             format!("{key:?}: synced record unreadable {what}: {e}"),
                         );
+                        history.synced.remove(&key);
                     } else {
                         report.unreadable_unsynced += 1;
                     }
-                    // Any version, or an error, from now on.
-                    history.synced.remove(&key);
                 }
                 Ok(Ok(got)) => {
                     let found = versions.iter().rposition(|v| *v == got);
@@ -814,7 +812,10 @@ pub fn fault_check(
                                 run.observe(&*store, &mut history, &keys, "after maintenance");
                             }
                         }
-                        Outcome::Failed(..) => {
+                        Outcome::Failed(_, fired) => {
+                            if fired {
+                                run.acknowledged.clear();
+                            }
                             let keys = all_keys(&history);
                             run.observe(&*store, &mut history, &keys, "after failed maintenance");
                         }
