@@ -153,6 +153,7 @@ pub(crate) enum Defect {
     SyncOnlyOnDrop,
     WrongBytesOnReadFault,
     StaleVersionOnReadFault,
+    RollbackWriteOnSyncAfterFault,
 }
 
 struct ReferenceStore {
@@ -161,6 +162,7 @@ struct ReferenceStore {
     boot: Arc<ReferenceBoot>,
     defect: Defect,
     probe: Option<Arc<dyn VFile>>,
+    sync_failed: Mutex<bool>,
 }
 
 /// The reference store's cache survives a handle reopen, but not a drive reboot.
@@ -242,6 +244,7 @@ pub(crate) fn reference_factory(
             boot,
             defect,
             probe,
+            sync_failed: Mutex::default(),
         }))
     }
 }
@@ -291,7 +294,22 @@ impl RecordStore for ReferenceStore {
         if self.defect == Defect::SyncOnlyOnDrop {
             return Ok(());
         }
-        self.flush()
+        if self.defect != Defect::RollbackWriteOnSyncAfterFault {
+            return self.flush();
+        }
+        let mut sync_failed = self.sync_failed.lock().unwrap();
+        if *sync_failed {
+            let mut dirty = self.boot.dirty.lock().unwrap();
+            if !dirty.is_empty() {
+                let disk = ReferenceBoot::load(&*self.vfs, &self.root)?;
+                *self.boot.records.write().unwrap() = disk.records.into_inner().unwrap();
+                dirty.clear();
+                *sync_failed = false;
+            }
+        }
+        let result = self.flush();
+        *sync_failed |= result.is_err();
+        result
     }
 
     fn keys(&self, kind: u8) -> io::Result<Vec<Key>> {

@@ -17,15 +17,15 @@
 //!
 //! After a failed write the store may hold either version of each key it touched. What
 //! a read then returns is what a later successful sync must make durable: the oracle
-//! reads the keys back after every failed operation and takes what it sees as the
-//! newest version.
+//! reads the keys back to resolve ambiguous writes. Readback cannot replace an
+//! acknowledged write with an older version at a successful sync.
 use crate::{
     Key, RecordStore,
     sim::{Crash, FaultKind, FaultPlan, Op, Rng, SimVfs},
     testkit::{CrashReport, Factory, History, record, verify},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
@@ -288,6 +288,7 @@ struct Run<'a> {
     seed: u64,
     report: &'a mut FaultReport,
     vfs: Arc<SimVfs>,
+    acknowledged: BTreeSet<Key>,
 }
 
 impl Run<'_> {
@@ -352,6 +353,7 @@ impl Run<'_> {
                 if fired {
                     self.report.reported += 1;
                     inst.faulted = true;
+                    self.acknowledged.clear();
                 } else if inst.cleared {
                     self.report.refused_after_clear += 1;
                     inst.refused = true;
@@ -370,8 +372,8 @@ impl Run<'_> {
 
     /// Read `keys` back with faults paused and judge them against the history, without
     /// a power loss in between: each read is a version written for the key, no older
-    /// than the one synced. What it returns becomes the key's newest version, the one a
-    /// later sync covers.
+    /// than the one synced. For keys without an acknowledged write, what it returns
+    /// becomes the newest version, the one a later sync covers.
     fn observe(
         &mut self,
         store: &dyn RecordStore,
@@ -439,7 +441,10 @@ impl Run<'_> {
                             );
                         }
                     }
-                    if (found.is_some() || got.is_none()) && found != Some(versions.len() - 1) {
+                    if !self.acknowledged.contains(&key)
+                        && (found.is_some() || got.is_none())
+                        && found != Some(versions.len() - 1)
+                    {
                         versions.push(got);
                     }
                 }
@@ -522,6 +527,148 @@ impl Run<'_> {
             _ => None,
         }
     }
+
+    fn write(
+        &mut self,
+        store: &dyn RecordStore,
+        history: &mut History,
+        inst: &mut Instance,
+        values: Vec<(Key, Option<Vec<u8>>)>,
+    ) -> Outcome<()> {
+        let batch: Vec<_> = values
+            .iter()
+            .map(|(key, value)| (*key, value.as_deref()))
+            .collect();
+        let outcome = self.op("write", inst, || store.write(&batch));
+        for (key, value) in values {
+            history.wrote(key, value);
+            if matches!(outcome, Outcome::Ok(())) {
+                self.acknowledged.insert(key);
+            } else {
+                self.acknowledged.remove(&key);
+            }
+        }
+        let what = match outcome {
+            Outcome::Ok(()) if inst.faulted => "after a write",
+            Outcome::Failed(..) => "after a failed write",
+            _ => return outcome,
+        };
+        let keys: Vec<_> = history.versions.keys().copied().collect();
+        self.observe(store, history, &keys, what);
+        outcome
+    }
+
+    fn sync(
+        &mut self,
+        store: &dyn RecordStore,
+        history: &mut History,
+        inst: &mut Instance,
+    ) -> Outcome<()> {
+        let outcome = self.op("sync", inst, || store.sync());
+        match outcome {
+            Outcome::Ok(()) => {
+                if inst.faulted {
+                    for &key in &self.acknowledged {
+                        history.synced.insert(key, history.versions[&key].len() - 1);
+                    }
+                    let keys: Vec<_> = history.versions.keys().copied().collect();
+                    self.observe(store, history, &keys, "at a sync");
+                }
+                history.synced_all();
+                self.acknowledged.clear();
+            }
+            Outcome::Failed(..) => {
+                self.acknowledged.clear();
+                let keys: Vec<_> = history.versions.keys().copied().collect();
+                self.observe(store, history, &keys, "after a failed sync");
+            }
+            _ => {}
+        }
+        outcome
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn successful_sync_after_repair_covers_acknowledged_write() {
+    use crate::tests::{Defect, reference_factory};
+
+    for defect in [Defect::None, Defect::RollbackWriteOnSyncAfterFault] {
+        let factory = reference_factory(defect);
+        let root = Path::new("/world");
+        let vfs = Arc::new(SimVfs::new());
+        let mut report = FaultReport::default();
+        let mut run = Run {
+            seed: 0,
+            report: &mut report,
+            vfs: vfs.clone(),
+            acknowledged: BTreeSet::new(),
+        };
+        let mut inst = Instance::default();
+        let mut history = History::default();
+        let store = run.open(&factory, root, &mut inst).unwrap();
+        let key = Key::chunk(0, 0);
+
+        let write =
+            |run: &mut Run<'_>, inst: &mut Instance, history: &mut History, value: &[u8]| {
+                let outcome = run.write(&*store, history, inst, vec![(key, Some(value.to_vec()))]);
+                assert!(matches!(outcome, Outcome::Ok(())));
+            };
+        write(&mut run, &mut inst, &mut history, b"old");
+        assert!(matches!(
+            run.sync(&*store, &mut history, &mut inst),
+            Outcome::Ok(())
+        ));
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            ..FaultPlan::NONE
+        });
+        assert!(matches!(
+            run.sync(&*store, &mut history, &mut inst),
+            Outcome::Failed(_, true)
+        ));
+        vfs.set_faults(FaultPlan::NONE);
+        inst.cleared = true;
+        assert!(matches!(
+            run.sync(&*store, &mut history, &mut inst),
+            Outcome::Ok(())
+        ));
+        write(&mut run, &mut inst, &mut history, b"new");
+        assert_eq!(store.read(key).unwrap().as_deref(), Some(b"new".as_slice()));
+        assert!(matches!(
+            run.sync(&*store, &mut history, &mut inst),
+            Outcome::Ok(())
+        ));
+        let recovered = recover(
+            &mut run,
+            &factory,
+            root,
+            &FaultCampaign {
+                how: Crash::LoseAll,
+                ..FaultCampaign::FAULTS_ONLY
+            },
+            &mut Rng::new(0),
+            &mut history,
+            Some(store),
+        )
+        .unwrap();
+        assert_eq!(report.reported, 1);
+        let healthy = defect == Defect::None;
+        let expected = if healthy { b"new" } else { b"old" };
+        assert_eq!(
+            recovered.read(key).unwrap().as_deref(),
+            Some(expected.as_slice())
+        );
+        let lost = if healthy { 0 } else { 2 };
+        assert_eq!(
+            report.crash.lost_durable, lost,
+            "{report}: {:?}",
+            report.crash.examples
+        );
+        assert_eq!(report.safe(), healthy, "{report}");
+    }
 }
 
 #[cfg(test)]
@@ -551,6 +698,7 @@ fn live_read_rejects_a_version_older_than_the_last_sync() {
         seed: 0,
         report: &mut report,
         vfs,
+        acknowledged: BTreeSet::new(),
     };
     let mut inst = Instance::default();
     let Outcome::Ok(got) = run.op("read", &mut inst, || store.read(key)) else {
@@ -589,6 +737,7 @@ pub fn fault_check(
             seed,
             report: &mut report,
             vfs: Arc::new(SimVfs::new()),
+            acknowledged: BTreeSet::new(),
         };
         let mut history = History::default();
         let mut inst = Instance::default();
@@ -647,43 +796,14 @@ pub fn fault_check(
                             });
                             values.push((key, value));
                         }
-                        let batch: Vec<_> =
-                            values.iter().map(|(k, v)| (*k, v.as_deref())).collect();
-                        let outcome = run.op("write", &mut inst, || store.write(&batch));
-                        for (key, value) in values {
-                            history.wrote(key, value);
-                        }
-                        match outcome {
-                            // Once a fault fired, a store may go back to its last sync
-                            // at any later call (when it could not while the disk
-                            // failed): every key is read again after each call.
-                            Outcome::Ok(()) => {
-                                if inst.faulted {
-                                    let keys = all_keys(&history);
-                                    run.observe(&*store, &mut history, &keys, "after a write");
-                                }
-                            }
-                            // Every key: a store may go back to its last sync.
-                            Outcome::Failed(..) => {
-                                let keys = all_keys(&history);
-                                run.observe(&*store, &mut history, &keys, "after a failed write");
-                            }
+                        match run.write(&*store, &mut history, &mut inst, values) {
+                            Outcome::Ok(()) | Outcome::Failed(..) => {}
                             Outcome::Panicked => break 'run,
                             Outcome::PowerLost => break 'steps,
                         }
                     }
-                    60..=74 => match run.op("sync", &mut inst, || store.sync()) {
-                        Outcome::Ok(()) => {
-                            if inst.faulted {
-                                let keys = all_keys(&history);
-                                run.observe(&*store, &mut history, &keys, "at a sync");
-                            }
-                            history.synced_all()
-                        }
-                        Outcome::Failed(..) => {
-                            let keys = all_keys(&history);
-                            run.observe(&*store, &mut history, &keys, "after a failed sync");
-                        }
+                    60..=74 => match run.sync(&*store, &mut history, &mut inst) {
+                        Outcome::Ok(()) | Outcome::Failed(..) => {}
                         Outcome::Panicked => break 'run,
                         Outcome::PowerLost => break 'steps,
                     },
@@ -727,6 +847,7 @@ pub fn fault_check(
                         }
                         // A close and reopen in the same boot. Nothing is synced by it.
                         run.report.reopens += 1;
+                        run.acknowledged.clear();
                         close(store, run.report, seed);
                         if run.vfs.power_lost() {
                             match recover(
@@ -828,6 +949,7 @@ fn recover(
     previous: Option<Box<dyn RecordStore>>,
 ) -> Option<Box<dyn RecordStore>> {
     run.report.crash.crashes += 1;
+    run.acknowledged.clear();
     run.report.injected += run.vfs.faults_injected();
     if trace() {
         eprintln!("seed {}: power lost", run.seed);
