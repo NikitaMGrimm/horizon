@@ -439,13 +439,36 @@ impl Run<'_> {
                             );
                         }
                     }
-                    if found != Some(versions.len() - 1) {
+                    if (found.is_some() || got.is_none()) && found != Some(versions.len() - 1) {
                         versions.push(got);
                     }
                 }
             }
         }
         self.vfs.pause_faults(false);
+    }
+
+    fn check_live_read(&mut self, history: &History, key: Key, got: &Option<Vec<u8>>) {
+        if history.versions[&key].contains(got) {
+            return;
+        }
+        let report = &mut self.report.crash;
+        if let Some(bytes) = got {
+            report.garbage += 1;
+            report.note(
+                self.seed,
+                format!(
+                    "{key:?}: {} bytes never written for this key, in the live read",
+                    bytes.len()
+                ),
+            );
+        } else if history.synced.contains_key(&key) {
+            report.lost_durable += 1;
+            report.note(
+                self.seed,
+                format!("{key:?}: a synced record is gone in the live read"),
+            );
+        }
     }
 
     /// Open the store, through faults if the plan says so: an open that fails under
@@ -637,8 +660,9 @@ pub fn fault_check(
                             }
                             let key = keys[rng.below(keys.len() as u64) as usize];
                             match run.op("read", &mut inst, || store.read(key)) {
-                                Outcome::Ok(_) => {
-                                    run.observe(&*store, &mut history, &[key], "while faults fired")
+                                Outcome::Ok(got) => {
+                                    run.check_live_read(&history, key, &got);
+                                    run.observe(&*store, &mut history, &[key], "after a live read");
                                 }
                                 Outcome::Failed(..) => {}
                                 Outcome::Panicked => break 'run,
@@ -662,6 +686,7 @@ pub fn fault_check(
                                 &campaign,
                                 &mut rng,
                                 &mut history,
+                                None,
                             ) {
                                 Some(s) => {
                                     store = s;
@@ -687,6 +712,7 @@ pub fn fault_check(
                                         &campaign,
                                         &mut rng,
                                         &mut history,
+                                        None,
                                     ) {
                                         Some(s) => {
                                             inst = Instance::default();
@@ -718,8 +744,15 @@ pub fn fault_check(
             }
             refusing_run |= inst.refused;
             // Power loss.
-            close(store, run.report, seed);
-            match recover(&mut run, factory, root, &campaign, &mut rng, &mut history) {
+            match recover(
+                &mut run,
+                factory,
+                root,
+                &campaign,
+                &mut rng,
+                &mut history,
+                Some(store),
+            ) {
                 Some(s) => store = s,
                 None => break 'run,
             }
@@ -742,13 +775,17 @@ fn recover(
     campaign: &FaultCampaign,
     rng: &mut Rng,
     history: &mut History,
+    previous: Option<Box<dyn RecordStore>>,
 ) -> Option<Box<dyn RecordStore>> {
     run.report.crash.crashes += 1;
     run.report.injected += run.vfs.faults_injected();
     if trace() {
         eprintln!("seed {}: power lost", run.seed);
     }
-    run.vfs = Arc::new(run.vfs.crash(campaign.how, rng));
+    run.vfs = crate::testkit::cut_power(&run.vfs, campaign.how, rng);
+    if let Some(store) = previous {
+        close(store, run.report, run.seed);
+    }
     let mut inst = Instance::default();
     if campaign.faults_in_recovery && rng.chance(50) {
         run.vfs.set_faults(draw_recovery_plan(rng, campaign));

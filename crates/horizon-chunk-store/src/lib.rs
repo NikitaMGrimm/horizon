@@ -10,6 +10,7 @@ pub mod vfs;
 #[path = "tests/faultkit.rs"]
 pub mod faultkit;
 #[cfg(any(test, feature = "test-support"))]
+#[path = "tests/sim.rs"]
 pub mod sim;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "tests/testkit.rs"]

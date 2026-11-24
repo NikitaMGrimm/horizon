@@ -495,8 +495,9 @@ pub fn crash_check(
             }
             // Power loss.
             report.crashes += 1;
+            vfs = cut_power(&vfs, plan.how, &mut rng);
             drop(store);
-            store = match recover(factory, &mut vfs, root, plan, &mut rng) {
+            store = match factory(vfs.clone(), root) {
                 Ok(store) => store,
                 Err(e) => {
                     report.unrecoverable += 1;
@@ -529,8 +530,13 @@ fn recover(
     plan: CrashPlan,
     rng: &mut Rng,
 ) -> io::Result<Box<dyn RecordStore>> {
-    *vfs = Arc::new(vfs.crash(plan.how, rng));
+    *vfs = cut_power(vfs, plan.how, rng);
     factory(vfs.clone(), root)
+}
+
+pub(crate) fn cut_power(vfs: &SimVfs, how: Crash, rng: &mut Rng) -> Arc<SimVfs> {
+    vfs.lose_power_after(0);
+    Arc::new(vfs.crash(how, rng))
 }
 
 /// Read every key ever written and judge what comes back against its history.

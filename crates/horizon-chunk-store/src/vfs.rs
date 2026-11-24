@@ -61,13 +61,32 @@ pub trait Vfs: Send + Sync {
     fn open(&self, path: &Path, create: bool) -> io::Result<Arc<dyn VFile>>;
     fn exists(&self, path: &Path) -> bool;
     fn remove(&self, path: &Path) -> io::Result<()>;
-    /// Replace `to` with `from`, atomically with respect to a crash.
+    /// Replace `to` with `from` in the same directory, atomically with respect to a
+    /// crash. A cross-directory rename returns `InvalidInput`.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// The files directly in `dir`, sorted. A missing directory is empty.
     fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
-    fn create_dir_all(&self, dir: &Path) -> io::Result<()>;
+    /// Create missing directories and return their paths, outermost first. Each new
+    /// directory's name is volatile until its parent is synced.
+    fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
+    /// Create directories and sync the parents of the new directories, outermost
+    /// first. After an error, already present names are not proof of durability;
+    /// sync their parents explicitly before relying on them.
+    fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
+        for name in self.create_dir_all(dir)? {
+            self.sync_dir(parent_dir(&name))?;
+        }
+        Ok(())
+    }
     /// Make the creations, renames and removals in `dir` durable.
     fn sync_dir(&self, dir: &Path) -> io::Result<()>;
+}
+
+pub(crate) fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
 }
 
 /// Read exactly `buf.len()` bytes at `offset`, or fail with `UnexpectedEof`.
@@ -301,6 +320,9 @@ impl Vfs for RealVfs {
         std::fs::remove_file(path)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if parent_dir(from) != parent_dir(to) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         std::fs::rename(from, to)
     }
     fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -319,8 +341,20 @@ impl Vfs for RealVfs {
         files.sort();
         Ok(files)
     }
-    fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(dir)
+    fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut missing: Vec<_> = dir
+            .ancestors()
+            .take_while(|path| !path.as_os_str().is_empty() && !path.is_dir())
+            .collect();
+        let mut created = Vec::new();
+        while let Some(path) = missing.pop() {
+            match std::fs::create_dir(path) {
+                Ok(()) => created.push(path.to_owned()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(created)
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         if self.mode == SyncMode::None {

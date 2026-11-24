@@ -10,8 +10,21 @@ use crate::{
     faultkit::{FaultCampaign, fault_check},
     sim::Crash,
     testkit::{CrashPlan, conformance, crash_check},
-    vfs::{RealVfs, SyncMode, Vfs, WriteClass, read_exact_at},
+    vfs::{RealVfs, SyncMode, VFile, Vfs, WriteClass, read_exact_at},
 };
+
+#[test]
+fn real_vfs_syncs_every_new_directory_parent() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("outer/world");
+    let vfs = RealVfs::new(SyncMode::Full);
+    vfs.create_dir_all_durable(&root)?;
+    assert!(root.is_dir());
+    assert_eq!(vfs.counters.snapshot().syncs, 2);
+    vfs.create_dir_all_durable(&root)?;
+    assert_eq!(vfs.counters.snapshot().syncs, 2);
+    Ok(())
+}
 
 #[test]
 fn real_vfs_reads_and_writes_at_offsets() -> io::Result<()> {
@@ -69,8 +82,8 @@ fn real_vfs_sync_checks_the_directory() -> io::Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Defect {
     None,
-    SkipSync,
-    WrongBytes,
+    SyncOnlyOnDrop,
+    WrongBytesOnReadFault,
 }
 
 struct ReferenceStore {
@@ -78,6 +91,7 @@ struct ReferenceStore {
     root: PathBuf,
     boot: Arc<ReferenceBoot>,
     defect: Defect,
+    probe: Option<Arc<dyn VFile>>,
 }
 
 /// The reference store's cache survives a handle reopen, but not a drive reboot.
@@ -132,6 +146,12 @@ fn reference_factory(
 ) -> impl Fn(Arc<dyn Vfs>, &Path) -> io::Result<Box<dyn RecordStore>> {
     let cache = Mutex::new(None::<(Weak<dyn Vfs>, Arc<ReferenceBoot>)>);
     move |vfs, root| {
+        vfs.create_dir_all_durable(root)?;
+        let probe = if defect == Defect::WrongBytesOnReadFault {
+            Some(vfs.open(&root.join("read-probe"), true)?)
+        } else {
+            None
+        };
         let mut cache = cache.lock().unwrap();
         let drive = Arc::downgrade(&vfs);
         let boot = match &*cache {
@@ -147,6 +167,7 @@ fn reference_factory(
             root: root.to_owned(),
             boot,
             defect,
+            probe,
         }))
     }
 }
@@ -154,8 +175,9 @@ fn reference_factory(
 impl RecordStore for ReferenceStore {
     fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>> {
         let mut value = self.boot.records.read().unwrap().get(&key).cloned();
-        if self.defect == Defect::WrongBytes
-            && let Some(byte) = value.as_mut().and_then(|bytes| bytes.last_mut())
+        if let Some(byte) = value.as_mut().and_then(|bytes| bytes.last_mut())
+            && let Some(probe) = &self.probe
+            && probe.read_at(&mut [0], 0).is_err()
         {
             *byte ^= 1;
         }
@@ -177,29 +199,10 @@ impl RecordStore for ReferenceStore {
     }
 
     fn sync(&self) -> io::Result<()> {
-        if self.defect == Defect::SkipSync {
+        if self.defect == Defect::SyncOnlyOnDrop {
             return Ok(());
         }
-        let mut dirty = self.boot.dirty.lock().unwrap();
-        let records = self.boot.records.read().unwrap();
-        let staging = self.root.join("staging.tmp");
-        for key in &*dirty {
-            let path = self
-                .root
-                .join(format!("{}_{}_{}.rec", key.kind, key.x, key.z));
-            if self.vfs.exists(&staging) {
-                self.vfs.remove(&staging)?;
-            }
-            let mut bytes = records.get(key).cloned().unwrap_or_default();
-            bytes.push(u8::from(records.contains_key(key)));
-            let file = self.vfs.open(&staging, true)?;
-            file.write_at(&bytes, 0)?;
-            file.sync()?;
-            self.vfs.rename(&staging, &path)?;
-        }
-        self.vfs.sync_dir(&self.root)?;
-        dirty.clear();
-        Ok(())
+        self.flush()
     }
 
     fn keys(&self, kind: u8) -> io::Result<Vec<Key>> {
@@ -228,14 +231,48 @@ impl RecordStore for ReferenceStore {
     }
 }
 
+impl ReferenceStore {
+    fn flush(&self) -> io::Result<()> {
+        let mut dirty = self.boot.dirty.lock().unwrap();
+        let records = self.boot.records.read().unwrap();
+        let staging = self.root.join("staging.tmp");
+        for key in &*dirty {
+            let path = self
+                .root
+                .join(format!("{}_{}_{}.rec", key.kind, key.x, key.z));
+            if self.vfs.exists(&staging) {
+                self.vfs.remove(&staging)?;
+            }
+            let mut bytes = records.get(key).cloned().unwrap_or_default();
+            bytes.push(u8::from(records.contains_key(key)));
+            let file = self.vfs.open(&staging, true)?;
+            file.write_at(&bytes, 0)?;
+            file.sync()?;
+            self.vfs.rename(&staging, &path)?;
+        }
+        self.vfs.sync_dir(&self.root)?;
+        dirty.clear();
+        Ok(())
+    }
+}
+
+impl Drop for ReferenceStore {
+    fn drop(&mut self) {
+        if self.defect == Defect::SyncOnlyOnDrop {
+            let _ = self.flush();
+        }
+    }
+}
+
 #[test]
 fn crash_campaign_detects_lost_synced_records() {
     let good = reference_factory(Defect::None);
-    let broken = reference_factory(Defect::SkipSync);
+    let broken = reference_factory(Defect::SyncOnlyOnDrop);
     let kinds = [KIND_CHUNK, KIND_ENTITIES];
     conformance(&good, &kinds).unwrap();
     let plan = CrashPlan {
         how: Crash::LoseAll,
+        mid_operation: false,
         ..CrashPlan::HARSH
     };
     let report = crash_check(&good, &kinds, 0..4, plan);
@@ -245,14 +282,29 @@ fn crash_campaign_detects_lost_synced_records() {
         report.examples
     );
     let report = crash_check(&broken, &kinds, 0..4, plan);
-    eprintln!("skip sync: {report}");
+    eprintln!("sync only on Drop: {report}");
     assert!(!report.safe() && report.lost_durable > 0, "{report}");
+}
+
+#[test]
+fn fault_campaign_cuts_power_before_drop() {
+    let broken = reference_factory(Defect::SyncOnlyOnDrop);
+    let campaign = FaultCampaign {
+        how: Crash::LoseAll,
+        space: false,
+        errors: false,
+        lost_syncs: false,
+        ..FaultCampaign::FAULTS_ONLY
+    };
+    let report = fault_check(&broken, &[KIND_CHUNK], 0..4, campaign);
+    eprintln!("sync only on Drop: {report}");
+    assert!(!report.safe() && report.crash.lost_durable > 0, "{report}");
 }
 
 #[test]
 fn fault_campaign_detects_wrong_record_bytes() {
     let good = reference_factory(Defect::None);
-    let broken = reference_factory(Defect::WrongBytes);
+    let broken = reference_factory(Defect::WrongBytesOnReadFault);
     let kinds = [KIND_CHUNK, KIND_ENTITIES];
     let campaign = FaultCampaign::FAULTS_ONLY;
     let report = fault_check(&good, &kinds, 0..8, campaign);
@@ -261,7 +313,7 @@ fn fault_campaign_detects_wrong_record_bytes() {
         "{report}: {:?}",
         report.crash.examples
     );
-    let report = fault_check(&broken, &kinds, 0..8, campaign);
+    let report = fault_check(&broken, &kinds, 0..32, campaign);
     eprintln!("wrong bytes: {report}");
     assert!(!report.safe() && report.crash.garbage > 0, "{report}");
 }
