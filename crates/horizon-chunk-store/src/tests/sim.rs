@@ -303,7 +303,7 @@ pub struct FaultPlan {
     /// The disk holds this many bytes of file contents: a write or `set_len` that would
     /// grow the files past it fails with `StorageFull`, whatever `ops` says. Shrinking or
     /// removing files gives space back; [`SimVfs::set_space`] raises it.
-    /// Space is freed at unlink, not at last close, so the full-disk campaign does not
+    /// Space is freed at unlink, not at last close, so full-disk tests do not
     /// cover ENOSPC caused by open replaced files.
     pub space: Option<u64>,
     /// After a failed sync, the chance in percent that each unsynced sector write,

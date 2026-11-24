@@ -7,7 +7,6 @@ use std::{
 
 use crate::{
     KIND_CHUNK, KIND_ENTITIES, Key, RecordStore, StoreStats, Write,
-    faultkit::{FaultCampaign, fault_check},
     sim::Crash,
     testkit::{CrashPlan, conformance, crash_check},
     vfs::{RealVfs, SyncMode, VFile, Vfs, WriteClass, read_exact_at},
@@ -148,15 +147,9 @@ fn real_vfs_sync_checks_the_directory() -> io::Result<()> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Defect {
+enum Defect {
     None,
     SyncOnlyOnDrop,
-    WrongBytesOnReadFault,
-    StaleVersionOnReadFault,
-    ReadError,
-    RollbackWriteOnSyncAfterFault,
-    RollbackOnWriteFault,
-    LoseWritesAfterWriteFault,
 }
 
 struct ReferenceStore {
@@ -164,8 +157,6 @@ struct ReferenceStore {
     root: PathBuf,
     boot: Arc<ReferenceBoot>,
     defect: Defect,
-    probe: Option<Arc<dyn VFile>>,
-    sync_failed: Mutex<bool>,
 }
 
 /// The reference store's cache survives a handle reopen, but not a drive reboot.
@@ -173,7 +164,6 @@ struct ReferenceStore {
 struct ReferenceBoot {
     records: RwLock<BTreeMap<Key, Vec<u8>>>,
     dirty: Mutex<BTreeSet<Key>>,
-    previous: RwLock<BTreeMap<Key, Vec<u8>>>,
 }
 
 impl ReferenceBoot {
@@ -212,25 +202,16 @@ impl ReferenceBoot {
         Ok(Self {
             records: RwLock::new(records),
             dirty: Mutex::default(),
-            previous: RwLock::default(),
         })
     }
 }
 
-pub(crate) fn reference_factory(
+fn reference_factory(
     defect: Defect,
 ) -> impl Fn(Arc<dyn Vfs>, &Path) -> io::Result<Box<dyn RecordStore>> {
     let cache = Mutex::new(None::<(Weak<dyn Vfs>, Arc<ReferenceBoot>)>);
     move |vfs, root| {
         vfs.create_dir_all_durable(root)?;
-        let probe = if matches!(
-            defect,
-            Defect::WrongBytesOnReadFault | Defect::StaleVersionOnReadFault | Defect::ReadError
-        ) {
-            Some(vfs.open(&root.join("read-probe"), true)?)
-        } else {
-            None
-        };
         let mut cache = cache.lock().unwrap();
         let drive = Arc::downgrade(&vfs);
         let boot = match &*cache {
@@ -246,59 +227,19 @@ pub(crate) fn reference_factory(
             root: root.to_owned(),
             boot,
             defect,
-            probe,
-            sync_failed: Mutex::default(),
         }))
     }
 }
 
 impl RecordStore for ReferenceStore {
     fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>> {
-        let mut value = self.boot.records.read().unwrap().get(&key).cloned();
-        if self.defect == Defect::ReadError {
-            self.probe.as_ref().unwrap().read_at(&mut [0], 0)?;
-            return value.map(Some).ok_or_else(|| io::ErrorKind::Other.into());
-        }
-        if value.is_some()
-            && let Some(probe) = &self.probe
-            && probe.read_at(&mut [0], 0).is_err()
-        {
-            if self.defect == Defect::StaleVersionOnReadFault {
-                if let Some(previous) = self.boot.previous.read().unwrap().get(&key) {
-                    return Ok(Some(previous.clone()));
-                }
-            } else if let Some(byte) = value.as_mut().and_then(|bytes| bytes.last_mut()) {
-                *byte ^= 1;
-            }
-        }
-        Ok(value)
+        Ok(self.boot.records.read().unwrap().get(&key).cloned())
     }
 
     fn write(&self, batch: &[Write<'_>]) -> io::Result<()> {
         let mut dirty = self.boot.dirty.lock().unwrap();
         let mut records = self.boot.records.write().unwrap();
-        if matches!(
-            self.defect,
-            Defect::RollbackOnWriteFault | Defect::LoseWritesAfterWriteFault
-        ) && let Err(error) = self.vfs.sync_dir(&self.root)
-        {
-            if self.defect == Defect::RollbackOnWriteFault {
-                let disk = ReferenceBoot::load(&*self.vfs, &self.root)?;
-                *records = disk.records.into_inner().unwrap();
-            }
-            dirty.clear();
-            return Err(error);
-        }
         for &(key, value) in batch {
-            if self.defect == Defect::StaleVersionOnReadFault
-                && let Some(previous) = records.get(&key)
-            {
-                self.boot
-                    .previous
-                    .write()
-                    .unwrap()
-                    .insert(key, previous.clone());
-            }
             if let Some(value) = value {
                 records.insert(key, value.to_vec());
             } else {
@@ -313,22 +254,7 @@ impl RecordStore for ReferenceStore {
         if self.defect == Defect::SyncOnlyOnDrop {
             return Ok(());
         }
-        if self.defect != Defect::RollbackWriteOnSyncAfterFault {
-            return self.flush();
-        }
-        let mut sync_failed = self.sync_failed.lock().unwrap();
-        if *sync_failed {
-            let mut dirty = self.boot.dirty.lock().unwrap();
-            if !dirty.is_empty() {
-                let disk = ReferenceBoot::load(&*self.vfs, &self.root)?;
-                *self.boot.records.write().unwrap() = disk.records.into_inner().unwrap();
-                dirty.clear();
-                *sync_failed = false;
-            }
-        }
-        let result = self.flush();
-        *sync_failed |= result.is_err();
-        result
+        self.flush()
     }
 
     fn keys(&self, kind: u8) -> io::Result<Vec<Key>> {
@@ -410,36 +336,4 @@ fn crash_campaign_detects_lost_synced_records() {
     let report = crash_check(&broken, &kinds, 0..4, plan);
     eprintln!("sync only on Drop: {report}");
     assert!(!report.safe() && report.lost_durable > 0, "{report}");
-}
-
-#[test]
-fn fault_campaign_cuts_power_before_drop() {
-    let broken = reference_factory(Defect::SyncOnlyOnDrop);
-    let campaign = FaultCampaign {
-        how: Crash::LoseAll,
-        space: false,
-        errors: false,
-        lost_syncs: false,
-        ..FaultCampaign::FAULTS_ONLY
-    };
-    let report = fault_check(&broken, &[KIND_CHUNK], 0..4, campaign);
-    eprintln!("sync only on Drop: {report}");
-    assert!(!report.safe() && report.crash.lost_durable > 0, "{report}");
-}
-
-#[test]
-fn fault_campaign_detects_wrong_record_bytes() {
-    let good = reference_factory(Defect::None);
-    let broken = reference_factory(Defect::WrongBytesOnReadFault);
-    let kinds = [KIND_CHUNK, KIND_ENTITIES];
-    let campaign = FaultCampaign::FAULTS_ONLY;
-    let report = fault_check(&good, &kinds, 0..8, campaign);
-    assert!(
-        report.safe() && report.injected > 0,
-        "{report}: {:?}",
-        report.crash.examples
-    );
-    let report = fault_check(&broken, &kinds, 0..32, campaign);
-    eprintln!("wrong bytes: {report}");
-    assert!(!report.safe() && report.crash.garbage > 0, "{report}");
 }

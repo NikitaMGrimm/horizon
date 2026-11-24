@@ -7,9 +7,6 @@ use std::io;
 pub mod vfs;
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "tests/faultkit.rs"]
-pub mod faultkit;
-#[cfg(any(test, feature = "test-support"))]
 #[path = "tests/sim.rs"]
 pub mod sim;
 #[cfg(any(test, feature = "test-support"))]

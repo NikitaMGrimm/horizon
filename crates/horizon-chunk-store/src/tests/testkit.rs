@@ -292,8 +292,8 @@ impl CrashReport {
             && self.garbage == 0
             && self.unreadable_durable == 0
     }
-    pub(crate) fn note(&mut self, seed: u64, message: String) {
-        if std::env::var_os("FAULTKIT_TRACE").is_some() {
+    fn note(&mut self, seed: u64, message: String) {
+        if std::env::var_os("CRASHKIT_TRACE").is_some() {
             eprintln!("  FAILURE seed {seed}: {message}");
         }
         if self.examples.len() < 8 {
@@ -319,16 +319,16 @@ impl std::fmt::Display for CrashReport {
 
 /// Every version written for each key, in order, and how far a sync has covered them.
 #[derive(Default)]
-pub(crate) struct History {
-    pub(crate) versions: BTreeMap<Key, Vec<Option<Vec<u8>>>>,
+struct History {
+    versions: BTreeMap<Key, Vec<Option<Vec<u8>>>>,
     /// Index into `versions[key]` of the newest version that a completed sync covers.
-    pub(crate) synced: BTreeMap<Key, usize>,
+    synced: BTreeMap<Key, usize>,
 }
 impl History {
-    pub(crate) fn wrote(&mut self, key: Key, value: Option<Vec<u8>>) {
+    fn wrote(&mut self, key: Key, value: Option<Vec<u8>>) {
         self.versions.entry(key).or_default().push(value);
     }
-    pub(crate) fn synced_all(&mut self) {
+    fn synced_all(&mut self) {
         for (key, versions) in &self.versions {
             self.synced.insert(*key, versions.len() - 1);
         }
@@ -534,18 +534,13 @@ fn recover(
     factory(vfs.clone(), root)
 }
 
-pub(crate) fn cut_power(vfs: &SimVfs, how: Crash, rng: &mut Rng) -> Arc<SimVfs> {
+fn cut_power(vfs: &SimVfs, how: Crash, rng: &mut Rng) -> Arc<SimVfs> {
     vfs.lose_power_after(0);
     Arc::new(vfs.crash(how, rng))
 }
 
 /// Read every key ever written and judge what comes back against its history.
-pub(crate) fn verify(
-    store: &dyn RecordStore,
-    history: &mut History,
-    report: &mut CrashReport,
-    seed: u64,
-) {
+fn verify(store: &dyn RecordStore, history: &mut History, report: &mut CrashReport, seed: u64) {
     let keys: Vec<Key> = history.versions.keys().copied().collect();
     for key in keys {
         let versions = &history.versions[&key];
