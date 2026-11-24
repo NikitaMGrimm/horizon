@@ -153,7 +153,10 @@ pub(crate) enum Defect {
     SyncOnlyOnDrop,
     WrongBytesOnReadFault,
     StaleVersionOnReadFault,
+    ReadError,
     RollbackWriteOnSyncAfterFault,
+    RollbackOnWriteFault,
+    LoseWritesAfterWriteFault,
 }
 
 struct ReferenceStore {
@@ -222,7 +225,7 @@ pub(crate) fn reference_factory(
         vfs.create_dir_all_durable(root)?;
         let probe = if matches!(
             defect,
-            Defect::WrongBytesOnReadFault | Defect::StaleVersionOnReadFault
+            Defect::WrongBytesOnReadFault | Defect::StaleVersionOnReadFault | Defect::ReadError
         ) {
             Some(vfs.open(&root.join("read-probe"), true)?)
         } else {
@@ -252,6 +255,10 @@ pub(crate) fn reference_factory(
 impl RecordStore for ReferenceStore {
     fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>> {
         let mut value = self.boot.records.read().unwrap().get(&key).cloned();
+        if self.defect == Defect::ReadError {
+            self.probe.as_ref().unwrap().read_at(&mut [0], 0)?;
+            return value.map(Some).ok_or_else(|| io::ErrorKind::Other.into());
+        }
         if value.is_some()
             && let Some(probe) = &self.probe
             && probe.read_at(&mut [0], 0).is_err()
@@ -270,6 +277,18 @@ impl RecordStore for ReferenceStore {
     fn write(&self, batch: &[Write<'_>]) -> io::Result<()> {
         let mut dirty = self.boot.dirty.lock().unwrap();
         let mut records = self.boot.records.write().unwrap();
+        if matches!(
+            self.defect,
+            Defect::RollbackOnWriteFault | Defect::LoseWritesAfterWriteFault
+        ) && let Err(error) = self.vfs.sync_dir(&self.root)
+        {
+            if self.defect == Defect::RollbackOnWriteFault {
+                let disk = ReferenceBoot::load(&*self.vfs, &self.root)?;
+                *records = disk.records.into_inner().unwrap();
+            }
+            dirty.clear();
+            return Err(error);
+        }
         for &(key, value) in batch {
             if self.defect == Defect::StaleVersionOnReadFault
                 && let Some(previous) = records.get(&key)
