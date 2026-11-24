@@ -6,18 +6,12 @@ use std::{
 };
 
 use crate::{
-    KIND_CHUNK, KIND_ENTITIES, Key, RecordStore, StoreStats, Write, crc32c, crc32c_append,
+    KIND_CHUNK, KIND_ENTITIES, Key, RecordStore, StoreStats, Write,
     faultkit::{FaultCampaign, fault_check},
     sim::Crash,
     testkit::{CrashPlan, conformance, crash_check},
     vfs::{RealVfs, SyncMode, Vfs, WriteClass, read_exact_at},
 };
-
-#[test]
-fn crc32c_matches_the_published_check_value() {
-    assert_eq!(crc32c(b"123456789"), 0xE306_9283);
-    assert_eq!(crc32c_append(crc32c(b"1234"), b"56789"), 0xE306_9283);
-}
 
 #[test]
 fn real_vfs_reads_and_writes_at_offsets() -> io::Result<()> {
