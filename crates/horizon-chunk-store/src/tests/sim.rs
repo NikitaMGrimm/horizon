@@ -191,6 +191,7 @@ impl VFile for SimFile {
         Ok(())
     }
     fn len(&self) -> io::Result<u64> {
+        self.faults.check(Op::Len, 0)?;
         Ok(self.state.lock().unwrap().current.len() as u64)
     }
     fn set_len(&self, len: u64) -> io::Result<()> {
@@ -212,24 +213,20 @@ impl VFile for SimFile {
                 return Err(fault);
             }
             // Resolved changes are no longer pending, so the next sync has nothing to retry.
-            for change in state.pending.drain(..) {
-                match change {
-                    Pending::Write { mut offset, data } => {
-                        let mut remaining = data.as_slice();
-                        while !remaining.is_empty() {
-                            let len = remaining.len().min(SECTOR - offset as usize % SECTOR);
-                            let (sector, rest) = remaining.split_at(len);
-                            if self.faults.lands() {
-                                apply(&mut state.durable, offset, sector);
-                            }
-                            offset += len as u64;
-                            remaining = rest;
-                        }
-                    }
-                    Pending::SetLen(len) if self.faults.lands() => {
-                        state.durable.resize(len as usize, 0);
-                    }
-                    Pending::SetLen(_) => {}
+            let mut latest = state.crash(Crash::KeepAll, &mut Rng::new(0));
+            state.pending.clear();
+            let old_len = state.durable.len();
+            let new_len = latest.len();
+            let resolved_len = if old_len != new_len && self.faults.lands() {
+                new_len
+            } else {
+                old_len
+            };
+            latest.resize(resolved_len, 0);
+            state.durable.resize(resolved_len, 0);
+            for (old, new) in state.durable.chunks_mut(SECTOR).zip(latest.chunks(SECTOR)) {
+                if old != new && self.faults.lands() {
+                    old.copy_from_slice(new);
                 }
             }
             if self.faults.evicts() {
@@ -260,9 +257,10 @@ pub enum Op {
     Create,
     Remove,
     Read,
+    Len,
 }
 impl Op {
-    pub const ALL: [Op; 8] = [
+    pub const ALL: [Op; 9] = [
         Op::Write,
         Op::SetLen,
         Op::Sync,
@@ -271,6 +269,7 @@ impl Op {
         Op::Create,
         Op::Remove,
         Op::Read,
+        Op::Len,
     ];
     pub const fn bit(self) -> u16 {
         1 << self as u16
@@ -413,7 +412,9 @@ impl Faults {
         {
             // Overwritten bytes need no space; growth only up to what is left.
             let inside = file_len.saturating_sub(offset) as usize;
-            most = most.min(inside + space.saturating_sub(f.used) as usize);
+            let gap = offset.saturating_sub(file_len);
+            let growth = space.saturating_sub(f.used).saturating_sub(gap);
+            most = most.min(inside.saturating_add(growth as usize));
         }
         if most < first {
             return 0;
@@ -451,7 +452,7 @@ fn fault_error(kind: FaultKind) -> io::Error {
 enum NameOp {
     Mkdir(PathBuf),
     Create(PathBuf, Arc<SimFile>),
-    Rename(PathBuf, PathBuf),
+    Rename(PathBuf, PathBuf, Arc<SimFile>),
     Remove(PathBuf),
 }
 
@@ -478,10 +479,9 @@ fn apply_name(
         NameOp::Create(path, file) => {
             names.insert(path.clone(), file.clone());
         }
-        NameOp::Rename(from, to) => {
-            if let Some(file) = names.remove(from) {
-                names.insert(to.clone(), file);
-            }
+        NameOp::Rename(from, to, file) => {
+            names.remove(from);
+            names.insert(to.clone(), file.clone());
         }
         NameOp::Remove(path) => {
             names.remove(path);
@@ -737,13 +737,13 @@ impl Vfs for SimVfs {
         }
         self.faults.check(Op::Rename, 0)?;
         let file = names.current.remove(from).unwrap();
-        if let Some(replaced) = names.current.insert(to.to_path_buf(), file) {
+        if let Some(replaced) = names.current.insert(to.to_path_buf(), file.clone()) {
             self.faults
                 .grew(replaced.state.lock().unwrap().current.len() as u64, 0);
         }
         names
             .pending
-            .push(NameOp::Rename(from.to_path_buf(), to.to_path_buf()));
+            .push(NameOp::Rename(from.to_path_buf(), to.to_path_buf(), file));
         Ok(())
     }
     fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -774,6 +774,52 @@ impl Vfs for SimVfs {
         }
         Ok(created)
     }
+    fn sync_dir_entry(&self, name: &Path, _created: bool) -> io::Result<()> {
+        {
+            let mut names = self.names.lock().unwrap();
+            if !has_dir(&names.durable_dirs, name)
+                && !names
+                    .pending
+                    .iter()
+                    .any(|op| matches!(op, NameOp::Mkdir(path) if path == name))
+            {
+                self.power.spend()?;
+                self.faults.check(Op::Create, 0)?;
+                names.pending.push(NameOp::Mkdir(name.to_owned()));
+            }
+        }
+        self.sync_dir(parent_dir(name))
+    }
+    fn sync_existing_file_names(&self, dir: &Path) -> io::Result<()> {
+        {
+            let mut names = self.names.lock().unwrap();
+            let lost: Vec<_> = names
+                .current
+                .iter()
+                .filter(|(path, file)| {
+                    parent_dir(path) == dir
+                        && !names
+                            .durable
+                            .get(*path)
+                            .is_some_and(|durable| Arc::ptr_eq(durable, file))
+                        && !names.pending.iter().any(|op| match op {
+                            NameOp::Create(pending, created)
+                            | NameOp::Rename(_, pending, created) => {
+                                pending == *path && Arc::ptr_eq(created, file)
+                            }
+                            _ => false,
+                        })
+                })
+                .map(|(path, file)| (path.clone(), file.clone()))
+                .collect();
+            for (path, file) in lost {
+                self.power.spend()?;
+                self.faults.check(Op::Create, 0)?;
+                names.pending.push(NameOp::Create(path, file));
+            }
+        }
+        self.sync_dir(dir)
+    }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.power.spend()?;
         let mut names = self.names.lock().unwrap();
@@ -795,7 +841,7 @@ impl Vfs for SimVfs {
                 NameOp::Mkdir(path)
                 | NameOp::Create(path, _)
                 | NameOp::Remove(path)
-                | NameOp::Rename(path, _) => path,
+                | NameOp::Rename(path, _, _) => path,
             };
             if parent_dir(path) == dir {
                 landing = landing && (fault.is_none() || self.faults.lands());
@@ -1233,5 +1279,83 @@ mod tests {
                 .unwrap();
             assert!(&buf == b"old" || &buf == b"new");
         }
+    }
+
+    #[test]
+    fn replacement_lands_even_if_the_source_name_was_lost() {
+        let vfs = with_world();
+        let dir = Path::new("/w");
+        let staging = dir.join("staging");
+        let dest = dir.join("dest");
+        let old = vfs.open(&dest, true).unwrap();
+        old.write_at(b"old", 0).unwrap();
+        old.sync().unwrap();
+        vfs.sync_dir(dir).unwrap();
+        let new = vfs.open(&staging, true).unwrap();
+        new.write_at(b"new", 0).unwrap();
+        new.sync().unwrap();
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(vfs.sync_dir(dir).is_err());
+        vfs.rename(&staging, &dest).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+        let mut bytes = [0; 3];
+        reboot
+            .open(&dest, false)
+            .unwrap()
+            .read_at(&mut bytes, 0)
+            .unwrap();
+        assert_eq!(&bytes, b"new");
+        assert!(!reboot.exists(&staging));
+    }
+
+    #[test]
+    fn failed_sync_cannot_recover_an_impossible_sector_image() {
+        for seed in 0..32 {
+            let vfs = with_world();
+            let file = vfs.open(Path::new("/w/sector"), true).unwrap();
+            file.write_at(&[0, 0], 0).unwrap();
+            file.sync().unwrap();
+            file.write_at(&[1], 0).unwrap();
+            file.write_at(&[2], 1).unwrap();
+            vfs.set_faults(FaultPlan {
+                ops: Op::Sync.bit(),
+                nth: 1,
+                repeat: 1,
+                evict: true,
+                seed,
+                ..FaultPlan::NONE
+            });
+            assert!(file.sync().is_err());
+            let mut bytes = [0; 2];
+            file.read_at(&mut bytes, 0).unwrap();
+            assert!(
+                matches!(bytes, [0, 0] | [1, 0] | [1, 2]),
+                "seed {seed}: {bytes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_write_charges_the_gap_before_its_prefix() {
+        let vfs = with_world();
+        let file = vfs.open(Path::new("/w/sparse"), true).unwrap();
+        vfs.set_faults(FaultPlan {
+            space: Some(700),
+            partial_writes: true,
+            ..FaultPlan::NONE
+        });
+        assert_eq!(
+            file.write_at(&[1; 1024], 512).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert!(vfs.used_bytes() <= 700, "used {} bytes", vfs.used_bytes());
+        assert_eq!(file.len().unwrap(), 0);
     }
 }

@@ -7,15 +7,16 @@ use std::{
 use crate::vfs::{RealVfs, SyncMode, VFile, Vfs, WriteClass, read_exact_at};
 
 #[test]
-fn real_vfs_syncs_every_new_directory_parent() -> io::Result<()> {
+fn real_vfs_syncs_every_directory_parent() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("outer/world");
     let vfs = RealVfs::new(SyncMode::Full);
+    let parents = root.ancestors().count() as u64 - 1;
     vfs.create_dir_all_durable(&root)?;
     assert!(root.is_dir());
-    assert_eq!(vfs.counters.snapshot().syncs, 2);
+    assert_eq!(vfs.counters.snapshot().syncs, parents);
     vfs.create_dir_all_durable(&root)?;
-    assert_eq!(vfs.counters.snapshot().syncs, 2);
+    assert_eq!(vfs.counters.snapshot().syncs, parents * 2);
     Ok(())
 }
 
@@ -25,6 +26,7 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
 
     struct PausedSync {
         vfs: RealVfs,
+        pause_dir: PathBuf,
         entered: mpsc::Sender<()>,
         release: Mutex<mpsc::Receiver<()>>,
     }
@@ -48,8 +50,10 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
             self.vfs.create_dir_all(dir)
         }
         fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-            self.entered.send(()).unwrap();
-            self.release.lock().unwrap().recv().unwrap();
+            if dir == self.pause_dir {
+                self.entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
             self.vfs.sync_dir(dir)
         }
     }
@@ -64,6 +68,7 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
         let creator = scope.spawn(move || {
             PausedSync {
                 vfs: RealVfs::new(SyncMode::Full),
+                pause_dir: dir.parent().unwrap().to_owned(),
                 entered,
                 release: Mutex::new(release),
             }

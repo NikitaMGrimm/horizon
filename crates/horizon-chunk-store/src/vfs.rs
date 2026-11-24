@@ -1,5 +1,6 @@
 //! The file operations a store may use, and their implementation on the real filesystem.
 use std::{
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
@@ -69,17 +70,31 @@ pub trait Vfs: Send + Sync {
     /// Create missing directories and return their paths, outermost first. Each new
     /// directory's name is volatile until its parent is synced.
     fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
-    /// Create directories and sync the parents of the new directories, outermost
-    /// first. This helper serializes its callers across VFS instances so one cannot
-    /// return while another is still syncing newly created parents. After an error,
-    /// already present names are not proof of durability; sync their parents explicitly.
+    /// Establish each name in the directory chain before creating its descendants.
+    /// An existing name may still be volatile, for example after an interrupted open.
     fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
         static CREATE: Mutex<()> = Mutex::new(());
         let _guard = CREATE.lock().unwrap_or_else(|err| err.into_inner());
-        for name in self.create_dir_all(dir)? {
-            self.sync_dir(parent_dir(&name))?;
+        let names: Vec<_> = dir
+            .ancestors()
+            .filter(|path| path.parent().is_some() && !path.as_os_str().is_empty())
+            .filter(|path| *path != Path::new("."))
+            .collect();
+        for name in names.into_iter().rev() {
+            let created = self.create_dir_all(name)?;
+            self.sync_dir_entry(name, !created.is_empty())?;
         }
         Ok(())
+    }
+    /// Make a directory's name durable, or fail if an earlier sync may have discarded
+    /// the update and it cannot be safely reissued. `created` identifies a fresh name.
+    fn sync_dir_entry(&self, name: &Path, _created: bool) -> io::Result<()> {
+        self.sync_dir(parent_dir(name))
+    }
+    /// Establish the file names seen on open, or fail if a previous sync may have
+    /// discarded one and it cannot be safely reissued.
+    fn sync_existing_file_names(&self, dir: &Path) -> io::Result<()> {
+        self.sync_dir(dir)
     }
     /// Make the creations, renames and removals in `dir` durable.
     fn sync_dir(&self, dir: &Path) -> io::Result<()>;
@@ -182,12 +197,68 @@ pub struct RealVfs {
     mode: SyncMode,
     pub counters: Arc<IoCounters>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Creation {
+    Pending,
+    Unresolved,
+}
+
+/// Not covered: if both a directory sync and its cleanup fail, restarting the
+/// process without rebooting forgets which names may exist only in cache. A reopened
+/// store can then report a successful sync and still lose the name on a power cut.
+static CREATIONS: Mutex<BTreeMap<PathBuf, Creation>> = Mutex::new(BTreeMap::new());
+
+fn canonical_entry(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(parent_dir(path).canonicalize()?.join(name))
+}
+
 impl RealVfs {
     pub fn new(mode: SyncMode) -> Self {
         Self {
             mode,
             counters: Arc::default(),
         }
+    }
+
+    fn tracks_names(&self) -> bool {
+        cfg!(unix) && self.mode != SyncMode::None
+    }
+
+    /// The outer result covers opening the parent; only the inner result can lose
+    /// pending name updates.
+    fn sync_names(
+        &self,
+        creations: &mut BTreeMap<PathBuf, Creation>,
+        dir: &Path,
+        entry: Option<&Path>,
+    ) -> io::Result<io::Result<()>> {
+        if let Some((path, _)) = creations.iter().find(|(path, state)| {
+            **state == Creation::Unresolved
+                && entry.map_or_else(|| parent_dir(path) == dir, |entry| *path == entry)
+        }) {
+            return Err(io::Error::other(format!(
+                "cannot establish durability of {} after a failed directory sync",
+                path.display()
+            )));
+        }
+        self.counters.syncs.fetch_add(1, Ordering::Relaxed);
+        #[cfg(unix)]
+        let synced = sync_file(&File::open(dir)?, self.mode);
+        #[cfg(not(unix))]
+        let synced: io::Result<()> = Ok(());
+        creations.retain(|path, state| {
+            if parent_dir(path) != dir || *state != Creation::Pending {
+                return true;
+            }
+            if synced.is_err() {
+                *state = Creation::Unresolved;
+                return true;
+            }
+            false
+        });
+        Ok(synced)
     }
 }
 
@@ -303,12 +374,22 @@ impl VFile for RealFile {
 
 impl Vfs for RealVfs {
     fn open(&self, path: &Path, create: bool) -> io::Result<Arc<dyn VFile>> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(create)
-            .truncate(false)
-            .open(path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        let file = if create && self.tracks_names() {
+            let name = canonical_entry(path)?;
+            let mut creations = CREATIONS.lock().unwrap();
+            match options.clone().create_new(true).open(path) {
+                Ok(file) => {
+                    creations.insert(name, Creation::Pending);
+                    file
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => options.open(path)?,
+                Err(error) => return Err(error),
+            }
+        } else {
+            options.create(create).truncate(false).open(path)?
+        };
         self.counters.opens.fetch_add(1, Ordering::Relaxed);
         Ok(Arc::new(RealFile {
             file,
@@ -320,13 +401,36 @@ impl Vfs for RealVfs {
         path.exists()
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
-        std::fs::remove_file(path)
+        if !self.tracks_names() {
+            return std::fs::remove_file(path);
+        }
+        let name = canonical_entry(path)?;
+        let mut creations = CREATIONS.lock().unwrap();
+        let removed = std::fs::remove_file(path);
+        if removed.is_ok()
+            || removed
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            creations.remove(&name);
+        }
+        removed
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         if parent_dir(from) != parent_dir(to) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        std::fs::rename(from, to)
+        if !self.tracks_names() || from == to {
+            return std::fs::rename(from, to);
+        }
+        let from_name = canonical_entry(from)?;
+        let to_name = canonical_entry(to)?;
+        let mut creations = CREATIONS.lock().unwrap();
+        std::fs::rename(from, to)?;
+        if creations.remove(&from_name).is_some() || creations.contains_key(&to_name) {
+            creations.insert(to_name, Creation::Pending);
+        }
+        Ok(())
     }
     fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
         let entries = match std::fs::read_dir(dir) {
@@ -351,27 +455,96 @@ impl Vfs for RealVfs {
             .collect();
         let mut created = Vec::new();
         while let Some(path) = missing.pop() {
+            if path.file_name().is_none() && path.is_dir() {
+                continue;
+            }
+            let tracking = if self.tracks_names() {
+                Some((CREATIONS.lock().unwrap(), canonical_entry(path)?))
+            } else {
+                None
+            };
             match std::fs::create_dir(path) {
-                Ok(()) => created.push(path.to_owned()),
+                Ok(()) => {
+                    if let Some((mut creations, name)) = tracking {
+                        creations.insert(name, Creation::Pending);
+                    }
+                    created.push(path.to_owned());
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(created)
     }
-    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-        if self.mode == SyncMode::None {
+    fn sync_dir_entry(&self, name: &Path, _created: bool) -> io::Result<()> {
+        if !self.tracks_names() {
+            if self.mode != SyncMode::None {
+                self.counters.syncs.fetch_add(1, Ordering::Relaxed);
+            }
             return Ok(());
         }
-        self.counters.syncs.fetch_add(1, Ordering::Relaxed);
-        #[cfg(unix)]
-        {
-            sync_file(&File::open(dir)?, self.mode)
+        let dir = parent_dir(name).canonicalize()?;
+        let name = match name.file_name() {
+            Some(segment) => dir.join(segment),
+            None => name.canonicalize()?,
+        };
+        let mut creations = CREATIONS.lock().unwrap();
+        let pending = creations.get(&name) == Some(&Creation::Pending);
+        let synced = self.sync_names(&mut creations, &dir, Some(&name))?;
+        if synced.is_err() && pending && std::fs::remove_dir(&name).is_ok() {
+            creations.remove(&name);
         }
-        #[cfg(not(unix))]
-        {
-            let _ = dir;
-            Ok(())
-        }
+        synced
     }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        if self.tracks_names() {
+            let dir = dir.canonicalize()?;
+            return self.sync_names(&mut CREATIONS.lock().unwrap(), &dir, None)?;
+        }
+        if self.mode != SyncMode::None {
+            self.counters.syncs.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn round_three_mkdir_is_tracked_before_the_parent_can_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let child = temp.path().join("child");
+    let vfs = RealVfs::new(SyncMode::Full);
+    assert_eq!(
+        vfs.create_dir_all(&child).unwrap(),
+        std::slice::from_ref(&child)
+    );
+    let name = canonical_entry(&child).unwrap();
+    assert!(
+        CREATIONS.lock().unwrap().get(&name) == Some(&Creation::Pending),
+        "mkdir did not register the child before the parent could sync"
+    );
+    vfs.sync_dir(temp.path()).unwrap();
+    assert!(!CREATIONS.lock().unwrap().contains_key(&name));
+    vfs.sync_dir_entry(&child, true).unwrap();
+    assert!(!CREATIONS.lock().unwrap().contains_key(&name));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn round_two_parent_open_failure_does_not_block_existing_directory() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    let existing = parent.join("existing");
+    fs::create_dir_all(&existing).unwrap();
+    let vfs = RealVfs::new(SyncMode::Full);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let first = vfs.sync_dir_entry(&existing, false);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    if first.is_ok() {
+        return;
+    }
+    assert_eq!(first.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    vfs.create_dir_all_durable(&existing.join("world")).unwrap();
 }
