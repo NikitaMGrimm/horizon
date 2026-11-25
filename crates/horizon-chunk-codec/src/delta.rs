@@ -1,0 +1,169 @@
+use crate::{ChunkCodec, Codec, native};
+use horizon_client_lib::{
+    chunk::{Chunk, Section},
+    save::BackendContext,
+};
+use horizon_world::worldgen::blending::BlendingData;
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Weak},
+};
+
+const MAX_DELTA_SECTIONS: u32 = 8;
+const MAX_DELTA_PERCENT: u64 = 60;
+
+pub enum SaveRecord {
+    /// Replace the base. Delete the old delta atomically with this write, or only after it is durable.
+    Full(Vec<u8>),
+    /// Replace the delta without touching the base.
+    Delta(Vec<u8>),
+}
+
+#[must_use]
+pub struct PreparedSave {
+    pub record: SaveRecord,
+    position: (i32, i32),
+    ticket: u64,
+}
+
+struct Baseline {
+    stamp: u64,
+    base_bytes: usize,
+    lit: bool,
+    sections: Vec<Weak<Section>>,
+    mask: Vec<u8>,
+    pending: Option<u64>,
+}
+
+impl Baseline {
+    fn new(chunk: &Chunk, stamp: u64, base_bytes: usize, mask: Vec<u8>) -> Self {
+        Self {
+            stamp,
+            base_bytes,
+            lit: chunk.lit,
+            sections: chunk.sections.iter().map(Arc::downgrade).collect(),
+            mask,
+            pending: None,
+        }
+    }
+
+    fn changed(&self, chunk: &Chunk) -> Vec<u8> {
+        let mut mask = self.mask.clone();
+        for (index, (previous, current)) in self.sections.iter().zip(&chunk.sections).enumerate() {
+            if previous.as_ptr() != Arc::as_ptr(current) {
+                mask[index / 8] |= 1 << (index % 8);
+            }
+        }
+        mask
+    }
+}
+
+/// Tracks saves for one dimension and set of ID tables. See the storage ordering in the format docs.
+pub struct DeltaCodec<'a> {
+    codec: ChunkCodec<'a>,
+    entries: HashMap<(i32, i32), Baseline>,
+    ticket: u64,
+}
+
+impl<'a> DeltaCodec<'a> {
+    pub fn new(context: BackendContext<'a>, codec: Codec) -> io::Result<Self> {
+        Ok(Self {
+            codec: ChunkCodec::new(context, codec)?,
+            entries: HashMap::new(),
+            ticket: 0,
+        })
+    }
+
+    /// Prepare one write. Apply writes in preparation order for each position. Until confirmed,
+    /// a prepared write cannot be used to make another delta. Forget the position on failure.
+    pub fn encode(
+        &mut self,
+        chunk: &Chunk,
+        blending: Option<&BlendingData>,
+    ) -> io::Result<PreparedSave> {
+        let position = (chunk.x, chunk.z);
+        let old = self.entries.remove(&position);
+        let (record, mut next) = self.prepare(chunk, blending, old.as_ref())?;
+        self.ticket += 1;
+        next.pending = Some(self.ticket);
+        self.entries.insert(position, next);
+        Ok(PreparedSave {
+            record,
+            position,
+            ticket: self.ticket,
+        })
+    }
+
+    fn prepare(
+        &self,
+        chunk: &Chunk,
+        blending: Option<&BlendingData>,
+        old: Option<&Baseline>,
+    ) -> io::Result<(SaveRecord, Baseline)> {
+        if let Some(old) = old.filter(|old| {
+            old.pending.is_none()
+                && old.stamp != 0
+                && old.lit == chunk.lit
+                && old.sections.len() == chunk.sections.len()
+        }) {
+            let mask = old.changed(chunk);
+            if mask.iter().map(|byte| byte.count_ones()).sum::<u32>() <= MAX_DELTA_SECTIONS {
+                let record = self
+                    .codec
+                    .encode_native(chunk, blending, old.stamp, Some(&mask))?;
+                if record.len() as u64 * 100 <= old.base_bytes as u64 * MAX_DELTA_PERCENT {
+                    return Ok((
+                        SaveRecord::Delta(record),
+                        Baseline::new(chunk, old.stamp, old.base_bytes, mask),
+                    ));
+                }
+            }
+        }
+        let stamp = native::fresh_stamp()?;
+        let record = self.codec.encode_native(chunk, blending, stamp, None)?;
+        let next = Baseline::new(
+            chunk,
+            stamp,
+            record.len(),
+            vec![0; chunk.sections.len().div_ceil(8)],
+        );
+        Ok((SaveRecord::Full(record), next))
+    }
+
+    /// Confirm only after this write is durable, using the receipt from this tracker.
+    /// A receipt superseded by another encode, load, or forget is ignored.
+    pub fn confirm_durable(&mut self, prepared: PreparedSave) {
+        if let Some(entry) = self.entries.get_mut(&prepared.position)
+            && entry.pending == Some(prepared.ticket)
+        {
+            entry.pending = None;
+        }
+    }
+
+    /// Decode a pair known to be durable and track the returned sections for the next save.
+    /// For reads that might include an unsynced base, use `ChunkCodec::decode_with_delta` instead.
+    pub fn decode_durable(&mut self, base: &[u8], delta: Option<&[u8]>) -> io::Result<Box<Chunk>> {
+        let (chunk, stamp, mask) = self.codec.decode_native(base, delta)?;
+        self.entries.insert(
+            (chunk.x, chunk.z),
+            Baseline::new(&chunk, stamp, base.len(), mask),
+        );
+        Ok(chunk)
+    }
+
+    /// Drop tracking on unload or after a failed write or sync.
+    pub fn forget(&mut self, position: (i32, i32)) {
+        self.entries.remove(&position);
+    }
+
+    /// Drop entries with no surviving section. Use `forget` on unload if sections may be shared.
+    pub fn sweep(&mut self) {
+        self.entries.retain(|_, entry| {
+            entry
+                .sections
+                .iter()
+                .any(|section| section.strong_count() != 0)
+        });
+    }
+}

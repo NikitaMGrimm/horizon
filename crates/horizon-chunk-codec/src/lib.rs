@@ -5,9 +5,11 @@ use std::{borrow::Cow, cell::RefCell, io};
 use xxhash_rust::xxh3::xxh3_64;
 use zrip::{CompressContext, DecompressContext};
 
+mod delta;
 mod native;
 mod tables;
 
+pub use delta::{DeltaCodec, PreparedSave, SaveRecord};
 pub use native::ChunkCodec;
 
 const NATIVE_NONE: u8 = 0x40;

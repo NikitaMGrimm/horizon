@@ -30,11 +30,11 @@ unsigned canonical LEB128, at most five bytes.
 | Offset | Field |
 | ---: | --- |
 | 0 | `u8` version, `1` |
-| 1 | `u8` flags, bit 0 means lit, all other bits zero |
+| 1 | `u8` flags, bit 0 means lit, bit 1 means delta, all other bits zero |
 | 2 | `i32` chunk X |
 | 6 | `i32` chunk Z |
 | 10 | `u32` block-state count |
-| 14 | `u64` stamp, reserved for future deltas; written as zero |
+| 14 | `u64` stamp, random and nonzero in a new base; copied from the base in a delta |
 | 22 | `u32` offset of the tick lists, relative to the uncompressed payload |
 | 26 | `i16` first section Y |
 | 28 | `u8` section count |
@@ -48,6 +48,13 @@ container in resident wire form: `u8` bit width, varint palette length and IDs, 
 words. Global containers have zero palette entries. Lit chunks follow each section with its resident light:
 `0` and a uniform byte, `1` and 2048 sky bytes plus one block nibble, `2` and 2048 block bytes plus one sky
 nibble, or `3` and 4096 combined bytes. Unlit chunks omit light.
+
+A full record lists all sections. A delta starts at offset 53 with `ceil(section count / 8)`
+mask bytes. Bit `i % 8` of byte `i / 8` selects resident section `i`, and unused high bits
+must be zero. Only selected sections follow, still in ascending Y order. An empty mask is
+valid: ticks or rest NBT can change without any section changing. A delta always carries
+both complete tick lists and complete rest NBT, replacing those of the base. `read_tag` reads
+the rest of the supplied record, so use the matching delta's rest if reading from a pair.
 
 After the sections come the block ticks and then the fluid ticks. Each list starts with its varint count.
 Each tick has a varint type ID, four `i32`s (absolute X, Y, Z, delay), and an `i8` priority. Then a `u32`
@@ -67,6 +74,35 @@ numeric ID order. The fluid table includes the empty fluid and both variants of 
 placeholders for missing datapacks have load-order-dependent IDs and cannot be stored natively;
 a backend must retain such a chunk as NBT or refuse the save rather than drop the unknown names.
 Any table mismatch is an error. There is no implicit remap.
+
+## Cumulative deltas and durability
+
+Read one full base and at most one delta. A delta cannot stand alone. After validation of
+the frame and header, ignore a delta with a different stamp. A matching delta must also
+match the base's coordinates, section layout, lit flag, state count and all three table
+hashes. Readers accept an unstamped full record with stamp zero, but cannot apply a delta
+to it.
+
+The tracker keeps weak section identities from the last save or load and accumulates
+changed bits until it writes a new base. Replacing a section with equal contents still
+counts as a change. The limit of eight changed sections leaves room above the measured
+1.1–1.9 changes per 24-section chunk in real play. If a delta exceeds 60% of the base's
+encoded size, write a fresh base rather than keep paying for a second record read and decode.
+A change to the lit flag also forces a full record.
+
+Apply writes for a position in preparation order. Confirm a prepared write only after it is
+durable. Load into the tracker only from a pair known to be durable and forget tracking on
+an unload, failed write or failed sync. A stamp detects a stale delta; it does not make a
+two-key update atomic. For a full replacement, either publish the base write and delta
+deletion atomically, or leave the old delta intact until the new base is durable. Then the
+backend may delete the old delta before writing another, or leave it to be overwritten by
+the next delta. Do not queue a delayed deletion that could remove that next delta.
+
+For example, while replacing durable `B1 + D1` with `B2`, a store that can recover keys
+independently must leave `D1` alone until `B2` is durable. Recovery can then see either
+`B1 + D1` or `B2` with a stale `D1`. Replacing or deleting `D1` earlier could leave `B1`
+without its last synced changes. Every individual record replacement must itself recover
+as the old or new record, not a torn record.
 
 Compressed and uncompressed records are capped at 64 MiB, each tick list at 1,048,576 entries,
 and NBT at 1,048,576 nodes and depth 128.

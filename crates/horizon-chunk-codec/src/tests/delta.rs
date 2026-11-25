@@ -1,0 +1,252 @@
+use super::*;
+
+fn dense_chunk() -> Chunk {
+    let mut chunk = chest_chunk();
+    chunk.lit = true;
+    chunk.light_loaded = true;
+    let first = chunk.min_y();
+    for index in 0..chunk.sections.len() as i32 {
+        chunk.set(1, first + index * 16, 1, 1);
+    }
+    chunk
+}
+
+fn take_full(save: &PreparedSave) -> &[u8] {
+    match &save.record {
+        SaveRecord::Full(bytes) => bytes,
+        SaveRecord::Delta(_) => panic!("expected a full record"),
+    }
+}
+
+fn take_delta(save: &PreparedSave) -> &[u8] {
+    match &save.record {
+        SaveRecord::Delta(bytes) => bytes,
+        SaveRecord::Full(_) => panic!("expected a delta record"),
+    }
+}
+
+fn save_base(tracker: &mut DeltaCodec<'_>, chunk: &Chunk) -> Vec<u8> {
+    let save = tracker.encode(chunk, None).unwrap();
+    let base = take_full(&save).to_vec();
+    tracker.confirm_durable(save);
+    base
+}
+
+fn assert_export(expected: &Chunk, actual: &Chunk) {
+    assert_eq!(nbt_bytes(&export(expected)), nbt_bytes(&export(actual)));
+}
+
+#[test]
+fn delta_round_trip_replaces_blocks_biomes_light_and_rest() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let reader = ChunkCodec::new(context(), Codec::default()).unwrap();
+    let mut chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    let first = chunk.min_y();
+    chunk.set(3, first, 3, 1);
+    let section = Arc::make_mut(&mut chunk.sections[9]);
+    let plains = u32::from(context().biomes.id("minecraft:plains"));
+    let desert = u32::from(context().biomes.id("minecraft:desert"));
+    section.biomes.set(
+        1,
+        if section.biomes.get(1) == plains {
+            desert
+        } else {
+            plains
+        },
+    );
+    section.light = Light::Uniform(0x8f);
+    let extras = Arc::make_mut(chunk.saved.as_mut().unwrap());
+    extras.block_ticks[0].delay += 1;
+    extras.fluid_ticks.clear();
+    chunk.block_entities.clear();
+    let save = tracker.encode(&chunk, None).unwrap();
+    let delta = take_delta(&save);
+    assert_eq!(&delta[54..57], &[1, 2, 0]);
+    assert_ne!(&base[15..23], &[0; 8]);
+    assert_eq!(&base[15..23], &delta[15..23]);
+    let decoded = reader.decode_with_delta(&base, Some(delta)).unwrap();
+    assert_eq!(decoded.sections[9].light.get(0), 0x8f);
+    assert_export(&chunk, &decoded);
+}
+
+#[test]
+fn latest_delta_is_cumulative_after_save_and_reload() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let reader = ChunkCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    let first = chunk.min_y();
+    chunk.set(3, first, 3, 1);
+    let first_save = tracker.encode(&chunk, None).unwrap();
+    let first_delta = take_delta(&first_save).to_vec();
+    tracker.confirm_durable(first_save);
+    chunk.set(3, first + 16, 3, 1);
+    let next = tracker.encode(&chunk, None).unwrap();
+    let latest = take_delta(&next);
+    assert_eq!(latest[54], 3);
+    assert_export(
+        &chunk,
+        &reader.decode_with_delta(&base, Some(latest)).unwrap(),
+    );
+
+    let mut reloaded = tracker.decode_durable(&base, Some(&first_delta)).unwrap();
+    reloaded.set(4, first + 32, 4, 1);
+    let save = tracker.encode(&reloaded, None).unwrap();
+    let latest = take_delta(&save);
+    assert_eq!(latest[54], 5);
+    assert_export(
+        &reloaded,
+        &reader.decode_with_delta(&base, Some(latest)).unwrap(),
+    );
+}
+
+#[test]
+fn thresholds_replace_the_base() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    let first = chunk.min_y();
+    for index in 0..8 {
+        chunk.set(3, first + index * 16, 3, 1);
+    }
+    let save = tracker.encode(&chunk, None).unwrap();
+    assert_eq!(take_delta(&save)[54], 255);
+    tracker.confirm_durable(save);
+    chunk.set(3, first + 128, 3, 1);
+    let save = tracker.encode(&chunk, None).unwrap();
+    assert_ne!(&take_full(&save)[15..23], &base[15..23]);
+
+    tracker.forget((chunk.x, chunk.z));
+    let mut small = empty();
+    save_base(&mut tracker, &small);
+    small.set(3, first, 3, 1);
+    take_full(&tracker.encode(&small, None).unwrap());
+}
+
+#[test]
+fn empty_mask_updates_ticks_and_equal_new_arc_still_counts() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let reader = ChunkCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    Arc::make_mut(chunk.saved.as_mut().unwrap())
+        .block_ticks
+        .clear();
+    let save = tracker.encode(&chunk, None).unwrap();
+    let delta = take_delta(&save);
+    assert_eq!(&delta[54..57], &[0; 3]);
+    assert_export(
+        &chunk,
+        &reader.decode_with_delta(&base, Some(delta)).unwrap(),
+    );
+    tracker.confirm_durable(save);
+    chunk.sections[4] = Arc::new((*chunk.sections[4]).clone());
+    let save = tracker.encode(&chunk, None).unwrap();
+    assert_eq!(take_delta(&save)[54], 16);
+    tracker.confirm_durable(save);
+    chunk.lit = false;
+    take_full(&tracker.encode(&chunk, None).unwrap());
+}
+
+#[test]
+fn replacement_waits_for_its_own_sync_and_makes_old_delta_stale() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let reader = ChunkCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let first = chunk.min_y();
+    let old_base = save_base(&mut tracker, &chunk);
+    chunk.set(3, first, 3, 1);
+    let old = tracker.encode(&chunk, None).unwrap();
+    let old_delta = take_delta(&old).to_vec();
+    tracker.confirm_durable(old);
+    let synced = chunk.clone();
+    chunk.set(3, first, 3, 0);
+    for index in 1..10 {
+        chunk.set(3, first + index * 16, 3, 1);
+    }
+    let replacement = tracker.encode(&chunk, None).unwrap();
+    let latest = tracker.encode(&chunk, None).unwrap();
+    tracker.confirm_durable(replacement);
+    let next = tracker.encode(&chunk, None).unwrap();
+    tracker.confirm_durable(latest);
+    let new_base = take_full(&next).to_vec();
+    assert_export(
+        &synced,
+        &reader
+            .decode_with_delta(&old_base, Some(&old_delta))
+            .unwrap(),
+    );
+    assert_export(
+        &chunk,
+        &reader
+            .decode_with_delta(&new_base, Some(&old_delta))
+            .unwrap(),
+    );
+    tracker.confirm_durable(next);
+    chunk.set(4, first, 4, 1);
+    let save = tracker.encode(&chunk, None).unwrap();
+    assert_export(
+        &chunk,
+        &reader
+            .decode_with_delta(&new_base, Some(take_delta(&save)))
+            .unwrap(),
+    );
+}
+
+#[test]
+fn wrong_tables_missing_base_and_damaged_deltas_are_errors() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let reader = ChunkCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    chunk.set(3, chunk.min_y(), 3, 1);
+    let save = tracker.encode(&chunk, None).unwrap();
+    let delta = take_delta(&save);
+    assert_error(&reader, delta, "requires a full base");
+    assert!(reader.decode_with_delta(&[], Some(delta)).is_err());
+    assert!(reader.decode_with_delta(&base, Some(&base)).is_err());
+    for offset in [11, 30, 38, 46] {
+        let mut wrong = delta.to_vec();
+        wrong[offset] ^= 1;
+        signed(&mut wrong);
+        let error = reader.decode_with_delta(&base, Some(&wrong)).err().unwrap();
+        assert!(error.to_string().contains("ID tables differ"));
+    }
+    for length in [0, 1, 54, delta.len() / 2, delta.len() - 1] {
+        assert!(
+            reader
+                .decode_with_delta(&base, Some(&delta[..length]))
+                .is_err()
+        );
+    }
+    let mut damaged = delta.to_vec();
+    damaged[54] ^= 2;
+    assert!(reader.decode_with_delta(&base, Some(&damaged)).is_err());
+    signed(&mut damaged);
+    assert!(reader.decode_with_delta(&base, Some(&damaged)).is_err());
+}
+
+#[test]
+fn forget_invalidates_failed_writes_and_sweep_does_not_keep_sections_alive() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    save_base(&mut tracker, &chunk);
+    assert_eq!(Arc::strong_count(&chunk.sections[1]), 1);
+    chunk.set(3, chunk.min_y(), 3, 1);
+    let unsynced = tracker.encode(&chunk, None).unwrap();
+    take_delta(&unsynced);
+    tracker.forget((chunk.x, chunk.z));
+    tracker.confirm_durable(unsynced);
+    save_base(&mut tracker, &chunk);
+    let weak = Arc::downgrade(&chunk.sections[1]);
+    let pos = (chunk.x, chunk.z);
+    drop(chunk);
+    assert!(weak.upgrade().is_none());
+    tracker.sweep();
+    assert!(matches!(
+        tracker.encode(&empty(), None).unwrap().record,
+        SaveRecord::Full(_)
+    ));
+    tracker.forget(pos);
+}
