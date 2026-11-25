@@ -54,11 +54,14 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
         fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
             self.vfs.create_dir_all(dir)
         }
-        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-            if dir == self.pause_dir {
+        fn sync_dir_entry(&self, name: &Path, created: bool) -> io::Result<()> {
+            if name.parent() == Some(self.pause_dir.as_path()) {
                 self.entered.send(()).unwrap();
                 self.release.lock().unwrap().recv().unwrap();
             }
+            self.vfs.sync_dir_entry(name, created)
+        }
+        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
             self.vfs.sync_dir(dir)
         }
     }
