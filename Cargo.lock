@@ -1808,6 +1808,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-chunk-codec"
+version = "0.1.0"
+dependencies = [
+ "horizon-assets",
+ "horizon-client-lib",
+ "horizon-client-render",
+ "horizon-core",
+ "horizon-world",
+ "lz4_flex",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "horizon-client"
 version = "0.1.0"
 dependencies = [
