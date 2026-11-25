@@ -284,12 +284,40 @@ fn zstd_content_size_over_limit_is_rejected() {
 }
 
 #[test]
-fn malformed_zstd_frames_are_rejected() {
+fn truncated_compressed_frames_are_rejected() {
     let tag = read_tag(&with_checksum(C_ZSTD_EMPTY_NBT.to_vec())).unwrap();
-    let record = encode_tag(&tag, Codec::default()).unwrap();
-    for end in 1..record.len() {
-        assert!(read_tag(&record[..end]).is_err(), "accepted prefix {end}");
+    for (compressor, native_format, nbt_format, frame_start) in [
+        (Codec::default(), NATIVE_ZSTD, NBT_ZSTD, 1),
+        (Codec::Lz4, NATIVE_LZ4, NBT_LZ4, 5),
+    ] {
+        let codec = ChunkCodec::new(context(), compressor).unwrap();
+        let native = codec.encode_chunk(&empty(), None).unwrap();
+        let nbt = encode_tag(&tag, compressor).unwrap();
+        for (format, record) in [(native_format, native), (nbt_format, nbt)] {
+            let frame_end = record.len() - size_of::<u64>();
+            assert!(frame_end > frame_start);
+            assert_eq!(record[0], format);
+            for end in frame_start..frame_end {
+                let frame_len = end - frame_start;
+                let truncated = with_checksum(record[..end].to_vec());
+                assert_eq!(checked_frame(&truncated).unwrap(), &record[..end]);
+                let Err(err) = codec.decode_chunk(&truncated) else {
+                    panic!("format {format:#04x} accepted frame prefix of length {frame_len}");
+                };
+                if matches!(compressor, Codec::Zstd { .. }) && frame_len >= size_of::<u32>() {
+                    assert!(
+                        err.get_ref()
+                            .is_some_and(|source| source.is::<zrip::DecompressError>()),
+                        "format {format:#04x}, frame prefix length {frame_len}: {err}"
+                    );
+                }
+            }
+        }
     }
+}
+
+#[test]
+fn malformed_zstd_frames_are_rejected() {
     let mut damaged = C_ZSTD_EMPTY_NBT.to_vec();
     *damaged.last_mut().unwrap() ^= 0x01;
     let err = read_tag(&with_checksum(damaged)).unwrap_err();
