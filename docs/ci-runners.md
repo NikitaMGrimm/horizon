@@ -70,11 +70,11 @@ per part, side by side, each on a size that fits it:
 | `verify (Windows Wasm cache)` (`verify-windows-wasm-cache`), also runs chunk-store tests; on merge requests changing `crates/horizon-mod-wasm/`, `crates/horizon-chunk-store/`, workspace Cargo configuration, the Rust toolchain pin, the workflow, or the selector | GitLab's `windows-latest`, x64 MSVC | no |
 
 Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
-runners. The Windows part runs just the `horizon-mod-wasm` `module_cache` tests on a fresh GitLab runner without a
-build cache. `verify` accepts a skipped part when `verify-scope` answers exactly `false` or the event excludes that
-part. A failed or cancelled `verify-scope` fails `verify`. The Linux build parts end with a `load probe:` line
-(`tools/ci/load_probe.sh`: cores, load, CPU and memory use, seconds) for choosing runner sizes; its `peak` is the job's
-cgroup peak, file cache included, so it reads higher than the memory the processes held.
+runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
+fresh GitLab runner without a build cache. `verify` accepts a skipped part when `verify-scope` answers exactly `false`
+or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The Linux build parts end with a
+`load probe:` line (`tools/ci/load_probe.sh`: cores, load, CPU and memory use, seconds) for choosing runner sizes; its
+`peak` is the job's cgroup peak, file cache included, so it reads higher than the memory the processes held.
 
 The sizes came from those lines and the step times of 39 merge requests' runs on 2026-11-20. A size halved halves a
 minute's price (Blacksmith bills by vCPU, 2 vCPU and 8 GB at a time; 4 vCPU has 16 GB, 8 vCPU 32 GB), and only the
