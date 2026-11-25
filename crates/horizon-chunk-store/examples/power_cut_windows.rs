@@ -98,8 +98,11 @@ fn write(root: &Path, seed: u32) -> io::Result<()> {
 fn check(root: &Path, seed: u32, ack: u32, expected_digest: u64, sent: u32) -> io::Result<()> {
     assert!(ack <= sent && sent - ack <= 1);
     let mut expected = Model::new();
+    let mut keys = BTreeSet::new();
     for round in 1..=ack {
-        advance(&mut expected, batch(seed, round));
+        let changes = batch(seed, round);
+        keys.extend(changes.iter().map(|(key, _)| *key));
+        advance(&mut expected, changes);
     }
     assert_eq!(
         digest(&expected),
@@ -114,12 +117,7 @@ fn check(root: &Path, seed: u32, ack: u32, expected_digest: u64, sent: u32) -> i
         BTreeMap::new()
     };
     let listed: BTreeSet<_> = store.keys(KIND_CHUNK)?.into_iter().collect();
-    let keys: BTreeSet<_> = listed
-        .iter()
-        .chain(expected.keys())
-        .chain(later.keys())
-        .copied()
-        .collect();
+    keys.extend(listed.iter().chain(later.keys()).copied());
     for key in keys {
         let found = store.read(key)?;
         let before = expected.get(&key);
