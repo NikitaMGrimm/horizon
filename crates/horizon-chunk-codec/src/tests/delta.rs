@@ -305,6 +305,37 @@ fn tracker_bounds_baselines_with_shared_sections() {
 }
 
 #[test]
+fn durable_load_can_seed_a_delta_only_after_evicted_writes_drain() {
+    use crate::delta::MAX_TRACKED_POSITIONS;
+
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let position = (chunk.x, chunk.z);
+    let base = save_base(&mut tracker, &chunk);
+    tracker.forget(position);
+
+    let mut pending = Vec::new();
+    for offset in 1..=MAX_TRACKED_POSITIONS as i32 + 1 {
+        chunk.x = position.0 + offset;
+        pending.push(tracker.encode(&chunk, None).unwrap());
+    }
+
+    let loaded = tracker.decode_durable(&base, None).unwrap();
+    let save = tracker.encode(&loaded, None).unwrap();
+    let replacement = take_full(&save).to_vec();
+    tracker.confirm_durable(save);
+    tracker.forget(position);
+
+    for save in pending {
+        tracker.confirm_durable(save);
+    }
+    tracker.writes_drained();
+    let mut loaded = tracker.decode_durable(&replacement, None).unwrap();
+    loaded.set(3, loaded.min_y(), 3, 1);
+    take_delta(&tracker.encode(&loaded, None).unwrap());
+}
+
+#[test]
 fn forget_invalidates_failed_writes_and_sweep_does_not_keep_sections_alive() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let mut chunk = dense_chunk();

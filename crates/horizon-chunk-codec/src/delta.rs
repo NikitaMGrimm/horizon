@@ -12,7 +12,7 @@ use std::{
 
 const MAX_DELTA_SECTIONS: u32 = 8;
 const MAX_DELTA_PERCENT: u64 = 60;
-const MAX_TRACKED_POSITIONS: usize = 16_384;
+pub(crate) const MAX_TRACKED_POSITIONS: usize = 16_384;
 
 pub enum SaveRecord {
     /// Replace the base. Delete the old delta atomically with this write, or only after it is durable.
@@ -104,7 +104,12 @@ impl<'a> DeltaCodec<'a> {
 
     fn track(&mut self, position: (i32, i32), next: Baseline) {
         if self.entries.len() == MAX_TRACKED_POSITIONS && !self.entries.contains_key(&position) {
-            let evicted = *self.entries.keys().next().expect("tracker is at capacity");
+            let (&evicted, _) = self
+                .entries
+                .iter()
+                .find(|(_, entry)| entry.pending.is_none())
+                .or_else(|| self.entries.iter().next())
+                .expect("tracker is at capacity");
             self.evicted_pending |= self.entries.remove(&evicted).unwrap().pending.is_some();
         }
         self.entries.insert(position, next);
@@ -155,6 +160,13 @@ impl<'a> DeltaCodec<'a> {
         {
             entry.pending = None;
         }
+    }
+
+    /// Allow durable loads to seed untracked positions again. Call only after the backend
+    /// has drained all outstanding writes for this tracker, including evicted writes.
+    /// This does not confirm any write receipts.
+    pub fn writes_drained(&mut self) {
+        self.evicted_pending = false;
     }
 
     /// Decode a pair known to be durable and track the returned sections for the next save.

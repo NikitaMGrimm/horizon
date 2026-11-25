@@ -90,17 +90,23 @@ counts as a change. The limit of eight changed sections leaves room above the me
 1.1–1.9 changes per 24-section chunk in real play. If a delta exceeds 60% of the base's
 encoded size, write a fresh base rather than keep paying for a second record read and decode.
 A change to the lit flag also forces a full record. Each tracker keeps at most 16,384
-positions. An evicted position needs a full save unless loaded again first. If an
-unconfirmed write is evicted, the tracker stops accepting loads as baselines for absent
-positions: it can no longer tell which of those positions has a write outstanding.
+positions and evicts confirmed entries before unconfirmed ones. An evicted position needs
+a full save unless loaded again first. If an unconfirmed write is evicted, the tracker stops
+accepting loads as baselines for absent positions: it can no longer tell which of those
+positions has a write outstanding.
 
 Apply writes for a position in preparation order. The backend must serialize a position's
 pair reads and tracker updates with its writes; a reader must not install an older pair
 after a newer write is confirmed. Confirm a prepared write only after it is durable, using
 the receipt from the tracker that prepared it. Load into the tracker only from a pair known
 to be durable. A load during an unconfirmed write invalidates the baseline for the next
-save. Forget tracking on an unload, failed write or failed sync. A stamp detects a stale
-delta; it does not make a two-key update atomic. For a full replacement, either publish the
+save. Forget tracking on an unload, failed write or failed sync. Call `writes_drained`
+to let durable loads seed absent positions again only after all outstanding writes for
+the tracker, including evicted writes, are durable and none are queued or in flight, for
+example after a successful sync with an empty queue. This is not a substitute for confirming
+individual receipts.
+
+A stamp detects a stale delta; it does not make a two-key update atomic. For a full replacement, either publish the
 base write and delta deletion atomically, or leave the old delta intact until the new base
 is durable. Then the backend may delete the old delta before writing another, or leave it
 to be overwritten by the next delta. Do not queue a delayed deletion that could remove that next delta.
