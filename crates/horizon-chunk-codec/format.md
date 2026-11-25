@@ -5,15 +5,21 @@
 | First byte | Record |
 | --- | --- |
 | `1`–`4` | Vanilla NBT with Anvil's gzip, zlib, none, and Java LZ4 respectively. Read all four; write only `3`. |
+| `0x20` | Vanilla NBT in one standard zstd frame. |
 | `0x22` | Vanilla NBT as a raw LZ4 block with a little-endian `u32` uncompressed length in front. |
 | `0x40` | Uncompressed native payload. |
 | `0x41` | Native payload in the same length-prefixed LZ4 block format as `0x22`. |
-| `0x20`, `0x21`, `0x42`, `0x43` | Reserved for the prototype's plain and dictionary zstd formats. |
+| `0x42` | Native payload in one standard zstd frame. |
+| `0x21`, `0x43` | Reserved for the prototype's dictionary zstd formats. |
 
 Native records end with a little-endian unseeded XXH3-64 checksum of all preceding record bytes,
 including the format byte and any LZ4 length prefix. This detects accidental corruption, not tampering.
-NBT records use Anvil's conventions and have no additional checksum. Proto chunks, entities, and POI
+NBT records have no outer checksum. Proto chunks, entities, and POI
 use that NBT path. A codec returns NBT unchanged to `SaveDir`, which owns data fixes and status dispatch.
+
+The default codec is zstd level 1. The level affects only encoding. The encoder writes the content
+size and checksum in the frame; there is no separate size prefix. The decoder limits decompressed
+output to 64 MiB. Any compliant zstd decoder can read the frames, independent of the zrip library.
 
 ## Native payload version 1
 

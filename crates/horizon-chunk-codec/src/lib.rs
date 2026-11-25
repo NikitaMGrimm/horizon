@@ -2,8 +2,9 @@
 
 use horizon_core::nbt::{self, Limits, NamedTag};
 use horizon_world::compression::Compression;
-use std::{borrow::Cow, io};
+use std::{borrow::Cow, cell::RefCell, io};
 use xxhash_rust::xxh3::xxh3_64;
+use zrip::{CompressContext, DecompressContext};
 
 mod native;
 mod tables;
@@ -12,22 +13,46 @@ pub use native::ChunkCodec;
 
 const NATIVE_NONE: u8 = 0x40;
 const NATIVE_LZ4: u8 = 0x41;
+const NATIVE_ZSTD: u8 = 0x42;
+const NBT_ZSTD: u8 = 0x20;
 const NBT_LZ4: u8 = 0x22;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_ZSTD_LEVEL: i32 = 1;
+
+thread_local! {
+    static ZSTD_ENCODER: RefCell<CompressContext> = RefCell::new(
+        CompressContext::new(DEFAULT_ZSTD_LEVEL).expect("valid default zstd level")
+    );
+    static ZSTD_DECODER: RefCell<DecompressContext> = RefCell::new(DecompressContext::new());
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     None,
     Lz4,
+    Zstd { level: i32 },
+}
+
+impl Default for Codec {
+    fn default() -> Self {
+        Self::Zstd {
+            level: DEFAULT_ZSTD_LEVEL,
+        }
+    }
 }
 
 impl Codec {
     fn frame(self, format: u8, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(1 + bytes.len());
-        out.push(format);
         match self {
-            Self::None => out.extend_from_slice(bytes),
+            Self::None => {
+                let mut out = Vec::with_capacity(1 + bytes.len());
+                out.push(format);
+                out.extend_from_slice(bytes);
+                Ok(out)
+            }
             Self::Lz4 => {
+                let mut out = Vec::with_capacity(1 + bytes.len());
+                out.push(format);
                 out.extend((bytes.len() as u32).to_le_bytes());
                 let start = out.len();
                 out.resize(
@@ -37,9 +62,21 @@ impl Codec {
                 let count = lz4_flex::block::compress_into(bytes, &mut out[start..])
                     .map_err(|err| invalid(err.to_string()))?;
                 out.truncate(start + count);
+                Ok(out)
             }
+            Self::Zstd { level } => ZSTD_ENCODER.with_borrow_mut(|encoder| {
+                encoder
+                    .set_level(level)
+                    .map_err(|err| invalid(err.to_string()))?;
+                let frame = encoder
+                    .compress(bytes)
+                    .map_err(|err| invalid(err.to_string()))?;
+                let mut out = Vec::with_capacity(1 + frame.len() + 8);
+                out.push(format);
+                out.extend_from_slice(&frame);
+                Ok(out)
+            }),
         }
-        Ok(out)
     }
 }
 
@@ -77,6 +114,23 @@ fn inflate_lz4(bytes: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+fn inflate_zstd(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    if !bytes.starts_with(&zrip::frame::ZSTD_MAGIC.to_le_bytes())
+        || zrip::frame::find_frame_compressed_size(bytes).map_err(zstd_decode_error)? != bytes.len()
+    {
+        return Err(invalid("expected exactly one zstd frame"));
+    }
+    let mut out = Vec::new();
+    ZSTD_DECODER
+        .with_borrow_mut(|decoder| decoder.decompress_into_with_limit(bytes, &mut out, MAX_BYTES))
+        .map_err(zstd_decode_error)?;
+    Ok(out)
+}
+
+fn zstd_decode_error(err: zrip::DecompressError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, err)
+}
+
 pub(crate) fn parse_nbt(bytes: &[u8]) -> io::Result<NamedTag> {
     let (tag, used) =
         nbt::read_named(bytes, nbt_limits()).map_err(|err| invalid(err.to_string()))?;
@@ -92,6 +146,7 @@ pub fn encode_tag(tag: &NamedTag, codec: Codec) -> io::Result<Vec<u8>> {
     let format = match codec {
         Codec::None => Compression::None as u8,
         Codec::Lz4 => NBT_LZ4,
+        Codec::Zstd { .. } => NBT_ZSTD,
     };
     let record = codec.frame(format, &bytes)?;
     bounded(&record)?;
@@ -102,7 +157,7 @@ pub fn encode_tag(tag: &NamedTag, codec: Codec) -> io::Result<Vec<u8>> {
 /// other records return the entire tag. No registry is needed for this read.
 pub fn read_tag(record: &[u8]) -> io::Result<NamedTag> {
     match record.first() {
-        Some(&NATIVE_NONE | &NATIVE_LZ4) => native::rest(&native_payload(record)?),
+        Some(&NATIVE_NONE | &NATIVE_LZ4 | &NATIVE_ZSTD) => native::rest(&native_payload(record)?),
         _ => read_nbt_record(record),
     }
 }
@@ -113,6 +168,7 @@ fn read_nbt_record(record: &[u8]) -> io::Result<NamedTag> {
         .ok_or_else(|| invalid("empty chunk record"))?;
     match format {
         NBT_LZ4 => parse_nbt(&inflate_lz4(bytes)?),
+        NBT_ZSTD => parse_nbt(&inflate_zstd(bytes)?),
         3 => parse_nbt(bytes),
         _ => parse_nbt(&Compression::try_from(format)?.decode(bytes, MAX_BYTES)?),
     }
@@ -128,6 +184,7 @@ fn native_payload(record: &[u8]) -> io::Result<Cow<'_, [u8]>> {
     match frame.split_first() {
         Some((&NATIVE_NONE, bytes)) => Ok(Cow::Borrowed(bytes)),
         Some((&NATIVE_LZ4, bytes)) => Ok(Cow::Owned(inflate_lz4(bytes)?)),
+        Some((&NATIVE_ZSTD, bytes)) => Ok(Cow::Owned(inflate_zstd(bytes)?)),
         _ => Err(invalid("unknown native chunk format")),
     }
 }

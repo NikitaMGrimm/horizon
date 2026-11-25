@@ -132,7 +132,13 @@ fn chest_chunk() -> Chunk {
 #[test]
 fn native_round_trip_keeps_vanilla_export() {
     let reader = ChunkCodec::new(context(), Codec::None).unwrap();
-    for compressor in [Codec::None, Codec::Lz4] {
+    assert_eq!(Codec::default(), Codec::Zstd { level: 1 });
+    for (compressor, format) in [
+        (Codec::None, 0x40),
+        (Codec::Lz4, 0x41),
+        (Codec::default(), 0x42),
+        (Codec::Zstd { level: 3 }, 0x42),
+    ] {
         let writer = ChunkCodec::new(context(), compressor).unwrap();
         for lit in [false, true] {
             let mut chunk = chest_chunk();
@@ -152,14 +158,7 @@ fn native_round_trip_keeps_vanilla_export() {
             Arc::make_mut(&mut chunk.sections[top]).light =
                 Light::Full(Box::new(std::array::from_fn(|index| index as u8)));
             let encoded = writer.encode_chunk(&chunk, None).unwrap();
-            assert_eq!(
-                encoded[0],
-                if compressor == Codec::None {
-                    0x40
-                } else {
-                    0x41
-                }
-            );
+            assert_eq!(encoded[0], format);
             let rest = read_tag(&encoded).unwrap();
             assert_eq!(rest.tag.get("sections"), Some(&Tag::List(Vec::new())));
             for field in ["Heightmaps", "block_ticks", "fluid_ticks"] {
@@ -211,8 +210,9 @@ fn proto_nbt_and_anvil_compression_ids_stay_readable() {
     );
     let codec = ChunkCodec::new(context(), Codec::Lz4).unwrap();
     let expected = nbt_bytes(&tag);
-    let records = [Codec::None, Codec::Lz4].map(|codec| encode_tag(&tag, codec).unwrap());
-    assert_eq!([records[0][0], records[1][0]], [3, 0x22]);
+    let records =
+        [Codec::None, Codec::Lz4, Codec::default()].map(|codec| encode_tag(&tag, codec).unwrap());
+    assert_eq!(records.each_ref().map(|record| record[0]), [3, 0x22, 0x20]);
     let anvil = [
         Compression::Gzip,
         Compression::Zlib,
@@ -229,6 +229,7 @@ fn proto_nbt_and_anvil_compression_ids_stay_readable() {
             panic!("proto chunk was returned as a full chunk");
         };
         assert_eq!(nbt_bytes(&decoded), expected);
+        assert_eq!(nbt_bytes(&read_tag(&record).unwrap()), expected);
         assert!(
             save::decode_proto(
                 &decoded,
@@ -240,6 +241,58 @@ fn proto_nbt_and_anvil_compression_ids_stay_readable() {
             .is_some()
         );
     }
+}
+
+const C_ZSTD_EMPTY_NBT: [u8; 18] = [
+    0x20, 0x28, 0xb5, 0x2f, 0xfd, 0x24, 0x04, 0x21, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0xa6, 0xb2,
+    0x74, 0x25,
+];
+
+#[test]
+fn reads_c_zstd_frame() {
+    assert_eq!(
+        nbt_bytes(&read_tag(&C_ZSTD_EMPTY_NBT).unwrap()),
+        [10, 0, 0, 0]
+    );
+}
+
+#[test]
+fn zstd_content_size_over_limit_is_rejected() {
+    let size = (MAX_BYTES as u32 + 1).to_le_bytes();
+    let mut record = vec![0x20, 0x28, 0xb5, 0x2f, 0xfd, 0xa0];
+    record.extend(size);
+    record.extend([1, 0, 0]);
+    let err = read_tag(&record).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        err.get_ref()
+            .and_then(|err| err.downcast_ref::<zrip::DecompressError>()),
+        Some(&zrip::DecompressError::OutputTooSmall),
+    );
+}
+
+#[test]
+fn malformed_zstd_frames_are_rejected() {
+    let tag = read_tag(&C_ZSTD_EMPTY_NBT).unwrap();
+    let record = encode_tag(&tag, Codec::default()).unwrap();
+    for end in 1..record.len() {
+        assert!(read_tag(&record[..end]).is_err(), "accepted prefix {end}");
+    }
+    let mut damaged = record.clone();
+    *damaged.last_mut().unwrap() ^= 0x01;
+    let err = read_tag(&damaged).unwrap_err();
+    assert!(matches!(
+        err.get_ref()
+            .and_then(|err| err.downcast_ref::<zrip::DecompressError>()),
+        Some(zrip::DecompressError::ChecksumMismatch { .. }),
+    ));
+    let mut wrong_size = C_ZSTD_EMPTY_NBT;
+    wrong_size[6] = 5;
+    assert!(read_tag(&wrong_size).is_err());
+
+    let mut concatenated = record;
+    concatenated.extend(zrip::compress(&[], 1).unwrap());
+    assert!(read_tag(&concatenated).is_err());
 }
 
 #[test]
@@ -360,7 +413,7 @@ fn different_fluid_table_rejected() {
 
 #[test]
 fn truncated_and_bit_flipped_native_records_rejected() {
-    for compressor in [Codec::None, Codec::Lz4] {
+    for compressor in [Codec::None, Codec::Lz4, Codec::default()] {
         let codec = ChunkCodec::new(context(), compressor).unwrap();
         let record = codec.encode_chunk(&empty(), None).unwrap();
         for end in 0..record.len() {

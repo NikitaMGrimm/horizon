@@ -1,6 +1,6 @@
 use crate::{
-    Codec, NATIVE_LZ4, NATIVE_NONE, bounded, invalid, native_payload, nbt_limits, parse_nbt,
-    read_nbt_record, tables,
+    Codec, NATIVE_LZ4, NATIVE_NONE, NATIVE_ZSTD, bounded, invalid, native_payload, nbt_limits,
+    parse_nbt, read_nbt_record, tables,
 };
 use horizon_client_lib::{
     chunk::{BIOME_STRATEGY, Chunk, Light, Section, block_strategy},
@@ -115,6 +115,7 @@ impl<'a> ChunkCodec<'a> {
         let format = match self.codec {
             Codec::None => NATIVE_NONE,
             Codec::Lz4 => NATIVE_LZ4,
+            Codec::Zstd { .. } => NATIVE_ZSTD,
         };
         let mut record = self.codec.frame(format, &payload)?;
         record.extend(xxh3_64(&record).to_le_bytes());
@@ -122,10 +123,13 @@ impl<'a> ChunkCodec<'a> {
         Ok(record)
     }
 
-    /// Reads either compressor regardless of the codec selected for writing.
+    /// Reads every compressor regardless of the codec selected for writing.
     /// NBT records are returned as tags for SaveDir to upgrade and dispatch.
     pub fn decode_chunk(&self, record: &[u8]) -> io::Result<BackendChunk> {
-        if !matches!(record.first(), Some(&NATIVE_NONE | &NATIVE_LZ4)) {
+        if !matches!(
+            record.first(),
+            Some(&NATIVE_NONE | &NATIVE_LZ4 | &NATIVE_ZSTD)
+        ) {
             return Ok(BackendChunk::Tag(read_nbt_record(record)?));
         }
         let payload = native_payload(record)?;

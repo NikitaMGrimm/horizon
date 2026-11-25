@@ -57,12 +57,13 @@ fn main() -> Result<()> {
         tables: Some(&tables),
         shape,
     };
-    let codecs = [Codec::None, Codec::Lz4];
+    let codecs = [Codec::None, Codec::Lz4, Codec::default()];
     let engines = [
         ChunkCodec::new(context(), codecs[0])?,
         ChunkCodec::new(context(), codecs[1])?,
+        ChunkCodec::new(context(), codecs[2])?,
     ];
-    let mut counts = [Counts::default(), Counts::default()];
+    let mut counts = codecs.map(|_| Counts::default());
     let mut regions = fs::read_dir(dimension.join("region"))?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
