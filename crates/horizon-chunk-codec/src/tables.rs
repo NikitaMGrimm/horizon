@@ -1,7 +1,7 @@
 use crate::{invalid, native::put_varint};
 use horizon_client_lib::biome::Biomes;
 use horizon_world::{
-    fluid::FluidKind,
+    fluid::{FluidKind, mod_fluids},
     registry::{BlockRegistry, BlockStateId},
 };
 use std::{collections::HashMap, io};
@@ -70,9 +70,14 @@ pub(crate) fn biomes(biomes: &Biomes) -> io::Result<(usize, u64)> {
 }
 
 pub(crate) fn fluids() -> (usize, u64) {
-    let names: Vec<_> = (0..)
-        .map_while(FluidKind::from_tick_id)
+    let names: Vec<_> = FluidKind::ALL
+        .into_iter()
         .map(FluidKind::name)
+        .chain(
+            mod_fluids()
+                .into_iter()
+                .flat_map(|(_, fluid)| [fluid.id.as_str(), fluid.flowing_id.as_str()]),
+        )
         .collect();
     (names.len(), hash_names(names))
 }

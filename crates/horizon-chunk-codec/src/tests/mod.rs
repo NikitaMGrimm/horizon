@@ -4,7 +4,7 @@ use horizon_client_lib::{
     assets::{Assets, Properties},
     biome::Biomes,
     chunk::{Chunk, ChunkExtras, LevelShape, Light, SavedProto},
-    save::{self, BackendContext, SaveTables},
+    save::{self, BackendChunk, BackendContext, SaveTables},
 };
 use horizon_core::{
     nbt::{Compound, Tag},
@@ -152,6 +152,14 @@ fn native_round_trip_keeps_vanilla_export() {
             Arc::make_mut(&mut chunk.sections[top]).light =
                 Light::Full(Box::new(std::array::from_fn(|index| index as u8)));
             let encoded = writer.encode_chunk(&chunk, None).unwrap();
+            assert_eq!(
+                encoded[0],
+                if compressor == Codec::None {
+                    0x40
+                } else {
+                    0x41
+                }
+            );
             let rest = read_tag(&encoded).unwrap();
             assert_eq!(rest.tag.get("sections"), Some(&Tag::List(Vec::new())));
             for field in ["Heightmaps", "block_ticks", "fluid_ticks"] {
@@ -204,6 +212,7 @@ fn proto_nbt_and_anvil_compression_ids_stay_readable() {
     let codec = ChunkCodec::new(context(), Codec::Lz4).unwrap();
     let expected = nbt_bytes(&tag);
     let records = [Codec::None, Codec::Lz4].map(|codec| encode_tag(&tag, codec).unwrap());
+    assert_eq!([records[0][0], records[1][0]], [3, 0x22]);
     let anvil = [
         Compression::Gzip,
         Compression::Zlib,
@@ -231,6 +240,22 @@ fn proto_nbt_and_anvil_compression_ids_stay_readable() {
             .is_some()
         );
     }
+}
+
+#[test]
+fn native_sections_keep_padding_outside_the_nether_build_height() {
+    let shape = LevelShape::NETHER;
+    let codec = ChunkCodec::new(BackendContext { shape, ..context() }, Codec::None).unwrap();
+    let column = shape.column();
+    let mut chunk = Chunk::with_layout(-1, 2, column);
+    let top = column.sections() - 1;
+    Arc::make_mut(&mut chunk.sections[0]).blocks.set(0, 1);
+    Arc::make_mut(&mut chunk.sections[top]).blocks.set(4095, 3);
+    let record = codec.encode_chunk(&chunk, None).unwrap();
+    let decoded = full(&codec, &record);
+    assert_eq!(decoded.min_y(), column.min_y());
+    assert_eq!(decoded.sections[0].blocks.get(0), 1);
+    assert_eq!(decoded.sections[top].blocks.get(4095), 3);
 }
 
 fn assert_error(codec: &ChunkCodec<'_>, record: &[u8], wanted: &str) {
@@ -278,6 +303,44 @@ fn different_biome_table_rejected() {
     )
     .unwrap();
     assert_error(&different, &record, "biome table mismatch");
+}
+
+#[test]
+fn biome_placeholder_is_not_written_with_an_unrelated_id_table() {
+    let biomes = load_biomes("jungle");
+    let codec = ChunkCodec::new(
+        BackendContext {
+            biomes: &biomes,
+            ..context()
+        },
+        Codec::None,
+    )
+    .unwrap();
+    let mut chunk = empty();
+    let missing = biomes.saved_id("test:missing_biome");
+    Arc::make_mut(&mut chunk.sections[0])
+        .biomes
+        .set(0, u32::from(missing));
+    assert!(codec.encode_chunk(&chunk, None).is_err());
+}
+
+#[test]
+fn block_hash_covers_the_prototype_registry_body() {
+    let strings = [
+        "minecraft:air",
+        "minecraft:stone",
+        "minecraft:chest",
+        "minecraft:lever",
+        "powered",
+        "true",
+    ];
+    let mut body = vec![4, 6];
+    for text in strings {
+        body.push(text.len() as u8);
+        body.extend(text.as_bytes());
+    }
+    body.extend([0, 0, 1, 0, 2, 0, 3, 1, 4, 5]);
+    assert_eq!(tables::blocks(context().registry), (4, xxh3_64(&body)));
 }
 
 #[test]

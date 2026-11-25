@@ -1,6 +1,5 @@
 #![doc = include_str!("../format.md")]
 
-use horizon_client_lib::save::BackendChunk;
 use horizon_core::nbt::{self, Limits, NamedTag};
 use horizon_world::compression::Compression;
 use std::{borrow::Cow, io};
@@ -23,13 +22,24 @@ pub enum Codec {
 }
 
 impl Codec {
-    fn frame(self, format: u8, bytes: &[u8]) -> Vec<u8> {
-        let mut out = vec![format];
+    fn frame(self, format: u8, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(1 + bytes.len());
+        out.push(format);
         match self {
             Self::None => out.extend_from_slice(bytes),
-            Self::Lz4 => out.extend(lz4_flex::compress_prepend_size(bytes)),
+            Self::Lz4 => {
+                out.extend((bytes.len() as u32).to_le_bytes());
+                let start = out.len();
+                out.resize(
+                    start + lz4_flex::block::get_maximum_output_size(bytes.len()),
+                    0,
+                );
+                let count = lz4_flex::block::compress_into(bytes, &mut out[start..])
+                    .map_err(|err| invalid(err.to_string()))?;
+                out.truncate(start + count);
+            }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -83,7 +93,7 @@ pub fn encode_tag(tag: &NamedTag, codec: Codec) -> io::Result<Vec<u8>> {
         Codec::None => Compression::None as u8,
         Codec::Lz4 => NBT_LZ4,
     };
-    let record = codec.frame(format, &bytes);
+    let record = codec.frame(format, &bytes)?;
     bounded(&record)?;
     Ok(record)
 }

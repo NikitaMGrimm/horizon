@@ -35,7 +35,8 @@ unsigned canonical LEB128, at most five bytes.
 | 37 | `u64` biome ID table hash |
 | 45 | `u64` fluid tick ID table hash |
 
-The section range must match the dimension. Each section, lowest Y first, has a block container then a biome
+The section range must match the dimension's resident column, including padding outside build height.
+Each section, lowest Y first, has a block container then a biome
 container in resident wire form: `u8` bit width, varint palette length and IDs, varint word count and `u64`
 words. Global containers have zero palette entries. Lit chunks follow each section with its resident light:
 `0` and a uniform byte, `1` and 2048 sky bytes plus one block nibble, `2` and 2048 block bytes plus one sky
@@ -45,6 +46,8 @@ After the sections come the block ticks and then the fluid ticks. Each list star
 Each tick has a varint type ID, four `i32`s (absolute X, Y, Z, delay), and an `i8` priority. Then a `u32`
 byte length and the vanilla named NBT from `save::encode_rest_saved`. That tag has no heightmaps or tick
 lists and an empty `sections` list. It can be read without decoding the sections or opening the ID tables.
+Decoding a full chunk requires the current Minecraft `DataVersion` and matching positions in the rest tag.
+The NBT `yPos` is the first section in build height, which need not be the first resident section.
 
 The table hashes are unseeded XXH3-64. The block hash uses the prototype's RegistryMap body:
 state count, interned string count, strings in first-use order, and rows in state ID order. Strings

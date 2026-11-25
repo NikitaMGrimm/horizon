@@ -7,12 +7,12 @@ use horizon_client_lib::{
     save::{self, BackendChunk, BackendContext},
 };
 use horizon_core::{
-    nbt::{self, NamedTag},
+    nbt::{self, NamedTag, Tag},
     paletted::{PalettedContainer, Strategy},
     position::BlockPos,
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
-use horizon_world::{chunk::legacy_entities, worldgen::blending::BlendingData};
+use horizon_world::{DATA_VERSION, chunk::legacy_entities, worldgen::blending::BlendingData};
 use std::{io, sync::Arc};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -116,7 +116,7 @@ impl<'a> ChunkCodec<'a> {
             Codec::None => NATIVE_NONE,
             Codec::Lz4 => NATIVE_LZ4,
         };
-        let mut record = self.codec.frame(format, &payload);
+        let mut record = self.codec.frame(format, &payload)?;
         record.extend(xxh3_64(&record).to_le_bytes());
         bounded(&record)?;
         Ok(record)
@@ -162,6 +162,15 @@ impl<'a> ChunkCodec<'a> {
         let block_ticks = tail.ticks(self.blocks.0, false)?;
         let fluid_ticks = tail.ticks(fluids.0, true)?;
         let rest = tail.nbt()?;
+        if rest.tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
+            return Err(invalid("native chunk Minecraft data version mismatch"));
+        }
+        if rest.tag.get("xPos") != Some(&Tag::Int(header.x))
+            || rest.tag.get("zPos") != Some(&Tag::Int(header.z))
+            || rest.tag.get("yPos") != Some(&Tag::Int(self.context.shape.min_section()))
+        {
+            return Err(invalid("native rest NBT disagrees with the chunk position"));
+        }
         save::decode_rest(
             &rest,
             &mut chunk,
@@ -179,10 +188,8 @@ impl<'a> ChunkCodec<'a> {
     }
 
     fn check_layout(&self, first: i32, count: usize) -> io::Result<()> {
-        if count == 0
-            || first != self.context.shape.min_section()
-            || count != self.context.shape.section_count()
-        {
+        let column = self.context.shape.column();
+        if count == 0 || first != column.min_y() >> 4 || count != column.sections() {
             return Err(invalid(
                 "native record does not match dimension section layout",
             ));

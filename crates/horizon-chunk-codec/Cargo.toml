@@ -16,3 +16,6 @@ xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 [dev-dependencies]
 horizon-assets = { path = "../horizon-assets" }
 horizon-client-render = { path = "../horizon-client-render", features = ["test-support"] }
+
+[lints]
+workspace = true
