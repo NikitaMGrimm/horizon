@@ -192,7 +192,6 @@ impl std::ops::Sub for IoSnapshot {
 }
 
 /// The real filesystem, with reads and writes at explicit offsets.
-/// Directory sync is a no-op on Windows.
 pub struct RealVfs {
     mode: SyncMode,
     pub counters: Arc<IoCounters>,
@@ -214,6 +213,22 @@ fn canonical_entry(path: &Path) -> io::Result<PathBuf> {
     Ok(parent_dir(path).canonicalize()?.join(name))
 }
 
+#[cfg(unix)]
+fn open_dir(dir: &Path) -> io::Result<File> {
+    File::open(dir)
+}
+
+#[cfg(windows)]
+fn open_dir(dir: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+}
+
 impl RealVfs {
     pub fn new(mode: SyncMode) -> Self {
         Self {
@@ -223,7 +238,7 @@ impl RealVfs {
     }
 
     fn tracks_names(&self) -> bool {
-        cfg!(unix) && self.mode != SyncMode::None
+        cfg!(any(unix, windows)) && self.mode != SyncMode::None
     }
 
     /// The outer result covers opening the parent; only the inner result can lose
@@ -232,11 +247,15 @@ impl RealVfs {
         &self,
         creations: &mut BTreeMap<PathBuf, Creation>,
         dir: &Path,
-        entry: Option<&Path>,
+        entry: Option<(&Path, bool)>,
     ) -> io::Result<io::Result<()>> {
         if let Some((path, _)) = creations.iter().find(|(path, state)| {
             **state == Creation::Unresolved
-                && entry.map_or_else(|| parent_dir(path) == dir, |entry| *path == entry)
+                && match entry {
+                    // Windows may spell the same directory name with different casing.
+                    Some((name, _)) if !cfg!(windows) => *path == name,
+                    _ => parent_dir(path) == dir,
+                }
         }) {
             return Err(io::Error::other(format!(
                 "cannot establish durability of {} after a failed directory sync",
@@ -244,9 +263,27 @@ impl RealVfs {
             )));
         }
         self.counters.syncs.fetch_add(1, Ordering::Relaxed);
+        #[cfg(any(unix, windows))]
+        let file = match open_dir(dir) {
+            Ok(file) => file,
+            // A standard Windows user cannot open some system ancestors for writing.
+            // Assume an untracked, existing name there predates us and is durable.
+            // Check the whole parent so an alias of a tracked name cannot get a pass.
+            #[cfg(windows)]
+            Err(error)
+                if matches!(entry, Some((_, false)))
+                    && error.raw_os_error() == Some(5)
+                    && !creations.keys().any(|path| parent_dir(path) == dir) =>
+            {
+                return Ok(Ok(()));
+            }
+            Err(error) => return Err(error),
+        };
         #[cfg(unix)]
-        let synced = sync_file(&File::open(dir)?, self.mode);
-        #[cfg(not(unix))]
+        let synced = sync_file(&file, self.mode);
+        #[cfg(windows)]
+        let synced = file.sync_all();
+        #[cfg(not(any(unix, windows)))]
         let synced: io::Result<()> = Ok(());
         creations.retain(|path, state| {
             if parent_dir(path) != dir || *state != Creation::Pending {
@@ -476,7 +513,7 @@ impl Vfs for RealVfs {
         }
         Ok(created)
     }
-    fn sync_dir_entry(&self, name: &Path, _created: bool) -> io::Result<()> {
+    fn sync_dir_entry(&self, name: &Path, created: bool) -> io::Result<()> {
         if !self.tracks_names() {
             if self.mode != SyncMode::None {
                 self.counters.syncs.fetch_add(1, Ordering::Relaxed);
@@ -490,7 +527,7 @@ impl Vfs for RealVfs {
         };
         let mut creations = CREATIONS.lock().unwrap();
         let pending = creations.get(&name) == Some(&Creation::Pending);
-        let synced = self.sync_names(&mut creations, &dir, Some(&name))?;
+        let synced = self.sync_names(&mut creations, &dir, Some((&name, created)))?;
         if synced.is_err() && pending && std::fs::remove_dir(&name).is_ok() {
             creations.remove(&name);
         }
@@ -547,4 +584,99 @@ fn round_two_parent_open_failure_does_not_block_existing_directory() {
     }
     assert_eq!(first.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     vfs.create_dir_all_durable(&existing.join("world")).unwrap();
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::{
+        Key, RecordStore,
+        sector::{SectorOptions, SectorStore},
+    };
+
+    #[test]
+    fn flush_directory_and_report_missing_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let vfs = RealVfs::new(SyncMode::Full);
+        vfs.sync_dir(temp.path()).unwrap();
+        assert_eq!(
+            vfs.sync_dir(&temp.path().join("missing"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn durable_directory_chain_clears_name_tracking() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("saves");
+        let root = outer.join("world");
+        let vfs = RealVfs::new(SyncMode::Full);
+        vfs.create_dir_all_durable(&root).unwrap();
+        let creations = CREATIONS.lock().unwrap();
+        for dir in [&outer, &root] {
+            assert!(dir.is_dir());
+            assert!(!creations.contains_key(&canonical_entry(dir).unwrap()));
+        }
+    }
+
+    #[test]
+    fn access_denied_is_only_ignored_for_existing_ancestors() {
+        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let parent = profile.parent().unwrap();
+        let vfs = RealVfs::new(SyncMode::Full);
+        if let Err(error) = vfs.sync_dir(parent) {
+            assert_eq!(error.raw_os_error(), Some(5));
+            vfs.sync_dir_entry(&profile, false).unwrap();
+            assert_eq!(
+                vfs.sync_dir_entry(&profile, true)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(5)
+            );
+        }
+    }
+
+    #[test]
+    fn removed_file_can_be_recreated_while_old_handle_is_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("region");
+        let vfs = RealVfs::new(SyncMode::Full);
+        let old = vfs.open(&path, true).unwrap();
+        old.write_at(b"old", 0).unwrap();
+        vfs.sync_dir(temp.path()).unwrap();
+        vfs.remove(&path).unwrap();
+        let new = vfs.open(&path, true).unwrap();
+        assert_eq!(new.len().unwrap(), 0);
+        new.write_at(b"new", 0).unwrap();
+        let mut bytes = [0; 3];
+        read_exact_at(old.as_ref(), &mut bytes, 0).unwrap();
+        assert_eq!(&bytes, b"old");
+        vfs.sync_dir(temp.path()).unwrap();
+    }
+
+    #[test]
+    fn reopen_after_deleting_the_last_record_in_a_region() {
+        let temp = tempfile::tempdir().unwrap();
+        let vfs = Arc::new(RealVfs::new(SyncMode::Full));
+        let open =
+            || SectorStore::open(vfs.clone(), temp.path(), SectorOptions::default()).unwrap();
+        let key = Key::chunk(32, 0);
+        let store = open();
+        store.write(&[(key, Some(b"old"))]).unwrap();
+        store.sync().unwrap();
+        store.write(&[(key, None)]).unwrap();
+        store.sync().unwrap();
+        drop(store);
+        let store = open();
+        assert_eq!(store.read(key).unwrap(), None);
+        store.write(&[(key, Some(b"new"))]).unwrap();
+        store.sync().unwrap();
+        drop(store);
+        assert_eq!(
+            open().read(key).unwrap().as_deref(),
+            Some(b"new".as_slice())
+        );
+    }
 }
