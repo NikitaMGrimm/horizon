@@ -14,7 +14,6 @@ use horizon_core::{
 };
 use horizon_world::{DATA_VERSION, chunk::legacy_entities, worldgen::blending::BlendingData};
 use std::{io, sync::Arc};
-use xxhash_rust::xxh3::xxh3_64;
 
 const VERSION: u8 = 1;
 const FLAG_LIT: u8 = 1;
@@ -117,10 +116,7 @@ impl<'a> ChunkCodec<'a> {
             Codec::Lz4 => NATIVE_LZ4,
             Codec::Zstd { .. } => NATIVE_ZSTD,
         };
-        let mut record = self.codec.frame(format, &payload)?;
-        record.extend(xxh3_64(&record).to_le_bytes());
-        bounded(&record)?;
-        Ok(record)
+        self.codec.frame(format, &payload)
     }
 
     /// Reads every compressor regardless of the codec selected for writing.

@@ -1,7 +1,6 @@
 #![doc = include_str!("../format.md")]
 
 use horizon_core::nbt::{self, Limits, NamedTag};
-use horizon_world::compression::Compression;
 use std::{borrow::Cow, cell::RefCell, io};
 use xxhash_rust::xxh3::xxh3_64;
 use zrip::{CompressContext, DecompressContext};
@@ -16,6 +15,7 @@ const NATIVE_LZ4: u8 = 0x41;
 const NATIVE_ZSTD: u8 = 0x42;
 const NBT_ZSTD: u8 = 0x20;
 const NBT_LZ4: u8 = 0x22;
+const NBT_NONE: u8 = 0x23;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_ZSTD_LEVEL: i32 = 1;
 
@@ -43,15 +43,15 @@ impl Default for Codec {
 
 impl Codec {
     fn frame(self, format: u8, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        match self {
+        let mut record = match self {
             Self::None => {
-                let mut out = Vec::with_capacity(1 + bytes.len());
+                let mut out = Vec::with_capacity(1 + bytes.len() + 8);
                 out.push(format);
                 out.extend_from_slice(bytes);
-                Ok(out)
+                out
             }
             Self::Lz4 => {
-                let mut out = Vec::with_capacity(1 + bytes.len());
+                let mut out = Vec::with_capacity(1 + bytes.len() + 8);
                 out.push(format);
                 out.extend((bytes.len() as u32).to_le_bytes());
                 let start = out.len();
@@ -62,9 +62,9 @@ impl Codec {
                 let count = lz4_flex::block::compress_into(bytes, &mut out[start..])
                     .map_err(|err| invalid(err.to_string()))?;
                 out.truncate(start + count);
-                Ok(out)
+                out
             }
-            Self::Zstd { level } => ZSTD_ENCODER.with_borrow_mut(|encoder| {
+            Self::Zstd { level } => ZSTD_ENCODER.with_borrow_mut(|encoder| -> io::Result<_> {
                 encoder
                     .set_level(level)
                     .map_err(|err| invalid(err.to_string()))?;
@@ -75,8 +75,11 @@ impl Codec {
                 out.push(format);
                 out.extend_from_slice(&frame);
                 Ok(out)
-            }),
-        }
+            })?,
+        };
+        record.extend(xxh3_64(&record).to_le_bytes());
+        bounded(&record)?;
+        Ok(record)
     }
 }
 
@@ -144,13 +147,11 @@ pub(crate) fn parse_nbt(bytes: &[u8]) -> io::Result<NamedTag> {
 pub fn encode_tag(tag: &NamedTag, codec: Codec) -> io::Result<Vec<u8>> {
     let bytes = nbt::write_named(tag, nbt_limits()).map_err(|err| invalid(err.to_string()))?;
     let format = match codec {
-        Codec::None => Compression::None as u8,
+        Codec::None => NBT_NONE,
         Codec::Lz4 => NBT_LZ4,
         Codec::Zstd { .. } => NBT_ZSTD,
     };
-    let record = codec.frame(format, &bytes)?;
-    bounded(&record)?;
-    Ok(record)
+    codec.frame(format, &bytes)
 }
 
 /// The NBT for `Backend::read_tag`. Native records return only their rest NBT;
@@ -163,25 +164,26 @@ pub fn read_tag(record: &[u8]) -> io::Result<NamedTag> {
 }
 
 fn read_nbt_record(record: &[u8]) -> io::Result<NamedTag> {
-    let (&format, bytes) = bounded(record)?
-        .split_first()
-        .ok_or_else(|| invalid("empty chunk record"))?;
-    match format {
-        NBT_LZ4 => parse_nbt(&inflate_lz4(bytes)?),
-        NBT_ZSTD => parse_nbt(&inflate_zstd(bytes)?),
-        3 => parse_nbt(bytes),
-        _ => parse_nbt(&Compression::try_from(format)?.decode(bytes, MAX_BYTES)?),
+    match checked_frame(record)?.split_first() {
+        Some((&NBT_NONE, bytes)) => parse_nbt(bytes),
+        Some((&NBT_LZ4, bytes)) => parse_nbt(&inflate_lz4(bytes)?),
+        Some((&NBT_ZSTD, bytes)) => parse_nbt(&inflate_zstd(bytes)?),
+        _ => Err(invalid("unknown NBT chunk format")),
     }
 }
 
-fn native_payload(record: &[u8]) -> io::Result<Cow<'_, [u8]>> {
+fn checked_frame(record: &[u8]) -> io::Result<&[u8]> {
     let (frame, checksum) = bounded(record)?
         .split_last_chunk::<8>()
-        .ok_or_else(|| invalid("missing native record checksum"))?;
+        .ok_or_else(|| invalid("missing chunk record checksum"))?;
     if xxh3_64(frame) != u64::from_le_bytes(*checksum) {
-        return Err(invalid("native record checksum mismatch"));
+        return Err(invalid("chunk record checksum mismatch"));
     }
-    match frame.split_first() {
+    Ok(frame)
+}
+
+fn native_payload(record: &[u8]) -> io::Result<Cow<'_, [u8]>> {
+    match checked_frame(record)?.split_first() {
         Some((&NATIVE_NONE, bytes)) => Ok(Cow::Borrowed(bytes)),
         Some((&NATIVE_LZ4, bytes)) => Ok(Cow::Owned(inflate_lz4(bytes)?)),
         Some((&NATIVE_ZSTD, bytes)) => Ok(Cow::Owned(inflate_zstd(bytes)?)),

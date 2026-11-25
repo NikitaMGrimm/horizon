@@ -194,7 +194,7 @@ fn native_round_trip_keeps_vanilla_export() {
 }
 
 #[test]
-fn proto_nbt_and_anvil_compression_ids_stay_readable() {
+fn proto_nbt_round_trips() {
     let ctx = context();
     let tag = save::encode_proto(
         &SavedProto {
@@ -212,19 +212,11 @@ fn proto_nbt_and_anvil_compression_ids_stay_readable() {
     let expected = nbt_bytes(&tag);
     let records =
         [Codec::None, Codec::Lz4, Codec::default()].map(|codec| encode_tag(&tag, codec).unwrap());
-    assert_eq!(records.each_ref().map(|record| record[0]), [3, 0x22, 0x20]);
-    let anvil = [
-        Compression::Gzip,
-        Compression::Zlib,
-        Compression::None,
-        Compression::Lz4,
-    ]
-    .map(|compression| {
-        let mut record = vec![compression as u8];
-        record.extend(compression.encode(&expected).unwrap());
-        record
-    });
-    for record in records.into_iter().chain(anvil) {
+    assert_eq!(
+        records.each_ref().map(|record| record[0]),
+        [0x23, 0x22, 0x20]
+    );
+    for record in records {
         let BackendChunk::Tag(decoded) = codec.decode_chunk(&record).unwrap() else {
             panic!("proto chunk was returned as a full chunk");
         };
@@ -243,15 +235,35 @@ fn proto_nbt_and_anvil_compression_ids_stay_readable() {
     }
 }
 
+#[test]
+fn uncompressed_nbt_rejects_bit_flip_in_body() {
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::Byte(42),
+    };
+    let mut record = encode_tag(&tag, Codec::None).unwrap();
+    let value_offset = nbt_bytes(&tag).len();
+    record[value_offset] ^= 1;
+    assert_eq!(
+        read_tag(&record).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
 const C_ZSTD_EMPTY_NBT: [u8; 18] = [
     0x20, 0x28, 0xb5, 0x2f, 0xfd, 0x24, 0x04, 0x21, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0xa6, 0xb2,
     0x74, 0x25,
 ];
 
+fn with_checksum(mut record: Vec<u8>) -> Vec<u8> {
+    record.extend(xxh3_64(&record).to_le_bytes());
+    record
+}
+
 #[test]
 fn reads_c_zstd_frame() {
     assert_eq!(
-        nbt_bytes(&read_tag(&C_ZSTD_EMPTY_NBT).unwrap()),
+        nbt_bytes(&read_tag(&with_checksum(C_ZSTD_EMPTY_NBT.to_vec())).unwrap()),
         [10, 0, 0, 0]
     );
 }
@@ -262,7 +274,7 @@ fn zstd_content_size_over_limit_is_rejected() {
     let mut record = vec![0x20, 0x28, 0xb5, 0x2f, 0xfd, 0xa0];
     record.extend(size);
     record.extend([1, 0, 0]);
-    let err = read_tag(&record).unwrap_err();
+    let err = read_tag(&with_checksum(record)).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(
         err.get_ref()
@@ -273,14 +285,14 @@ fn zstd_content_size_over_limit_is_rejected() {
 
 #[test]
 fn malformed_zstd_frames_are_rejected() {
-    let tag = read_tag(&C_ZSTD_EMPTY_NBT).unwrap();
+    let tag = read_tag(&with_checksum(C_ZSTD_EMPTY_NBT.to_vec())).unwrap();
     let record = encode_tag(&tag, Codec::default()).unwrap();
     for end in 1..record.len() {
         assert!(read_tag(&record[..end]).is_err(), "accepted prefix {end}");
     }
-    let mut damaged = record.clone();
+    let mut damaged = C_ZSTD_EMPTY_NBT.to_vec();
     *damaged.last_mut().unwrap() ^= 0x01;
-    let err = read_tag(&damaged).unwrap_err();
+    let err = read_tag(&with_checksum(damaged)).unwrap_err();
     assert!(matches!(
         err.get_ref()
             .and_then(|err| err.downcast_ref::<zrip::DecompressError>()),
@@ -288,11 +300,11 @@ fn malformed_zstd_frames_are_rejected() {
     ));
     let mut wrong_size = C_ZSTD_EMPTY_NBT;
     wrong_size[6] = 5;
-    assert!(read_tag(&wrong_size).is_err());
+    assert!(read_tag(&with_checksum(wrong_size.to_vec())).is_err());
 
-    let mut concatenated = record;
+    let mut concatenated = C_ZSTD_EMPTY_NBT.to_vec();
     concatenated.extend(zrip::compress(&[], 1).unwrap());
-    assert!(read_tag(&concatenated).is_err());
+    assert!(read_tag(&with_checksum(concatenated)).is_err());
 }
 
 #[test]
@@ -455,6 +467,6 @@ fn malformed_payloads_with_valid_checksum_rejected() {
         signed(&mut damaged);
         assert_error(&codec, &damaged, wanted);
     }
-    let nbt_lz4 = [NBT_LZ4, 0xff, 0xff, 0xff, 0xff, 0];
+    let nbt_lz4 = with_checksum(vec![NBT_LZ4, 0xff, 0xff, 0xff, 0xff, 0]);
     assert_error(&codec, &nbt_lz4, "LZ4 output exceeds the size limit");
 }
