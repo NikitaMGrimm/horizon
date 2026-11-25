@@ -90,6 +90,7 @@ fn latest_delta_is_cumulative_after_save_and_reload() {
         &reader.decode_with_delta(&base, Some(latest)).unwrap(),
     );
 
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let mut reloaded = tracker.decode_durable(&base, Some(&first_delta)).unwrap();
     reloaded.set(4, first + 32, 4, 1);
     let save = tracker.encode(&reloaded, None).unwrap();
@@ -225,6 +226,82 @@ fn wrong_tables_missing_base_and_damaged_deltas_are_errors() {
     assert!(reader.decode_with_delta(&base, Some(&damaged)).is_err());
     signed(&mut damaged);
     assert!(reader.decode_with_delta(&base, Some(&damaged)).is_err());
+}
+
+#[test]
+fn durable_load_cannot_replace_a_pending_full_write() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    let mut replacement = chunk;
+    replacement.lit = false;
+    let pending = tracker.encode(&replacement, None).unwrap();
+    take_full(&pending);
+
+    tracker.decode_durable(&base, None).unwrap();
+    let mut loaded = tracker.decode_durable(&base, None).unwrap();
+    tracker.confirm_durable(pending);
+    loaded.set(3, loaded.min_y(), 3, 1);
+    take_full(&tracker.encode(&loaded, None).unwrap());
+}
+
+#[test]
+fn another_tracker_cannot_confirm_a_pending_base() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut other = DeltaCodec::new(context(), Codec::None).unwrap();
+    let chunk = dense_chunk();
+    take_full(&tracker.encode(&chunk, None).unwrap());
+    tracker.confirm_durable(other.encode(&chunk, None).unwrap());
+    take_full(&tracker.encode(&chunk, None).unwrap());
+}
+
+#[test]
+fn tag_read_requires_a_matching_base_for_native_deltas() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    chunk.block_entities.clear();
+    let save = tracker.encode(&chunk, None).unwrap();
+    let delta = take_delta(&save);
+    assert!(read_tag(delta).is_err());
+    let updated = read_tag_with_delta(&base, Some(delta)).unwrap();
+    assert_eq!(updated.tag.get("block_entities"), Some(&Tag::List(vec![])));
+    let original = nbt_bytes(&read_tag(&base).unwrap());
+    assert_ne!(nbt_bytes(&updated), original);
+
+    let mut stale = delta.to_vec();
+    let stale_stamp = if delta[15..23] == 1u64.to_le_bytes() {
+        2u64
+    } else {
+        1u64
+    };
+    stale[15..23].copy_from_slice(&stale_stamp.to_le_bytes());
+    signed(&mut stale);
+    assert_eq!(
+        nbt_bytes(&read_tag_with_delta(&base, Some(&stale)).unwrap()),
+        original
+    );
+    for offset in [3, 30, 38, 46] {
+        let mut wrong = delta.to_vec();
+        wrong[offset] ^= 1;
+        signed(&mut wrong);
+        assert!(read_tag_with_delta(&base, Some(&wrong)).is_err());
+    }
+}
+
+#[test]
+fn tracker_bounds_baselines_with_shared_sections() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let shared = Arc::clone(&chunk.sections[0]);
+    for position in 0..=16_384 {
+        chunk.x = position;
+        let save = tracker.encode(&chunk, None).unwrap();
+        take_full(&save);
+        tracker.confirm_durable(save);
+    }
+    tracker.sweep();
+    assert_eq!(Arc::weak_count(&shared), 16_384);
 }
 
 #[test]

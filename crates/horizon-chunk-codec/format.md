@@ -53,8 +53,9 @@ A full record lists all sections. A delta starts at offset 53 with `ceil(section
 mask bytes. Bit `i % 8` of byte `i / 8` selects resident section `i`, and unused high bits
 must be zero. Only selected sections follow, still in ascending Y order. An empty mask is
 valid: ticks or rest NBT can change without any section changing. A delta always carries
-both complete tick lists and complete rest NBT, replacing those of the base. `read_tag` reads
-the rest of the supplied record, so use the matching delta's rest if reading from a pair.
+both complete tick lists and complete rest NBT, replacing those of the base. Use
+`read_tag_with_delta` for a pair. It checks the same header fields as the full decoder
+and returns the applicable rest NBT without consulting the registry.
 
 After the sections come the block ticks and then the fluid ticks. Each list starts with its varint count.
 Each tick has a varint type ID, four `i32`s (absolute X, Y, Z, delay), and an `i8` priority. Then a `u32`
@@ -88,15 +89,21 @@ changed bits until it writes a new base. Replacing a section with equal contents
 counts as a change. The limit of eight changed sections leaves room above the measured
 1.1–1.9 changes per 24-section chunk in real play. If a delta exceeds 60% of the base's
 encoded size, write a fresh base rather than keep paying for a second record read and decode.
-A change to the lit flag also forces a full record.
+A change to the lit flag also forces a full record. Each tracker keeps at most 16,384
+positions. An evicted position needs a full save unless loaded again first. If an
+unconfirmed write is evicted, the tracker stops accepting loads as baselines for absent
+positions: it can no longer tell which of those positions has a write outstanding.
 
-Apply writes for a position in preparation order. Confirm a prepared write only after it is
-durable. Load into the tracker only from a pair known to be durable and forget tracking on
-an unload, failed write or failed sync. A stamp detects a stale delta; it does not make a
-two-key update atomic. For a full replacement, either publish the base write and delta
-deletion atomically, or leave the old delta intact until the new base is durable. Then the
-backend may delete the old delta before writing another, or leave it to be overwritten by
-the next delta. Do not queue a delayed deletion that could remove that next delta.
+Apply writes for a position in preparation order. The backend must serialize a position's
+pair reads and tracker updates with its writes; a reader must not install an older pair
+after a newer write is confirmed. Confirm a prepared write only after it is durable, using
+the receipt from the tracker that prepared it. Load into the tracker only from a pair known
+to be durable. A load during an unconfirmed write invalidates the baseline for the next
+save. Forget tracking on an unload, failed write or failed sync. A stamp detects a stale
+delta; it does not make a two-key update atomic. For a full replacement, either publish the
+base write and delta deletion atomically, or leave the old delta intact until the new base
+is durable. Then the backend may delete the old delta before writing another, or leave it
+to be overwritten by the next delta. Do not queue a delayed deletion that could remove that next delta.
 
 For example, while replacing durable `B1 + D1` with `B2`, a store that can recover keys
 independently must leave `D1` alone until `B2` is durable. Recovery can then see either

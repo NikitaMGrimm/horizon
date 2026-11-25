@@ -161,9 +161,7 @@ impl<'a> ChunkCodec<'a> {
     ) -> io::Result<(Box<Chunk>, u64, Vec<u8>)> {
         let base = native_payload(base)?;
         let (header, sections, tail) = Header::split(&base)?;
-        if header.mask.is_some() {
-            return Err(invalid("native delta requires a full base"));
-        }
+        header.require_base()?;
         self.check_layout(header.first, header.count)?;
         let fluids = tables::fluids();
         if header.states != self.context.registry.len() || header.hashes[0] != self.blocks.1 {
@@ -185,25 +183,7 @@ impl<'a> ChunkCodec<'a> {
         let mut mask = vec![0; header.count.div_ceil(8)];
         let mut tail = if let Some(payload) = delta.as_deref() {
             let (overlay, sections, delta_tail) = Header::split(payload)?;
-            let bits = overlay
-                .mask
-                .ok_or_else(|| invalid("expected a native delta"))?;
-            if overlay.stamp == header.stamp {
-                if overlay.states != header.states || overlay.hashes != header.hashes {
-                    return Err(invalid("native delta ID tables differ from its base"));
-                }
-                if (
-                    overlay.x,
-                    overlay.z,
-                    overlay.first,
-                    overlay.count,
-                    overlay.lit,
-                ) != (header.x, header.z, header.first, header.count, header.lit)
-                {
-                    return Err(invalid(
-                        "native delta layout, lighting or position differs from its base",
-                    ));
-                }
+            if let Some(bits) = overlay.mask_for(&header)? {
                 self.read_sections(&overlay, sections, &mut chunk)?;
                 mask.copy_from_slice(bits);
                 delta_tail
@@ -534,6 +514,33 @@ struct Header<'a> {
 }
 
 impl<'a> Header<'a> {
+    fn require_base(&self) -> io::Result<()> {
+        if self.mask.is_some() {
+            return Err(invalid("native delta requires a full base"));
+        }
+        Ok(())
+    }
+
+    fn mask_for(&self, base: &Header<'_>) -> io::Result<Option<&'a [u8]>> {
+        let mask = self
+            .mask
+            .ok_or_else(|| invalid("expected a native delta"))?;
+        if self.stamp != base.stamp {
+            return Ok(None);
+        }
+        if self.states != base.states || self.hashes != base.hashes {
+            return Err(invalid("native delta ID tables differ from its base"));
+        }
+        if (self.x, self.z, self.first, self.count, self.lit)
+            != (base.x, base.z, base.first, base.count, base.lit)
+        {
+            return Err(invalid(
+                "native delta layout, lighting or position differs from its base",
+            ));
+        }
+        Ok(Some(mask))
+    }
+
     fn split(payload: &'a [u8]) -> io::Result<(Self, Reader<'a>, Reader<'a>)> {
         let mut reader = Reader(payload);
         if reader.byte()? != VERSION {
@@ -601,8 +608,15 @@ fn check_coords(x: i32, z: i32) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn rest(payload: &[u8]) -> io::Result<NamedTag> {
-    let (_, _, mut tail) = Header::split(payload)?;
+pub(crate) fn rest(base: &[u8], delta: Option<&[u8]>) -> io::Result<NamedTag> {
+    let (header, _, mut tail) = Header::split(base)?;
+    header.require_base()?;
+    if let Some(delta) = delta {
+        let (overlay, _, delta_tail) = Header::split(delta)?;
+        if overlay.mask_for(&header)?.is_some() {
+            tail = delta_tail;
+        }
+    }
     for _ in 0..2 {
         for _ in 0..tail.tick_count()? {
             tail.varint()?;

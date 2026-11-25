@@ -12,6 +12,7 @@ use std::{
 
 const MAX_DELTA_SECTIONS: u32 = 8;
 const MAX_DELTA_PERCENT: u64 = 60;
+const MAX_TRACKED_POSITIONS: usize = 16_384;
 
 pub enum SaveRecord {
     /// Replace the base. Delete the old delta atomically with this write, or only after it is durable.
@@ -25,6 +26,7 @@ pub struct PreparedSave {
     pub record: SaveRecord,
     position: (i32, i32),
     ticket: u64,
+    issuer: Arc<()>,
 }
 
 struct Baseline {
@@ -64,6 +66,8 @@ pub struct DeltaCodec<'a> {
     codec: ChunkCodec<'a>,
     entries: HashMap<(i32, i32), Baseline>,
     ticket: u64,
+    issuer: Arc<()>,
+    evicted_pending: bool,
 }
 
 impl<'a> DeltaCodec<'a> {
@@ -72,6 +76,8 @@ impl<'a> DeltaCodec<'a> {
             codec: ChunkCodec::new(context, codec)?,
             entries: HashMap::new(),
             ticket: 0,
+            issuer: Arc::new(()),
+            evicted_pending: false,
         })
     }
 
@@ -87,12 +93,21 @@ impl<'a> DeltaCodec<'a> {
         let (record, mut next) = self.prepare(chunk, blending, old.as_ref())?;
         self.ticket += 1;
         next.pending = Some(self.ticket);
-        self.entries.insert(position, next);
+        self.track(position, next);
         Ok(PreparedSave {
             record,
             position,
             ticket: self.ticket,
+            issuer: Arc::clone(&self.issuer),
         })
+    }
+
+    fn track(&mut self, position: (i32, i32), next: Baseline) {
+        if self.entries.len() == MAX_TRACKED_POSITIONS && !self.entries.contains_key(&position) {
+            let evicted = *self.entries.keys().next().expect("tracker is at capacity");
+            self.evicted_pending |= self.entries.remove(&evicted).unwrap().pending.is_some();
+        }
+        self.entries.insert(position, next);
     }
 
     fn prepare(
@@ -132,9 +147,10 @@ impl<'a> DeltaCodec<'a> {
     }
 
     /// Confirm only after this write is durable, using the receipt from this tracker.
-    /// A receipt superseded by another encode, load, or forget is ignored.
+    /// A receipt superseded by another encode, forget, or eviction is ignored.
     pub fn confirm_durable(&mut self, prepared: PreparedSave) {
-        if let Some(entry) = self.entries.get_mut(&prepared.position)
+        if Arc::ptr_eq(&self.issuer, &prepared.issuer)
+            && let Some(entry) = self.entries.get_mut(&prepared.position)
             && entry.pending == Some(prepared.ticket)
         {
             entry.pending = None;
@@ -142,13 +158,16 @@ impl<'a> DeltaCodec<'a> {
     }
 
     /// Decode a pair known to be durable and track the returned sections for the next save.
+    /// A load while a write is outstanding invalidates the baseline without confirming it.
     /// For reads that might include an unsynced base, use `ChunkCodec::decode_with_delta` instead.
     pub fn decode_durable(&mut self, base: &[u8], delta: Option<&[u8]>) -> io::Result<Box<Chunk>> {
         let (chunk, stamp, mask) = self.codec.decode_native(base, delta)?;
-        self.entries.insert(
-            (chunk.x, chunk.z),
-            Baseline::new(&chunk, stamp, base.len(), mask),
-        );
+        let position = (chunk.x, chunk.z);
+        match self.entries.get_mut(&position) {
+            Some(entry) if entry.pending.is_some() => entry.stamp = 0,
+            None if self.evicted_pending => {}
+            _ => self.track(position, Baseline::new(&chunk, stamp, base.len(), mask)),
+        }
         Ok(chunk)
     }
 
@@ -157,13 +176,14 @@ impl<'a> DeltaCodec<'a> {
         self.entries.remove(&position);
     }
 
-    /// Drop entries with no surviving section. Use `forget` on unload if sections may be shared.
+    /// Drop confirmed entries with no surviving section. Shared sections can outlive the chunk.
     pub fn sweep(&mut self) {
         self.entries.retain(|_, entry| {
-            entry
-                .sections
-                .iter()
-                .any(|section| section.strong_count() != 0)
+            entry.pending.is_some()
+                || entry
+                    .sections
+                    .iter()
+                    .any(|section| section.strong_count() != 0)
         });
     }
 }
