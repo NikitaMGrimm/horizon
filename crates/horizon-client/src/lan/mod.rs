@@ -197,11 +197,11 @@ pub enum Out {
 pub type LoginGate =
     Arc<dyn Fn(SocketAddr, u128, &str) -> Option<horizon_core::nbt::Tag> + Send + Sync>;
 
-/// online-mode=true: the key pair the server made at startup
+/// online-mode=true: the X25519 key pair the server made at startup
 /// (MinecraftServer.initializeKeyPair) and how players are verified.
 pub struct OnlineMode {
-    pub key: horizon_protocol::rsa::RsaPrivateKey,
-    /// The public key as X.509 (PublicKey.getEncoded), sent in the hello.
+    pub key: horizon_protocol::crypto::KeyExchange,
+    /// The public key as X.509 (PublicKey.getEncoded), sent in the key packet.
     pub public_der: Vec<u8>,
     /// prevent-proxy-connections: the session service also checks the address.
     pub prevent_proxy: bool,
@@ -210,10 +210,10 @@ pub struct OnlineMode {
 impl OnlineMode {
     /// MinecraftServer.initializeKeyPair.
     pub fn generate(prevent_proxy: bool) -> Result<Self, String> {
-        let key = horizon_protocol::rsa::RsaPrivateKey::generate(1024)
+        let key = horizon_protocol::crypto::KeyExchange::generate()
             .map_err(|e| format!("Failed to generate key pair: {e}"))?;
         Ok(Self {
-            public_der: key.public_der(),
+            public_der: key.public_key_der().to_vec(),
             key,
             prevent_proxy,
         })

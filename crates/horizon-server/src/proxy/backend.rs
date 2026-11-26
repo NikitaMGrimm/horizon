@@ -2,7 +2,8 @@
 //! (docs/velocity-forwarding.md), so the proxy says who the player is and signs it with the shared secret.
 
 use super::wire::{
-    ConnReader, ConnWriter, Connection, PROTOCOL_VERSION, Writer, handshake, login, status,
+    ConnReader, ConnWriter, Connection, OPTION_COMPRESSION, PROTOCOL_VERSION, Writer, handshake,
+    login, status,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -71,6 +72,7 @@ pub fn login(game: SocketAddr, secret: &[u8], who: &Identity) -> Result<Backend,
         .encode(),
     )
     .map_err(down)?;
+    let mut pending_compression = None;
     loop {
         let (id, payload) = c.recv().map_err(down)?;
         match login::Clientbound::decode(id, &payload)
@@ -84,12 +86,36 @@ pub fn login(game: SocketAddr, secret: &[u8], who: &Identity) -> Result<Backend,
                 .encode();
                 c.send(&answer).map_err(down)?;
             }
-            login::Clientbound::Compression(t) => c.set_compression(t.threshold),
-            login::Clientbound::LoginFinished(_) => {
+            login::Clientbound::SetupCompression(t) => pending_compression = Some(t.threshold),
+            login::Clientbound::LoginFinished(p) => {
+                if p.options & OPTION_COMPRESSION != 0 {
+                    let threshold = pending_compression.ok_or_else(|| {
+                        Failure::Protocol("compression was enabled without a threshold".into())
+                    })?;
+                    c.set_compression_inbound(threshold);
+                }
+                c.send(
+                    &login::Serverbound::LoginAcknowledged(
+                        horizon_platform::protocol::packets::Empty,
+                    )
+                    .encode(),
+                )
+                .map_err(down)?;
+                if p.options & OPTION_COMPRESSION != 0 {
+                    let threshold = pending_compression.ok_or_else(|| {
+                        Failure::Protocol("compression was enabled without a threshold".into())
+                    })?;
+                    c.set_compression_outbound(threshold);
+                }
                 let (reader, writer) = c.split();
                 return Ok(Backend { reader, writer });
             }
             login::Clientbound::Disconnect(d) => return Err(Failure::Refused(d.reason_json)),
+            login::Clientbound::Key(_) | login::Clientbound::ApplyOptions(_) => {
+                return Err(Failure::Protocol(
+                    "the game is in online mode; the proxy needs online-mode=false".into(),
+                ));
+            }
             other => {
                 return Err(Failure::Protocol(format!(
                     "unexpected login packet {other:?}"
