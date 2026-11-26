@@ -21,7 +21,7 @@ public final class VanillaFaceVisibilityOracle {
                 type.getDeclaredMethod("skipRendering",BlockState.class,BlockState.class,Direction.class);
                 return switch(type.getSimpleName()) {
                     case "BlockBehaviour" -> "never";
-                    case "HalfTransparentBlock", "PowderSnowBlock" -> "same_block";
+                    case "HalfTransparentBlock", "PowderSnowBlock", "IceBlock" -> "same_block";
                     case "IronBarsBlock" -> "bars";
                     case "LeavesBlock" -> "leaves";
                     case "LiquidBlock" -> "liquid";

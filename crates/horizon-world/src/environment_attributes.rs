@@ -65,7 +65,7 @@ const fn a(id: &'static str, kind: Kind, default: Default, range: Range) -> Attr
 }
 
 /// `EnvironmentAttributes`, in registration order.
-pub static ATTRIBUTES: [Attribute; 51] = {
+pub static ATTRIBUTES: [Attribute; 52] = {
     use Default as D;
     use Kind::*;
     [
@@ -126,6 +126,12 @@ pub static ATTRIBUTES: [Attribute; 51] = {
         a("visual/star_angle", AngleDegrees, D::Float(0.0), Range::Any),
         a("visual/moon_phase", Other, D::Unported, Range::Any),
         a("visual/star_brightness", Float, D::Float(0.0), UNIT),
+        a(
+            "visual/has_sky_occluder",
+            Boolean,
+            D::Bool(false),
+            Range::Any,
+        ),
         a(
             "visual/block_light_tint",
             RgbColor,
