@@ -1,6 +1,6 @@
 {
   "horizon.storage.failed": "Native chunk storage failed",
-  "horizon.storage.reopen": "Chunk, entity, and point-of-interest saves are disabled until you reopen the world.",
+  "horizon.storage.reopen": "Chunk, entity, POI, and autosave/exit world saves are disabled until reopen; player logout saves still write.",
   "horizon.no_resources.title": "No prepared game files",
   "horizon.no_resources.prepare": "Prepare them with horizon-prepare --prepare, or pass --resources <folder>.",
   "horizon.no_resources.looked_in": "No prepared game files in %s",

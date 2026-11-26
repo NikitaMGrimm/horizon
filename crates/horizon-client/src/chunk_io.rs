@@ -73,7 +73,7 @@ pub fn report_save_failure(dir: &Path, x: i32, z: i32, error: &dyn std::fmt::Dis
 /// The native backend calls this once, when it first disables writes for the world.
 pub fn report_storage_failure(reason: &str) -> String {
     let message = format!(
-        "Native chunk storage failed. Chunk, entity, and point-of-interest saves are disabled until you reopen the world: {reason}"
+        "Native chunk storage failed. Chunk, entity, POI, and autosave/exit world saves are disabled until you reopen the world; player logout saves still write: {reason}"
     );
     log::error!("{message}");
     with(|pending| pending.storage_failure = true);

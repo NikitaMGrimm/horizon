@@ -35,8 +35,9 @@ batch's reservations and allows a later write.
 
 A native read, write, sync or maintenance error disables chunk, entity and point-of-interest
 saves in every dimension until the world is reopened. Streaming can still generate chunks in
-memory, but cannot save replacements. Level metadata, player files and other files outside the
-native store keep saving normally.
+memory, but cannot save replacements. Autosave and world exit also skip level metadata and
+player files (`save_game_metadata`, `save_game_if_storage_healthy`), whereas a player's own
+logout save (`save_guest`) and other standalone saves outside the store still write.
 
 Each successful batch runs a maintenance pass with a 1 MiB relocation budget, plus at
 most one record beyond that budget. Pending relocations sync with the next batch or on
