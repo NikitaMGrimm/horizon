@@ -33,9 +33,10 @@ cleanup waits. After a reopen, the next base write to that position queues clean
 Only a durable write can seed the tracker. An encode failure writes nothing, forgets the
 batch's reservations and allows a later write.
 
-A native read error is not an absent record: like a store write, sync or maintenance error,
-it disables storage for every dimension until the world is closed and reopened. Streaming can
-still generate chunks in memory, but neither it nor a save can publish replacement records.
+A native read, write, sync or maintenance error disables chunk, entity and point-of-interest
+saves in every dimension until the world is reopened. Streaming can still generate chunks in
+memory, but cannot save replacements. Level metadata, player files and other files outside the
+native store keep saving normally.
 
 Each successful batch runs a maintenance pass with a 1 MiB relocation budget, plus at
 most one record beyond that budget. Pending relocations sync with the next batch or on
