@@ -46,8 +46,21 @@ struct OpenStores {
 }
 
 enum Entry {
-    Open(Weak<NativeBackend>),
-    Converting,
+    Open {
+        world: PathBuf,
+        backend: Weak<NativeBackend>,
+    },
+    Converting {
+        world: PathBuf,
+    },
+}
+
+impl Entry {
+    fn world(&self) -> &Path {
+        match self {
+            Self::Open { world, .. } | Self::Converting { world } => world,
+        }
+    }
 }
 
 struct DisabledDimension(Arc<WorldHealth>);
@@ -80,13 +93,31 @@ impl Backend for DisabledDimension {
     }
 }
 
-pub(super) fn reserve_conversion(root: &Path) -> Result<Lease> {
+pub(super) fn reserve_conversion(world: &Path, root: &Path) -> Result<Lease> {
     let dimensions = dimensions();
     let mut open = dimensions.open.lock().unwrap();
-    if open.dimensions.contains_key(root) {
+    open.worlds.retain(|_, health| health.strong_count() > 0);
+    if let Some(health) = open.worlds.get(world).and_then(Weak::upgrade) {
+        if health.failure.get().is_some() {
+            return Err(format!(
+                "{} has a latched native storage failure; close the world before converting",
+                world.display()
+            )
+            .into());
+        }
+        return Err(format!("{} is already open", world.display()).into());
+    }
+    if open.dimensions.contains_key(root)
+        || (world != root && open.dimensions.values().any(|entry| entry.world() == world))
+    {
         return Err(format!("{} is already open or converting", root.display()).into());
     }
-    open.dimensions.insert(root.to_owned(), Entry::Converting);
+    open.dimensions.insert(
+        root.to_owned(),
+        Entry::Converting {
+            world: world.to_owned(),
+        },
+    );
     Ok(Lease {
         dimensions: Arc::clone(dimensions),
         world: None,
@@ -124,26 +155,43 @@ impl Dimensions {
         shape: LevelShape,
     ) -> Result<Option<Arc<dyn Backend>>> {
         if !is_native_world(world) {
-            match fs::canonicalize(root) {
-                Ok(canonical_root) => {
-                    let mut open = self.open.lock().unwrap();
-                    while let Some(entry) = open.dimensions.get(&canonical_root) {
+            let canonical_world = match fs::canonicalize(world) {
+                Ok(path) => Some(path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            let canonical_root = match fs::canonicalize(root) {
+                Ok(path) => Some(path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            if canonical_world.is_some() || canonical_root.is_some() {
+                let mut open = self.open.lock().unwrap();
+                if let Some(canonical_world) = &canonical_world
+                    && open.dimensions.values().any(|entry| {
+                        matches!(entry, Entry::Converting { world } if world == canonical_world)
+                    })
+                {
+                    return Err("dimension is being converted".into());
+                }
+                if let Some(canonical_root) = &canonical_root {
+                    while let Some(entry) = open.dimensions.get(canonical_root) {
                         match entry {
-                            Entry::Converting => return Err("dimension is being converted".into()),
-                            Entry::Open(entry) if entry.upgrade().is_some() => {
+                            Entry::Converting { .. } => {
+                                return Err("dimension is being converted".into());
+                            }
+                            Entry::Open { backend, .. } if backend.upgrade().is_some() => {
                                 return Err(format!(
                                     "{} is open as a native store without native world metadata",
                                     root.display()
                                 )
                                 .into());
                             }
-                            Entry::Open(_) => open = self.closed.wait(open).unwrap(),
+                            Entry::Open { .. } => open = self.closed.wait(open).unwrap(),
                         }
                     }
-                    convert::recover_switch(&canonical_root)?;
+                    convert::recover_switch(canonical_root)?;
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error.into()),
             }
             return match fs::symlink_metadata(root.join(STORE_DIR)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -160,11 +208,19 @@ impl Dimensions {
         let root = native_dimension_path(world, &canonical_world, root)?;
         let store = root.join(STORE_DIR);
         let mut open = self.open.lock().unwrap();
-        while let Some(entry) = open.dimensions.get(&root) {
+        loop {
+            if open.dimensions.values().any(
+                |entry| matches!(entry, Entry::Converting { world } if world == &canonical_world),
+            ) {
+                return Err("dimension is being converted".into());
+            }
+            let Some(entry) = open.dimensions.get(&root) else {
+                break;
+            };
             match entry {
-                Entry::Converting => return Err("dimension is being converted".into()),
-                Entry::Open(entry) => {
-                    if let Some(backend) = entry.upgrade() {
+                Entry::Converting { .. } => return Err("dimension is being converted".into()),
+                Entry::Open { backend, .. } => {
+                    if let Some(backend) = backend.upgrade() {
                         drop(open);
                         backend.check_shape(shape)?;
                         return Ok(Some(backend));
@@ -211,12 +267,17 @@ impl Dimensions {
             .insert(canonical_world.clone(), Arc::downgrade(&health));
         backend.lease = Some(Lease {
             dimensions: Arc::clone(self),
-            world: Some(canonical_world),
+            world: Some(canonical_world.clone()),
             root: root.clone(),
         });
         let backend = Arc::new(backend);
-        open.dimensions
-            .insert(root, Entry::Open(Arc::downgrade(&backend)));
+        open.dimensions.insert(
+            root,
+            Entry::Open {
+                world: canonical_world,
+                backend: Arc::downgrade(&backend),
+            },
+        );
         Ok(Some(backend))
     }
 }

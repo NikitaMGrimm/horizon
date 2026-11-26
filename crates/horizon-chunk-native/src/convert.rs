@@ -133,7 +133,7 @@ pub(crate) fn convert_inner(
             "minecraft:overworld"
         }
     });
-    let _lease = factory::reserve_conversion(&root)?;
+    let _lease = factory::reserve_conversion(&world, &root)?;
     let _session = lock_session(&root, &world)?;
     if switch::recover(&root)? == Some(into) {
         return Ok(Outcome::Recovered);
@@ -484,6 +484,7 @@ impl Source<'_> {
         let mut inventory = Inventory::new();
         match self {
             Self::Native(backend) => {
+                backend.check_failure()?;
                 for (rx, rz) in backend.store.region_keys()? {
                     for folder in Folder::ALL {
                         let keys = backend.store.keys_in_region(folder.kind(), rx, rz)?;
@@ -621,6 +622,7 @@ impl Reader<'_> {
     ) -> Result<Payload> {
         let mut tag = match &mut self.input {
             Input::Native(backend) if self.folder == Folder::Chunk => {
+                backend.check_failure()?;
                 let (base, delta) = backend.pair(pos.x, pos.z)?.ok_or("missing native base")?;
                 if is_native_record(&base) {
                     let chunk = if source {
@@ -838,7 +840,10 @@ impl<'a> Output<'a> {
 
     fn finish(self, empty: bool) -> io::Result<()> {
         match self {
-            Self::Native(backend) => backend.store.sync(),
+            Self::Native(backend) => {
+                backend.check_failure()?;
+                backend.store.sync()
+            }
             Self::Anvil(root) => {
                 if empty {
                     RegionWriter::create(Folder::Chunk.path(root, (0, 0)))?.finish()?;

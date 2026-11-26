@@ -1208,3 +1208,146 @@ fn process_abort_at_every_switch_boundary_recovers_both_ways() {
         }
     }
 }
+
+#[test]
+fn refuses_converting_any_dimension_of_an_open_or_latched_world() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let overworld = world.join("dimensions/minecraft/overworld");
+    let extra = world.join("dimensions/pack/extra");
+    fixture(&overworld);
+    fixture(&extra);
+    drop(SessionLock::acquire(world).unwrap());
+    run(&overworld, Format::Native);
+    run(&extra, Format::Native);
+    save::Level::default().write_new_native(world).unwrap();
+
+    let open = factory();
+    let overworld_backend = open(world, &overworld, SHAPE).unwrap().unwrap();
+    failure(&extra, Format::Anvil, "already open");
+
+    overworld_backend.fail_read("region", TARGET.0, TARGET.1, &"injected read error");
+    let disabled = open(world, &extra, SHAPE).unwrap().unwrap();
+    assert!(disabled.storage_failure().is_some());
+    drop(overworld_backend);
+
+    failure(&overworld, Format::Anvil, "latched native storage failure");
+    failure(&extra, Format::Anvil, "latched native storage failure");
+    assert!(overworld.join(STORE_DIR).is_dir());
+    assert!(extra.join(STORE_DIR).is_dir());
+    assert!(!overworld.join("region").exists());
+    assert!(!extra.join("region").exists());
+
+    drop(disabled);
+    run(&extra, Format::Anvil);
+    assert!(extra.join(FULL_FILE).is_file());
+}
+
+#[test]
+fn native_conversion_publishes_sr_without_pending_or_world_metadata_and_rejects_corrupt_regions() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let root = world.join("dimensions/minecraft/overworld");
+    fixture(&root);
+    drop(SessionLock::acquire(world).unwrap());
+
+    run(&root, Format::Native);
+    assert!(!world.join("level.dat").exists());
+    assert!(!world.join(save::NATIVE_LEVEL).exists());
+    assert!(!root.join("level.dat").exists());
+    assert!(!root.join(save::NATIVE_LEVEL).exists());
+
+    let mut sr_count = 0usize;
+    for entry in fs::read_dir(root.join(STORE_DIR)).unwrap() {
+        let path = entry.unwrap().path();
+        assert_ne!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("pending"),
+            "unexpected pending region file: {}",
+            path.display()
+        );
+        if path.extension().and_then(|ext| ext.to_str()) == Some("sr") {
+            sr_count += 1;
+        }
+    }
+    assert!(sr_count > 0);
+
+    let region = root.join(STORE_DIR).join("r.-1.0.sr");
+    assert!(region.is_file());
+    for bytes in [Vec::new(), vec![0u8; 4096]] {
+        fs::write(&region, &bytes).unwrap();
+        let error = convert_dimension(&root, Format::Anvil, &tables(), Options::default(), |_| {})
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("root")
+                || error.to_string().contains("empty")
+                || error.to_string().contains("corrupt")
+                || error.to_string().contains("invalid"),
+            "{error}"
+        );
+        assert!(root.join(STORE_DIR).is_dir());
+        assert!(!root.join("region").exists());
+        assert!(!root.join("chunks.horizon.backup").exists());
+    }
+}
+
+#[test]
+fn staging_corruption_and_latched_output_stop_native_conversion_without_publishing() {
+    use horizon_chunk_store::sim::{FaultPlan, Op, SimVfs};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    let error = convert::convert_inner(
+        root,
+        Format::Native,
+        &tables(),
+        Options::default(),
+        |_| {},
+        |stage| {
+            fs::write(stage.join(STORE_DIR).join("r.-1.0.sr"), [])?;
+            Ok(())
+        },
+        || {},
+    )
+    .unwrap_err();
+    assert!(!error.to_string().is_empty());
+    assert!(root.join(FULL_FILE).is_file());
+    assert!(!root.join(STORE_DIR).exists());
+    assert!(!root.join("chunks.anvil.backup").exists());
+
+    let vfs = Arc::new(SimVfs::new());
+    let backend = NativeBackend::open(
+        vfs.clone(),
+        Path::new("stage/chunks.horizon"),
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    vfs.set_faults(FaultPlan {
+        ops: Op::Sync.bit(),
+        nth: 1,
+        repeat: 1,
+        ..FaultPlan::NONE
+    });
+    let full = chunk(TARGET, 1);
+    assert!(
+        backend
+            .write(
+                "region",
+                &[(TARGET, BackendRecord::Chunk(&full, tables(), None))]
+            )
+            .is_err()
+    );
+    assert!(backend.storage_failure().is_some());
+    assert!(backend.check_failure().is_err());
+    vfs.set_faults(FaultPlan::NONE);
+    assert!(
+        backend
+            .write(
+                "region",
+                &[(TARGET, BackendRecord::Chunk(&full, tables(), None))]
+            )
+            .is_err()
+    );
+}
