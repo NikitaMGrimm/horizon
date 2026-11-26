@@ -16,7 +16,7 @@ use horizon_core::{
 use horizon_world::{DATA_VERSION, chunk::legacy_entities, worldgen::blending::BlendingData};
 use std::{
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, RwLock},
 };
 
 const VERSION: u8 = 1;
@@ -31,7 +31,7 @@ const MAX_TICKS: usize = 1 << 20;
 /// (up to 64 MiB) only saves work across saves made through the same codec.
 pub struct ChunkCodec {
     codec: Codec,
-    tables: Mutex<TableCache>,
+    tables: RwLock<TableCache>,
     block_entities: BlockEntityCache,
 }
 
@@ -46,16 +46,13 @@ impl ChunkCodec {
     pub fn new(codec: Codec) -> Self {
         Self {
             codec,
-            tables: Mutex::default(),
+            tables: RwLock::default(),
             block_entities: BlockEntityCache::default(),
         }
     }
 
     pub(crate) fn tables(&self, context: &BackendContext<'_>) -> io::Result<TableHashes> {
-        self.tables
-            .lock()
-            .unwrap()
-            .get(context.registry, context.biomes)
+        TableCache::get(&self.tables, context.registry, context.biomes)
     }
 
     /// Encode a full chunk. `blending` comes from `BackendRecord::Chunk`.

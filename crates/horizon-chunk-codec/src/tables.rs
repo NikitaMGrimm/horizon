@@ -1,10 +1,14 @@
 use crate::{invalid, native::put_varint};
 use horizon_client_lib::biome::Biomes;
 use horizon_world::{
-    fluid::{FluidKind, mod_fluids},
+    fluid::{FluidKind, ModFluidType, with_mod_fluid_types},
     registry::{BlockRegistry, BlockStateId},
 };
-use std::{collections::HashMap, io, sync::Weak};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{RwLock, Weak},
+};
 use xxhash_rust::xxh3::xxh3_64;
 
 type CountedHash = (usize, u64);
@@ -27,11 +31,41 @@ pub(crate) struct TableCache {
 
 impl TableCache {
     pub(crate) fn get(
-        &mut self,
+        cache: &RwLock<Self>,
         registry: &BlockRegistry,
         biomes: &Biomes,
     ) -> io::Result<TableHashes> {
         let identity = registry.state_table_identity();
+        {
+            let cache = cache.read().unwrap();
+            if let Some(hashes) =
+                with_mod_fluid_types(|fluids| cache.cached(&identity, biomes, fluids))
+            {
+                return Ok(hashes);
+            }
+        }
+        let mut cache = cache.write().unwrap();
+        with_mod_fluid_types(|fluids| cache.refresh(registry, identity, biomes, fluids))
+    }
+
+    fn cached(
+        &self,
+        identity: &Weak<dyn Send + Sync>,
+        biomes: &Biomes,
+        fluids: &[&'static ModFluidType],
+    ) -> Option<TableHashes> {
+        let (previous, blocks) = self.blocks.as_ref()?;
+        (Weak::ptr_eq(previous, identity) && self.biomes_match(biomes) && self.fluids_match(fluids))
+            .then(|| self.hashes(*blocks))
+    }
+
+    fn refresh(
+        &mut self,
+        registry: &BlockRegistry,
+        identity: Weak<dyn Send + Sync>,
+        biomes: &Biomes,
+        fluids: &[&'static ModFluidType],
+    ) -> io::Result<TableHashes> {
         let blocks = match &self.blocks {
             Some((previous, hash)) if Weak::ptr_eq(previous, &identity) => *hash,
             _ => {
@@ -40,31 +74,42 @@ impl TableCache {
                 hash
             }
         };
-        if self.biome_names.is_empty()
-            || self.biome_names.len() != biomes.list.len()
-            || biomes
-                .list
-                .iter()
-                .zip(&self.biome_names)
-                .enumerate()
-                .any(|(id, (biome, name))| {
-                    &biome.name != name || usize::from(biomes.id(name)) != id
-                })
-        {
+        if !self.biomes_match(biomes) {
             let names = biome_names(biomes)?;
             self.biome_hash = hash_names(&names);
             self.biome_names = names.into_iter().map(str::to_owned).collect();
         }
-        let names = fluid_names();
-        if self.fluid_names != names {
+        if !self.fluids_match(fluids) {
+            let names: Vec<_> = fluid_names(fluids).collect();
             self.fluid_hash = hash_names(&names);
             self.fluid_names = names;
         }
-        Ok(TableHashes {
+        Ok(self.hashes(blocks))
+    }
+
+    fn biomes_match(&self, biomes: &Biomes) -> bool {
+        !self.biome_names.is_empty()
+            && self.biome_names.len() == biomes.list.len()
+            && biomes
+                .list
+                .iter()
+                .zip(&self.biome_names)
+                .enumerate()
+                .all(|(id, (biome, name))| {
+                    &biome.name == name && usize::from(biomes.id(name)) == id
+                })
+    }
+
+    fn fluids_match(&self, fluids: &[&'static ModFluidType]) -> bool {
+        self.fluid_names.iter().copied().eq(fluid_names(fluids))
+    }
+
+    fn hashes(&self, blocks: CountedHash) -> TableHashes {
+        TableHashes {
             blocks,
             biomes: (self.biome_names.len(), self.biome_hash),
             fluids: (self.fluid_names.len(), self.fluid_hash),
-        })
+        }
     }
 }
 
@@ -130,16 +175,12 @@ fn biome_names(biomes: &Biomes) -> io::Result<Vec<&str>> {
     Ok(names)
 }
 
-fn fluid_names() -> Vec<&'static str> {
-    FluidKind::ALL
-        .into_iter()
-        .map(FluidKind::name)
-        .chain(
-            mod_fluids()
-                .into_iter()
-                .flat_map(|(_, fluid)| [fluid.id.as_str(), fluid.flowing_id.as_str()]),
-        )
-        .collect()
+fn fluid_names<'a>(fluids: &'a [&'static ModFluidType]) -> impl Iterator<Item = &'static str> + 'a {
+    FluidKind::ALL.into_iter().map(FluidKind::name).chain(
+        fluids
+            .iter()
+            .flat_map(|fluid| [fluid.id.as_str(), fluid.flowing_id.as_str()]),
+    )
 }
 
 fn hash_names(names: &[&str]) -> u64 {
@@ -150,4 +191,35 @@ fn hash_names(names: &[&str]) -> u64 {
         body.extend_from_slice(name.as_bytes());
     }
     xxh3_64(&body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_world::fluid::ModFluidRules;
+
+    #[test]
+    fn warm_fluid_names_detect_registration_and_replacement() {
+        let fluid = |flowing_id: &str| -> &'static ModFluidType {
+            Box::leak(Box::new(ModFluidType {
+                id: "test:fluid".into(),
+                flowing_id: flowing_id.into(),
+                bucket: None,
+                rules: ModFluidRules {
+                    tick_delay: 5,
+                    drop_off: 1,
+                    slope_find_distance: 4,
+                    converts_to_source: false,
+                },
+            }))
+        };
+        let first = [fluid("test:flowing_fluid")];
+        let cache = TableCache {
+            fluid_names: fluid_names(&first).collect(),
+            ..TableCache::default()
+        };
+        assert!(cache.fluids_match(&first));
+        assert!(!cache.fluids_match(&[]));
+        assert!(!cache.fluids_match(&[fluid("test:other_flowing_fluid")]));
+    }
 }
