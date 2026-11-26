@@ -31,6 +31,51 @@ fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
 }
 
 #[test]
+fn dedicated_startup_ignores_converter_backup_and_staging_native_stores() {
+    use super::*;
+    let temp = tempfile::tempdir().unwrap();
+
+    // Anvil world converted back from native (keeping chunks.horizon.backup) and with a kept staging dir.
+    let anvil = temp.path().join("anvil");
+    Level::default().write(&anvil).unwrap();
+    let overworld = dimension_dir(&anvil, "minecraft:overworld");
+    let nested = dimension_dir(&anvil, "pack:nested/level");
+    fs::create_dir_all(overworld.join("chunks.horizon.backup").join(NATIVE_STORE)).unwrap();
+    fs::create_dir_all(
+        overworld
+            .join(".chunk-convert-staging-kept")
+            .join(NATIVE_STORE),
+    )
+    .unwrap();
+    fs::create_dir_all(nested.join("chunks.horizon.backup").join(NATIVE_STORE)).unwrap();
+    assert!(!dedicated_world_needs_creation(&anvil).unwrap());
+
+    // Dangling level.horizon.dat with only backup, staging, or non-dimension stores must be refused.
+    let dangling = temp.path().join("dangling");
+    Level::default().write_new_native(&dangling).unwrap();
+    let dangling_overworld = dimension_dir(&dangling, "minecraft:overworld");
+    fs::create_dir_all(
+        dangling_overworld
+            .join("chunks.horizon.backup")
+            .join(NATIVE_STORE),
+    )
+    .unwrap();
+    fs::create_dir_all(
+        dangling_overworld
+            .join(".chunk-convert-staging-kept")
+            .join(NATIVE_STORE),
+    )
+    .unwrap();
+    fs::create_dir_all(dangling.join("dimensions").join(NATIVE_STORE)).unwrap();
+    fs::create_dir_all(dangling.join("dimensions/minecraft").join(NATIVE_STORE)).unwrap();
+    assert!(dedicated_world_needs_creation(&dangling).is_err());
+
+    // Once a real dimension store exists, dedicated startup accepts the native world.
+    fs::create_dir_all(dimension_dir(&dangling, "pack:nested/level").join(NATIVE_STORE)).unwrap();
+    assert!(!dedicated_world_needs_creation(&dangling).unwrap());
+}
+
+#[test]
 fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     use super::*;
     let world = tempfile::tempdir().unwrap();

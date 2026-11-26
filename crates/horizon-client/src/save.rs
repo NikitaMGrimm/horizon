@@ -4078,6 +4078,17 @@ pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
 }
 
 fn has_native_store(path: &Path) -> std::io::Result<bool> {
+    has_native_store_at(path, 0)
+}
+
+fn is_converter_sidecar(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        matches!(name, "chunks.horizon.backup" | "chunks.anvil.backup")
+            || name.starts_with(".chunk-convert-staging-")
+    })
+}
+
+fn has_native_store_at(path: &Path, depth: usize) -> std::io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => (),
         Ok(_) => return Ok(false),
@@ -4088,7 +4099,8 @@ fn has_native_store(path: &Path) -> std::io::Result<bool> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        if entry.file_name() == NATIVE_STORE {
+        let name = entry.file_name();
+        if depth >= 2 && name == NATIVE_STORE {
             if !kind.is_dir() {
                 return Err(std::io::Error::other(format!(
                     "{} is not a native store directory",
@@ -4096,8 +4108,8 @@ fn has_native_store(path: &Path) -> std::io::Result<bool> {
                 )));
             }
             found = true;
-        } else if kind.is_dir() {
-            found |= has_native_store(&entry.path())?;
+        } else if kind.is_dir() && !(depth >= 2 && is_converter_sidecar(&name)) {
+            found |= has_native_store_at(&entry.path(), depth + 1)?;
         }
     }
     Ok(found)
