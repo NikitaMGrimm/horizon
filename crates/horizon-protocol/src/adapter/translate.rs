@@ -525,14 +525,16 @@ pub fn serverbound(
             renumbered(id, body)
         }
         // 26.3 also states where the client was teleported to; 26.2 only the teleport's id.
-        (State::Play, sb::ACCEPT_TELEPORTATION) => {
+        (State::Play, sb::ACCEPT_TELEPORTATION)
+            if session.version.at_most(ServerVersion::V26_2) =>
+        {
             let mut r = Reader::new(payload);
             let mut w = Writer::new();
             w.varint(r.varint()?);
             renumbered(id, w.data)
         }
         // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1; 26.2 has no such action.
-        (State::Play, sb::PLAYER_ACTION) => {
+        (State::Play, sb::PLAYER_ACTION) if session.version.at_most(ServerVersion::V26_2) => {
             let mut r = Reader::new(payload);
             let action = r.varint()?;
             let action = match action {
@@ -566,7 +568,7 @@ pub fn serverbound(
             v26_1::spectate(session, payload)
         }
         // 26.3's punch took over 26.2's swing of the main hand.
-        (State::Play, sb::PUNCH) => {
+        (State::Play, sb::PUNCH) if session.version.at_most(ServerVersion::V26_2) => {
             let mut w = Writer::new();
             w.varint(0);
             Ok(Some((swing_id(session.version), w.data)))
@@ -582,7 +584,9 @@ pub fn serverbound(
         }
         // 26.3 ends sign_update with the side (a VarInt); every older release reads it as a boolean right
         // after the position, before the four lines.
-        (State::Play, sb::SIGN_UPDATE) => renumbered(id, sign_update(payload)?),
+        (State::Play, sb::SIGN_UPDATE) if session.version.at_most(ServerVersion::V26_2) => {
+            renumbered(id, sign_update(payload)?)
+        }
         _ => renumbered(id, payload.to_vec()),
     }
 }
