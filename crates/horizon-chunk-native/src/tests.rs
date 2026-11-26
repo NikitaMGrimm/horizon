@@ -823,6 +823,97 @@ fn an_unknown_terrain_status_latches_on_full_and_proto_reads() {
 }
 
 #[test]
+fn undecodable_native_full_and_proto_records_latch() {
+    let ctx = context();
+
+    // Status ":full" passes ChunkStatus::from_nbt but decode_with rejects it.
+    {
+        let backend = Arc::new(open(Arc::new(SimVfs::new())));
+        let save = SaveDir::with_backend("world".into(), SHAPE, backend.clone());
+        let mut tag = export(&chunk(TARGET, 1));
+        let Tag::Compound(root) = &mut tag.tag else {
+            unreachable!()
+        };
+        root.insert("Status".into(), Tag::String(":full".into()));
+        backend
+            .write("region", &[(TARGET, BackendRecord::Tag(&tag))])
+            .unwrap();
+        assert!(
+            save.load(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                .is_none()
+        );
+        assert!(
+            save.storage_failure()
+                .unwrap()
+                .contains("invalid native full chunk record")
+        );
+        assert!(write_chunk(backend.as_ref(), &chunk(TARGET, 7)).is_err());
+    }
+
+    // Missing top-level xPos/zPos (only under Level at current DataVersion) latches on both
+    // full and proto loads, while normal early-status records do not latch.
+    for load_proto in [false, true] {
+        let backend = Arc::new(open(Arc::new(SimVfs::new())));
+        let save = SaveDir::with_backend("world".into(), SHAPE, backend.clone());
+
+        let mut early = proto(chunk(ANCHOR, 1));
+        let Tag::Compound(early_root) = &mut early.tag else {
+            unreachable!()
+        };
+        early_root.insert("Status".into(), Tag::String("minecraft:biomes".into()));
+        backend
+            .write("region", &[(ANCHOR, BackendRecord::Tag(&early))])
+            .unwrap();
+        assert!(
+            save.load(ANCHOR.0, ANCHOR.1, ctx.registry, ctx.biomes)
+                .is_none()
+        );
+        assert!(
+            save.load_proto(ANCHOR.0, ANCHOR.1, ctx.registry, ctx.biomes)
+                .is_none()
+        );
+        assert!(save.storage_failure().is_none());
+
+        let mut tag = if load_proto {
+            proto(chunk(TARGET, 2))
+        } else {
+            export(&chunk(TARGET, 2))
+        };
+        let Tag::Compound(root) = &mut tag.tag else {
+            unreachable!()
+        };
+        let x = root.remove(&"xPos".into()).unwrap();
+        let z = root.remove(&"zPos".into()).unwrap();
+        root.insert("Level".into(), Tag::compound([("xPos", x), ("zPos", z)]));
+        backend
+            .write("region", &[(TARGET, BackendRecord::Tag(&tag))])
+            .unwrap();
+        if load_proto {
+            assert!(
+                save.load_proto(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                    .is_none()
+            );
+            assert!(
+                save.storage_failure()
+                    .unwrap()
+                    .contains("invalid native proto chunk record")
+            );
+        } else {
+            assert!(
+                save.load(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                    .is_none()
+            );
+            assert!(
+                save.storage_failure()
+                    .unwrap()
+                    .contains("invalid native full chunk record")
+            );
+        }
+        assert!(write_chunk(backend.as_ref(), &chunk(TARGET, 7)).is_err());
+    }
+}
+
+#[test]
 fn missing_structure_starts_latch_before_generation_can_save() {
     for missing_structures in [true, false] {
         let backend = Arc::new(open(Arc::new(SimVfs::new())));
