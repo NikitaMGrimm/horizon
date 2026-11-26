@@ -276,6 +276,48 @@ fn another_tracker_cannot_confirm_a_pending_base() {
 }
 
 #[test]
+fn load_between_planning_and_encoding_invalidates_the_reservation() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    let mut replacement = chunk.clone();
+    replacement.lit = false;
+    let plan = tracker.plan(&replacement, None);
+
+    tracker.decode_durable(&base, None).unwrap();
+    let prepared = plan.encode().unwrap();
+    take_full(&prepared);
+    tracker.confirm_durable(prepared);
+    take_full(&tracker.encode(&replacement, None).unwrap());
+}
+
+#[test]
+fn plans_encode_independently_and_confirm_against_their_own_positions() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let first = dense_chunk();
+    let mut second = first.clone();
+    second.x += 1;
+    let mut edited = first.clone();
+    let base = save_base(&mut tracker, &first);
+    edited.set(3, edited.min_y(), 3, 1);
+
+    let delta_plan = tracker.plan(&edited, None);
+    let full_plan = tracker.plan(&second, None);
+    let full = full_plan.encode().unwrap();
+    let delta = delta_plan.encode().unwrap();
+    let codec = ChunkCodec::new(context(), Codec::None).unwrap();
+    let (decoded, _, _) = codec
+        .decode_native(&base, Some(take_delta(&delta)))
+        .unwrap();
+    assert_export(&edited, &decoded);
+    take_full(&full);
+    tracker.confirm_durable(delta);
+    tracker.confirm_durable(full);
+    take_delta(&tracker.encode(&edited, None).unwrap());
+    take_delta(&tracker.encode(&second, None).unwrap());
+}
+
+#[test]
 fn tag_read_requires_a_matching_base_for_native_deltas() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let mut chunk = dense_chunk();

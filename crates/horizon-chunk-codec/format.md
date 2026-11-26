@@ -97,7 +97,11 @@ positions has a write outstanding.
 
 Apply writes for a position in preparation order. The backend must serialize a position's
 pair reads and tracker updates with its writes; a reader must not install an older pair
-after a newer write is confirmed. Confirm a prepared write only after it is durable, using
+after a newer write is confirmed. To encode a batch outside the tracker lock, call
+`DeltaCodec::plan` once per position in preparation order. Planning reserves an outstanding
+write immediately; `SavePlan::encode` can then run on a worker and returns the same kind of
+receipt as `DeltaCodec::encode`. Forget aborted plans and discard their records. Confirm a
+prepared write only after it is durable, using
 the receipt from the tracker that prepared it. Load into the tracker only from a pair known
 to be durable. A load during an unconfirmed write invalidates the baseline for the next
 save. Forget tracking on an unload, failed write or failed sync. Call `writes_drained`

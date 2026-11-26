@@ -27,15 +27,74 @@ pub struct PreparedSave {
     position: (i32, i32),
     ticket: u64,
     issuer: Arc<()>,
+    base: Base,
+}
+
+struct Base {
+    stamp: u64,
+    bytes: usize,
+    mask: Vec<u8>,
+}
+
+struct Pending {
+    ticket: u64,
+    invalidated: bool,
 }
 
 struct Baseline {
-    stamp: u64,
-    base_bytes: usize,
+    base: Base,
     lit: bool,
     sections: Vec<Weak<Section>>,
-    mask: Vec<u8>,
-    pending: Option<u64>,
+    pending: Option<Pending>,
+}
+
+/// A reserved write that can be encoded without holding the tracker lock.
+#[must_use]
+pub struct SavePlan<'codec, 'chunk> {
+    codec: Arc<ChunkCodec<'codec>>,
+    chunk: &'chunk Chunk,
+    blending: Option<&'chunk BlendingData>,
+    delta: Option<Base>,
+    ticket: u64,
+    issuer: Arc<()>,
+}
+
+impl SavePlan<'_, '_> {
+    /// Encode this write. On error, the backend must forget the failed position.
+    pub fn encode(mut self) -> io::Result<PreparedSave> {
+        let (record, base) = self.encode_record()?;
+        Ok(PreparedSave {
+            record,
+            position: (self.chunk.x, self.chunk.z),
+            ticket: self.ticket,
+            issuer: self.issuer,
+            base,
+        })
+    }
+
+    fn encode_record(&mut self) -> io::Result<(SaveRecord, Base)> {
+        if let Some(base) = self.delta.take() {
+            let record = self.codec.encode_native(
+                self.chunk,
+                self.blending,
+                base.stamp,
+                Some(&base.mask),
+            )?;
+            if record.len() as u64 * 100 <= base.bytes as u64 * MAX_DELTA_PERCENT {
+                return Ok((SaveRecord::Delta(record), base));
+            }
+        }
+        let stamp = native::fresh_stamp()?;
+        let record = self
+            .codec
+            .encode_native(self.chunk, self.blending, stamp, None)?;
+        let base = Base {
+            stamp,
+            bytes: record.len(),
+            mask: vec![0; self.chunk.sections.len().div_ceil(8)],
+        };
+        Ok((SaveRecord::Full(record), base))
+    }
 }
 
 /// A decoded record whose baseline can be installed after parallel decoding.
@@ -74,17 +133,19 @@ impl DurableLoad {
 impl Baseline {
     fn new(chunk: &Chunk, stamp: u64, base_bytes: usize, mask: Vec<u8>) -> Self {
         Self {
-            stamp,
-            base_bytes,
+            base: Base {
+                stamp,
+                bytes: base_bytes,
+                mask,
+            },
             lit: chunk.lit,
             sections: chunk.sections.iter().map(Arc::downgrade).collect(),
-            mask,
             pending: None,
         }
     }
 
     fn changed(&self, chunk: &Chunk) -> Vec<u8> {
-        let mut mask = self.mask.clone();
+        let mut mask = self.base.mask.clone();
         for (index, (previous, current)) in self.sections.iter().zip(&chunk.sections).enumerate() {
             if previous.as_ptr() != Arc::as_ptr(current) {
                 mask[index / 8] |= 1 << (index % 8);
@@ -96,7 +157,7 @@ impl Baseline {
 
 /// Tracks saves for one dimension and set of ID tables. See the storage ordering in the format docs.
 pub struct DeltaCodec<'a> {
-    codec: ChunkCodec<'a>,
+    codec: Arc<ChunkCodec<'a>>,
     entries: HashMap<(i32, i32), Baseline>,
     ticket: u64,
     issuer: Arc<()>,
@@ -106,7 +167,7 @@ pub struct DeltaCodec<'a> {
 impl<'a> DeltaCodec<'a> {
     pub fn new(context: BackendContext<'a>, codec: Codec) -> io::Result<Self> {
         Ok(Self {
-            codec: ChunkCodec::new(context, codec)?,
+            codec: Arc::new(ChunkCodec::new(context, codec)?),
             entries: HashMap::new(),
             ticket: 0,
             issuer: Arc::new(()),
@@ -121,18 +182,53 @@ impl<'a> DeltaCodec<'a> {
         chunk: &Chunk,
         blending: Option<&BlendingData>,
     ) -> io::Result<PreparedSave> {
+        let result = self.plan(chunk, blending).encode();
+        if result.is_err() {
+            self.forget((chunk.x, chunk.z));
+        }
+        result
+    }
+
+    /// Reserve a write and capture any eligible durable delta base. Plan a batch in order,
+    /// at most once per position, then encode the plans independently of this tracker.
+    /// A reservation counts as outstanding until confirmed or cancelled.
+    pub fn plan<'chunk>(
+        &mut self,
+        chunk: &'chunk Chunk,
+        blending: Option<&'chunk BlendingData>,
+    ) -> SavePlan<'a, 'chunk> {
         let position = (chunk.x, chunk.z);
-        let old = self.entries.remove(&position);
-        let (record, mut next) = self.prepare(chunk, blending, old.as_ref())?;
+        let delta = self.entries.get(&position).and_then(|old| {
+            if old.pending.is_some()
+                || old.base.stamp == 0
+                || old.lit != chunk.lit
+                || old.sections.len() != chunk.sections.len()
+            {
+                return None;
+            }
+            let mask = old.changed(chunk);
+            (mask.iter().map(|byte| byte.count_ones()).sum::<u32>() <= MAX_DELTA_SECTIONS)
+                .then_some(Base {
+                    stamp: old.base.stamp,
+                    bytes: old.base.bytes,
+                    mask,
+                })
+        });
         self.ticket += 1;
-        next.pending = Some(self.ticket);
+        let mut next = Baseline::new(chunk, 0, 0, Vec::new());
+        next.pending = Some(Pending {
+            ticket: self.ticket,
+            invalidated: false,
+        });
         self.track(position, next);
-        Ok(PreparedSave {
-            record,
-            position,
+        SavePlan {
+            codec: Arc::clone(&self.codec),
+            chunk,
+            blending,
+            delta,
             ticket: self.ticket,
             issuer: Arc::clone(&self.issuer),
-        })
+        }
     }
 
     fn track(&mut self, position: (i32, i32), next: Baseline) {
@@ -148,49 +244,18 @@ impl<'a> DeltaCodec<'a> {
         self.entries.insert(position, next);
     }
 
-    fn prepare(
-        &self,
-        chunk: &Chunk,
-        blending: Option<&BlendingData>,
-        old: Option<&Baseline>,
-    ) -> io::Result<(SaveRecord, Baseline)> {
-        if let Some(old) = old.filter(|old| {
-            old.pending.is_none()
-                && old.stamp != 0
-                && old.lit == chunk.lit
-                && old.sections.len() == chunk.sections.len()
-        }) {
-            let mask = old.changed(chunk);
-            if mask.iter().map(|byte| byte.count_ones()).sum::<u32>() <= MAX_DELTA_SECTIONS {
-                let record = self
-                    .codec
-                    .encode_native(chunk, blending, old.stamp, Some(&mask))?;
-                if record.len() as u64 * 100 <= old.base_bytes as u64 * MAX_DELTA_PERCENT {
-                    return Ok((
-                        SaveRecord::Delta(record),
-                        Baseline::new(chunk, old.stamp, old.base_bytes, mask),
-                    ));
-                }
-            }
-        }
-        let stamp = native::fresh_stamp()?;
-        let record = self.codec.encode_native(chunk, blending, stamp, None)?;
-        let next = Baseline::new(
-            chunk,
-            stamp,
-            record.len(),
-            vec![0; chunk.sections.len().div_ceil(8)],
-        );
-        Ok((SaveRecord::Full(record), next))
-    }
-
     /// Confirm only after this write is durable, using the receipt from this tracker.
     /// A receipt superseded by another encode, forget, or eviction is ignored.
-    pub fn confirm_durable(&mut self, prepared: PreparedSave) {
+    pub fn confirm_durable(&mut self, mut prepared: PreparedSave) {
         if Arc::ptr_eq(&self.issuer, &prepared.issuer)
             && let Some(entry) = self.entries.get_mut(&prepared.position)
-            && entry.pending == Some(prepared.ticket)
+            && let Some(pending) = &entry.pending
+            && pending.ticket == prepared.ticket
         {
+            if pending.invalidated {
+                prepared.base.stamp = 0;
+            }
+            entry.base = prepared.base;
             entry.pending = None;
         }
     }
@@ -222,7 +287,10 @@ impl<'a> DeltaCodec<'a> {
 
     fn install_baseline(&mut self, position: (i32, i32), baseline: Baseline) {
         match self.entries.get_mut(&position) {
-            Some(entry) if entry.pending.is_some() => entry.stamp = 0,
+            Some(Baseline {
+                pending: Some(pending),
+                ..
+            }) => pending.invalidated = true,
             None if self.evicted_pending => {}
             _ => self.track(position, baseline),
         }
