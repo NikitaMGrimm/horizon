@@ -109,6 +109,52 @@ fn anvil_record_is_decoded_without_the_region_lock() {
 }
 
 #[test]
+fn strict_import_accepts_only_known_unpacked_entities_discarded_at_non_entity_blocks() {
+    use super::*;
+    let directory = tempfile::tempdir().unwrap();
+    let biomes = directory.path().join("data/minecraft/worldgen/biome");
+    fs::create_dir_all(&biomes).unwrap();
+    fs::write(biomes.join("plains.json"), "{}").unwrap();
+    let biomes = Biomes::load_for_server(
+        &horizon_assets::resource_source::ResourceRoot::directory(directory.path().to_owned()),
+    )
+    .unwrap();
+    let (registry, _) = BlockRegistry::from_facts_json_bytes(
+        br#"{"states":[["minecraft:air",true,false,"",{"id":"minecraft:air"}]],"defaults":{"minecraft:air":0}}"#,
+    )
+    .unwrap();
+    let mut tables = SaveTables::for_heightmaps(crate::assets::Properties::for_tests(&[(
+        true, false, false, false,
+    )]));
+    tables.block_entity = vec![false];
+    let context = BackendContext {
+        registry: &registry,
+        biomes: &biomes,
+        tables: Some(&tables),
+        shape: LevelShape::OVERWORLD,
+    };
+    for (id, packed, valid) in [
+        ("minecraft:comparator", 0, true),
+        ("minecraft:comparator", 1, false),
+        ("test:unknown", 0, false),
+    ] {
+        let tag = horizon_core::nbt::parse_snbt(&format!(
+            r#"{{xPos:0,zPos:0,sections:[],block_entities:[{{id:"{id}",x:1,y:2,z:3,keepPacked:{packed}b,OutputSignal:0}}]}}"#,
+        ))
+        .unwrap()
+        .0;
+        let result = decode_saved_full_strict(
+            &NamedTag {
+                name: "".into(),
+                tag,
+            },
+            &context,
+        );
+        assert_eq!(result.is_ok(), valid, "{id}, keepPacked={packed}");
+    }
+}
+
+#[test]
 fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
     use super::*;
     let root = tempfile::tempdir().unwrap();

@@ -4,8 +4,10 @@ use super::{
     number,
 };
 use horizon_core::paletted::Strategy;
+use std::collections::HashMap;
 
 /// Offline full-chunk import must not treat discarded Anvil data as a successful decode.
+/// Light is recomputable; Horizon relights chunks when needed.
 pub fn decode_saved_full_strict(root: &NamedTag, context: &BackendContext<'_>) -> Result<Chunk> {
     let tag = &root.tag;
     let Some(Tag::List(sections)) = tag.get("sections") else {
@@ -30,12 +32,6 @@ pub fn decode_saved_full_strict(root: &NamedTag, context: &BackendContext<'_>) -
         return Err(
             "legacy inline entities must be moved by the world upgrader before conversion".into(),
         );
-    }
-    if tag
-        .get("CarvingMask")
-        .is_some_and(|mask| !matches!(mask, Tag::LongArray(words) if words.is_empty()))
-    {
-        return Err("full chunk has a CarvingMask that would be discarded".into());
     }
     let mut seen = HashSet::new();
     for section in sections {
@@ -242,12 +238,42 @@ fn check_block_entities(tag: &Tag, chunk: &Chunk, context: &BackendContext<'_>) 
         let int = |field| integer(entity.get(field)).and_then(|value| i32::try_from(value).ok());
         Some((int("x")?, int("y")?, int("z")?))
     };
-    let mut saved = saved.iter();
+    let mut saved_by_pos = HashMap::with_capacity(saved.len());
+    for entity in saved {
+        let pos = position(entity).ok_or("invalid exported block entity position")?;
+        if saved_by_pos.insert(pos, entity).is_some() {
+            return Err(format!("duplicate exported block entity at {pos:?}").into());
+        }
+    }
     let mut seen = HashSet::new();
     for entity in entities {
         let id = super::text(entity.get("id")).ok_or("missing block entity id")?;
         let pos =
             position(entity).ok_or_else(|| format!("invalid block entity position for {id}"))?;
+        if !seen.insert(pos) {
+            return Err(format!("duplicate block entity {id} at {pos:?}").into());
+        }
+        let saved = saved_by_pos.remove(&pos);
+        if saved.is_none()
+            && id.starts_with("minecraft:")
+            && crate::block_entity_nbt::is_known_type(&id)
+            && matches!(entity.get("keepPacked"), None | Some(Tag::Byte(0)))
+            && (pos.0 >> 4, pos.2 >> 4) == (chunk.x, chunk.z)
+            && context.shape.has_section(pos.1 >> 4)
+        {
+            let state = chunk.block(pos.0 & 15, pos.1, pos.2 & 15);
+            if let Some(block) = context.registry.state(state)
+                && !crate::block_entity_types::valid(&block.name, &id).unwrap_or_else(|| {
+                    context
+                        .tables
+                        .and_then(|tables| tables.block_entity.get(state.0 as usize))
+                        .copied()
+                        .unwrap_or(true)
+                })
+            {
+                continue;
+            }
+        }
         let mut canonical = crate::block_entity_nbt::canonical(entity);
         if let Some(Tag::Compound(fields)) = &mut canonical {
             for key in [ATTACHMENTS_KEY, "horizon:stack_limit"] {
@@ -259,12 +285,14 @@ fn check_block_entities(tag: &Tag, chunk: &Chunk, context: &BackendContext<'_>) 
                 }
             }
         }
-        if !seen.insert(pos) || saved.next() != Some(canonical.as_ref().unwrap_or(entity)) {
-            return Err(format!(
-                "block entity {id} at {pos:?} would change, move in load order, or be discarded"
-            )
-            .into());
+        if saved != Some(canonical.as_ref().unwrap_or(entity)) {
+            return Err(
+                format!("block entity {id} at {pos:?} would change or be discarded").into(),
+            );
         }
+    }
+    if !saved_by_pos.is_empty() {
+        return Err("unexpected exported block entity".into());
     }
     Ok(())
 }

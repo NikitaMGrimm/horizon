@@ -21,9 +21,15 @@ use horizon_core::{
 };
 use horizon_world::{
     compression::Compression,
+    datafix::is_legacy_biome_id,
     region::{ChunkRecord, RegionFile, RegionWriter},
 };
-use std::{collections::BTreeMap, fs, io, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 use switch::{exists_dir, require_absent, sync_dir};
 
 const ANVIL_DIRS: [&str; 3] = ["region", "entities", "poi"];
@@ -82,6 +88,7 @@ pub enum Outcome {
 /// `chunks.anvil.backup` or `chunks.horizon.backup` inside `dimension` and never deleted.
 /// `context` must use the dimension's shape and its actual block, biome and fluid tables.
 /// It must include `SaveTables`, which the vanilla export needs for heightmaps and ticks.
+/// Initialize the block entity registries used when loading the world, including trial spawners.
 pub fn convert_dimension(
     dimension: &Path,
     into: Format,
@@ -113,13 +120,21 @@ pub(crate) fn convert_inner(
     staged_output: impl FnOnce(&Path) -> Result<()>,
     mut switch_step: impl FnMut(),
 ) -> Result<Outcome> {
-    let root = dimension.canonicalize()?;
+    let (root, world, id) = resolve_dimension(dimension)?;
     if !exists_dir(&root)? {
         return Err("dimension does not exist".into());
     }
-    let (world, dimension_id) = world_context(&root, context.shape)?;
+    let dimension_id = id.as_deref().unwrap_or_else(|| {
+        if context.shape == LevelShape::NETHER {
+            "minecraft:the_nether"
+        } else if context.shape == LevelShape::END {
+            "minecraft:the_end"
+        } else {
+            "minecraft:overworld"
+        }
+    });
     let _lease = factory::reserve_conversion(&root)?;
-    let _session = lock_session(&root, world)?;
+    let _session = lock_session(&root, &world)?;
     if switch::recover(&root)? == Some(into) {
         return Ok(Outcome::Recovered);
     }
@@ -149,7 +164,7 @@ pub(crate) fn convert_inner(
         bytes_before: storage_bytes(&root, into.other(), true)?,
         ..Report::default()
     };
-    let upgrader = RecordUpgrader::new(world, &dimension_id);
+    let upgrader = RecordUpgrader::new(&world, dimension_id);
     let stage = tempfile::Builder::new()
         .prefix(".chunk-convert-staging-")
         .tempdir_in(&root)?;
@@ -173,7 +188,7 @@ pub(crate) fn convert_inner(
                 positions,
                 context,
                 |position| {
-                    let payload = reader.read(position, context, &upgrader, true)?;
+                    let payload = reader.read(position, context, &upgrader, dimension_id, true)?;
                     match (folder, &payload) {
                         (Folder::Chunk, Payload::Full(_)) => report.native_chunks += 1,
                         (Folder::Chunk, Payload::Nbt(_)) => report.nbt_chunks += 1,
@@ -211,8 +226,8 @@ pub(crate) fn convert_inner(
             let mut original = source.reader(*folder, *region)?;
             let mut staged = target.reader(*folder, *region)?;
             for &position in positions {
-                let expected = original.read(position, context, &upgrader, true)?;
-                let actual = staged.read(position, context, &upgrader, false)?;
+                let expected = original.read(position, context, &upgrader, dimension_id, true)?;
+                let actual = staged.read(position, context, &upgrader, dimension_id, false)?;
                 let full = expected.is_full();
                 let kind_matches = into != Format::Native || full == actual.is_full();
                 let expected = expected.export(context);
@@ -262,44 +277,80 @@ pub(crate) fn convert_inner(
     Ok(Outcome::Converted(report))
 }
 
-fn world_context(root: &Path, shape: LevelShape) -> Result<(&Path, String)> {
-    if let Some(dimensions) = root
-        .ancestors()
-        .skip(1)
-        .find(|path| path.ends_with("dimensions"))
-        && let (Some(world), Ok(relative)) = (dimensions.parent(), root.strip_prefix(dimensions))
-        && let Some((namespace, path)) = relative
-            .to_string_lossy()
-            .replace('\\', "/")
-            .split_once('/')
-    {
-        return Ok((world, format!("{namespace}:{path}")));
+/// The installed dimension's ID, or `None` for a detached dimension copy.
+pub fn dimension_id(dimension: &Path) -> Result<Option<String>> {
+    resolve_dimension(dimension).map(|(_, _, id)| id)
+}
+
+fn resolve_dimension(dimension: &Path) -> Result<(PathBuf, PathBuf, Option<String>)> {
+    let path = std::path::absolute(dimension)?;
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err("dimension path must not contain '..'".into());
     }
-    if root.join("level.dat").exists() || root.ends_with("DIM-1") || root.ends_with("DIM1") {
+    let lexical = world_context(&path)?;
+    let root = path.canonicalize()?;
+    let canonical = world_context(&root)?;
+    if let Some((world, id)) = lexical {
+        let world = world.canonicalize()?;
+        if !canonical
+            .as_ref()
+            .is_some_and(|(owner, key)| *owner == world && *key == id)
+        {
+            return Err("dimension path changed while resolving its owning world".into());
+        }
+    }
+    let (world, id) = canonical.map_or_else(
+        || (root.clone(), None),
+        |(world, id)| (world.to_owned(), id),
+    );
+    Ok((root, world, id))
+}
+
+fn world_context(root: &Path) -> Result<Option<(&Path, Option<String>)>> {
+    if world_files(root) || root.ends_with("DIM-1") || root.ends_with("DIM1") {
         return Err("legacy dimension layout; open the world in Horizon once to migrate its layout before converting".into());
     }
-    let id = if shape == LevelShape::NETHER {
-        "minecraft:the_nether"
-    } else if shape == LevelShape::END {
-        "minecraft:the_end"
-    } else {
-        "minecraft:overworld"
-    };
-    let world = root
-        .parent()
-        .filter(|parent| world_files(parent))
-        .unwrap_or(root);
-    Ok((world, id.to_owned()))
+    let mut matches = root.ancestors().skip(1).filter(|world| world_files(world));
+    let nearest = matches.next();
+    let mut location = None;
+    for world in nearest.into_iter().chain(matches) {
+        let Ok(relative) = root.strip_prefix(world.join("dimensions")) else {
+            continue;
+        };
+        let Some(namespace) = relative.iter().next().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(path) = relative.strip_prefix(namespace)?.to_str() else {
+            continue;
+        };
+        let id = format!(
+            "{namespace}:{}",
+            path.replace(std::path::MAIN_SEPARATOR, "/")
+        );
+        if save::dimension_dir(world, &id) == root && location.replace((world, Some(id))).is_some()
+        {
+            return Err("ambiguous dimension path: more than one owning world".into());
+        }
+    }
+    let location = location.or_else(|| nearest.map(|world| (world, None)));
+    if let Some((world, _)) = &location {
+        for path in root.ancestors().take_while(|path| path != world) {
+            if fs::symlink_metadata(path)?.is_symlink() {
+                return Err(format!("symlink below the world root: {}", path.display()).into());
+            }
+        }
+    }
+    Ok(location)
 }
 
 fn world_files(root: &Path) -> bool {
-    ["level.dat", "level.horizon.dat", "session.lock"]
+    ["level.dat", "level.horizon.dat"]
         .iter()
         .any(|name| root.join(name).exists())
 }
 
 fn lock_session(root: &Path, world: &Path) -> Result<SessionLock> {
-    if world != root && world_files(world) {
+    if world != root {
         check_lock_file(world)?;
         return SessionLock::acquire_existing(world)?.ok_or_else(|| {
             format!(
@@ -541,9 +592,10 @@ impl Reader<'_> {
         pos: ChunkPos,
         context: &BackendContext<'_>,
         upgrader: &RecordUpgrader,
+        dimension_id: &str,
         source: bool,
     ) -> Result<Payload> {
-        self.read_record(pos, context, upgrader, source)
+        self.read_record(pos, context, upgrader, dimension_id, source)
             .map_err(|error| record_error(self.folder, pos, error))
     }
 
@@ -552,6 +604,7 @@ impl Reader<'_> {
         pos: ChunkPos,
         context: &BackendContext<'_>,
         upgrader: &RecordUpgrader,
+        dimension_id: &str,
         source: bool,
     ) -> Result<Payload> {
         let mut tag = match &mut self.input {
@@ -582,7 +635,7 @@ impl Reader<'_> {
             return Err("record is newer than this Horizon version".into());
         }
         if self.folder == Folder::Chunk && matches!(self.input, Input::Anvil(_)) {
-            check_legacy_palettes(&tag.tag)?;
+            check_legacy_palettes(&tag.tag, dimension_id)?;
         }
         upgrader.upgrade(self.folder.name(), &mut tag)?;
         if self.folder == Folder::Chunk && matches!(self.input, Input::Anvil(_)) {
@@ -603,12 +656,18 @@ impl Reader<'_> {
     }
 }
 
-fn check_legacy_palettes(tag: &Tag) -> Result<()> {
+fn check_legacy_palettes(tag: &Tag, dimension_id: &str) -> Result<()> {
     let version = save::number(tag.get("DataVersion")).unwrap_or(-1);
     if version >= 2832 {
         return Ok(());
     }
-    let Some(Tag::List(sections)) = tag.get("Level").and_then(|level| level.get("Sections")) else {
+    let Some(level) = tag.get("Level") else {
+        return Ok(());
+    };
+    if let Some(biomes) = level.get("Biomes") {
+        check_legacy_biomes(biomes, version, dimension_id)?;
+    }
+    let Some(Tag::List(sections)) = level.get("Sections") else {
         return Ok(());
     };
     let padded = version >= 2527;
@@ -655,6 +714,37 @@ fn check_legacy_palettes(tag: &Tag) -> Result<()> {
                 return Err(error().into());
             }
         }
+    }
+    Ok(())
+}
+
+fn check_legacy_biomes(biomes: &Tag, version: i64, dimension_id: &str) -> Result<()> {
+    let known = |id| i32::try_from(id).is_ok_and(is_legacy_biome_id);
+    let (length, valid_ids) = match biomes {
+        Tag::ByteArray(ids) => (ids.len(), ids.iter().all(|&id| known(i64::from(id)))),
+        Tag::IntArray(ids) => (ids.len(), ids.iter().copied().all(is_legacy_biome_id)),
+        Tag::LongArray(ids) => (ids.len(), ids.iter().copied().all(known)),
+        Tag::List(ids) => (
+            ids.len(),
+            ids.iter().all(|id| match *id {
+                Tag::Byte(value) => known(i64::from(value as u8)),
+                Tag::Short(value) => known(i64::from(value)),
+                Tag::Int(value) => is_legacy_biome_id(value),
+                Tag::Long(value) => known(value),
+                _ => false,
+            }),
+        ),
+        _ => (0, false),
+    };
+    let valid_length = if version < 2202 {
+        length == 256
+    } else {
+        length == 1024 || (dimension_id == "minecraft:overworld" && length == 1536)
+    };
+    if !(valid_length && valid_ids) {
+        return Err(
+            "invalid legacy Biomes array: unexpected type, length or numeric biome id".into(),
+        );
     }
     Ok(())
 }

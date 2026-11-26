@@ -45,6 +45,8 @@ fn tables() -> BackendContext<'static> {
                 (true, false, false, false),
                 (false, false, true, true),
                 (false, false, true, true),
+                (false, false, true, true),
+                (false, false, true, true),
             ]),
             material_states: [BlockStateId(0); 6],
             blocks_fluid_flow: Default::default(),
@@ -322,6 +324,36 @@ fn rejects_invalid_legacy_block_data_before_the_fixer_can_replace_it() {
 }
 
 #[test]
+fn validates_117_biomes_before_the_fixer_can_replace_them() {
+    for (biomes, valid) in [
+        (Tag::IntArray(vec![1; 1024]), true),
+        (Tag::ByteArray(vec![1; 1024]), true),
+        (Tag::IntArray(vec![1; 256]), false),
+        (Tag::String("not a biome array".into()), false),
+        (Tag::IntArray(vec![176; 1024]), false),
+        (Tag::IntArray(vec![257; 1024]), false),
+        (Tag::IntArray(vec![-255; 1024]), false),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let mut chunk = legacy_chunk(TARGET, "full", Some(vec![0; 256]));
+        let Some(Tag::Compound(level)) = chunk.tag.get_mut("Level") else {
+            panic!("expected a legacy Level")
+        };
+        level.insert("Biomes".into(), biomes);
+        write(root, FULL_FILE, TARGET, &chunk);
+        if valid {
+            run(root, Format::Native);
+        } else {
+            let before = fs::read(root.join(FULL_FILE)).unwrap();
+            failure(root, Format::Native, "invalid legacy Biomes array");
+            assert_eq!(fs::read(root.join(FULL_FILE)).unwrap(), before);
+            assert!(!root.join(STORE_DIR).exists());
+        }
+    }
+}
+
+#[test]
 fn refuses_legacy_layout_without_touching_the_source() {
     let directory = tempfile::tempdir().unwrap();
     let world = directory.path();
@@ -490,6 +522,134 @@ fn unknown_ids_that_stay_in_nbt_survive_conversion() {
     }
 }
 
+fn block_entity_at(
+    id: &str,
+    offset: i32,
+    fields: impl IntoIterator<Item = (&'static str, Tag)>,
+) -> Tag {
+    Tag::compound(
+        [
+            ("id", Tag::String(id.into())),
+            ("x", Tag::Int(TARGET.0 * 16 + offset)),
+            ("y", Tag::Int(SHAPE.min_y)),
+            ("z", Tag::Int(TARGET.1 * 16)),
+            ("components", Tag::Compound(Default::default())),
+            ("keepPacked", Tag::Byte(0)),
+        ]
+        .into_iter()
+        .chain(fields),
+    )
+}
+
+fn entity_chunk(root: &Path, blocks: &[&str], entities: Vec<Tag>, carving_mask: bool) {
+    let context = tables();
+    let mut column = chunk(TARGET, 1);
+    for (offset, id) in blocks.iter().enumerate() {
+        let state = context.registry.default_state(id).unwrap();
+        column.set(offset as i32, SHAPE.min_y, 0, state.0);
+    }
+    let mut source = save::encode_with(
+        &column,
+        context.registry,
+        context.biomes,
+        context.tables,
+        SHAPE,
+    );
+    let Tag::Compound(fields) = &mut source.tag else {
+        panic!("expected a chunk compound");
+    };
+    fields.insert("block_entities".into(), Tag::List(entities));
+    if carving_mask {
+        fields.insert("CarvingMask".into(), Tag::LongArray(vec![15]));
+    }
+    write(root, FULL_FILE, TARGET, &source);
+}
+
+#[test]
+fn comparator_and_unknown_raw_nbt_survive_decoded_entities_reordering() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let comparator = block_entity_at("minecraft:comparator", 0, [("OutputSignal", Tag::Int(0))]);
+    let raw = block_entity_at("test:unregistered", 1, [("opaque", Tag::Int(41))]);
+    let chest = block_entity_at("minecraft:chest", 2, [("Items", Tag::List(vec![]))]);
+    entity_chunk(
+        root,
+        &["minecraft:comparator", "minecraft:chest", "minecraft:chest"],
+        vec![comparator.clone(), raw.clone(), chest],
+        false,
+    );
+    run(root, Format::Native);
+    run(root, Format::Anvil);
+    let output = read(root, FULL_FILE, TARGET);
+    let Some(Tag::List(entities)) = output.tag.get("block_entities") else {
+        panic!("expected block entities");
+    };
+    assert_eq!(entities.len(), 3);
+    assert_eq!(
+        save::text(entities[0].get("id")).as_deref(),
+        Some("minecraft:chest")
+    );
+    assert_eq!(entities[1..], [comparator, raw]);
+}
+
+#[test]
+fn trial_spawner_keeps_named_poison_skeleton_configs() {
+    use horizon_client_lib::mobs::trial_spawner;
+
+    let directory = tempfile::tempdir().unwrap();
+    let resources = directory.path().join("resources");
+    let configs =
+        resources.join("data/minecraft/trial_spawner/trial_chamber/ranged/poison_skeleton");
+    fs::create_dir_all(&configs).unwrap();
+    fs::write(configs.join("normal.json"), "{}").unwrap();
+    fs::write(configs.join("ominous.json"), r#"{"spawn_range":5}"#).unwrap();
+    trial_spawner::load_registry(&resources);
+
+    let root = directory.path().join("dimension");
+    let spawner = block_entity_at(
+        "minecraft:trial_spawner",
+        0,
+        [
+            (
+                "normal_config",
+                Tag::String("minecraft:trial_chamber/ranged/poison_skeleton/normal".into()),
+            ),
+            (
+                "ominous_config",
+                Tag::String("minecraft:trial_chamber/ranged/poison_skeleton/ominous".into()),
+            ),
+        ],
+    );
+    entity_chunk(
+        &root,
+        &["minecraft:trial_spawner"],
+        vec![spawner.clone()],
+        false,
+    );
+    run(&root, Format::Native);
+    run(&root, Format::Anvil);
+    let output = read(&root, FULL_FILE, TARGET);
+    assert_eq!(
+        output.tag.get("block_entities"),
+        Some(&Tag::List(vec![spawner]))
+    );
+}
+
+#[test]
+fn obsolete_full_chunk_carving_mask_does_not_block_conversion() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    entity_chunk(root, &[], vec![], true);
+    run(root, Format::Native);
+    run(root, Format::Anvil);
+    assert!(
+        read(root, FULL_FILE, TARGET)
+            .tag
+            .get("CarvingMask")
+            .is_none()
+    );
+}
+
 #[test]
 fn damaged_anvil_record_is_not_skipped_or_replaced() {
     let directory = tempfile::tempdir().unwrap();
@@ -524,15 +684,81 @@ fn refuses_a_world_session_lock_and_a_factory_lease() {
     let world = directory.path();
     let root = world.join("dimensions/minecraft/overworld");
     fixture(&root);
+    fs::File::create(world.join("level.dat")).unwrap();
     let lock = SessionLock::acquire(world).unwrap();
     failure(&root, Format::Native, "already open");
     drop(lock);
     run(&root, Format::Native);
+    fs::remove_file(world.join("level.dat")).unwrap();
     save::Level::default().write_new_native(world).unwrap();
     let backend = factory()(world, &root, SHAPE).unwrap().unwrap();
     failure(&root, Format::Anvil, "already open");
     drop(backend);
     run(&root, Format::Anvil);
+}
+
+#[test]
+fn nested_dimension_uses_the_actual_world_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let root = world.join("dimensions/mod/realm/dimensions/zone/deep");
+    fixture(&root);
+    fs::File::create(world.join("level.horizon.dat")).unwrap();
+    let lock = SessionLock::acquire(world).unwrap();
+    failure(&root, Format::Native, "already open");
+    drop(lock);
+    assert_eq!(
+        convert::dimension_id(&root).unwrap().as_deref(),
+        Some("mod:realm/dimensions/zone/deep")
+    );
+    assert!(!root.join("session.lock").exists());
+    run(&root, Format::Native);
+}
+
+#[test]
+fn refuses_ambiguous_world_roots() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let nested = world.join("dimensions/mod/realm");
+    let root = nested.join("dimensions/zone/deep");
+    fixture(&root);
+    fs::File::create(world.join("level.dat")).unwrap();
+    fs::File::create(nested.join("level.horizon.dat")).unwrap();
+    failure(&root, Format::Native, "ambiguous dimension path");
+    #[cfg(unix)]
+    {
+        let aliases = tempfile::tempdir().unwrap();
+        let alias = aliases.path().join("alias");
+        std::os::unix::fs::symlink(nested, &alias).unwrap();
+        failure(
+            &alias.join("dimensions/zone/deep"),
+            Format::Native,
+            "ambiguous dimension path",
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_leaf_and_intermediate_symlinks_below_the_world_root() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path().join("world");
+    let outside = directory.path().join("outside");
+    let target = outside.join("realm");
+    fixture(&target);
+    let dimensions = world.join("dimensions");
+    fs::create_dir_all(dimensions.join("mod")).unwrap();
+    fs::File::create(world.join("level.dat")).unwrap();
+    let _lock = SessionLock::acquire(&world).unwrap();
+    symlink(&target, dimensions.join("mod/realm")).unwrap();
+    symlink(&outside, dimensions.join("other")).unwrap();
+    for root in [dimensions.join("mod/realm"), dimensions.join("other/realm")] {
+        failure(&root, Format::Native, "symlink below the world root");
+        assert!(!target.join("session.lock").exists());
+        assert!(!target.join(STORE_DIR).exists());
+    }
 }
 
 #[test]
