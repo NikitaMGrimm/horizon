@@ -19,6 +19,8 @@ use backpressure::compress_records;
 pub mod biome_regions;
 pub mod block_entity_encode;
 mod block_entity_order;
+mod conversion;
+pub use conversion::decode_saved_full_strict;
 mod far_regions;
 pub mod level_mods;
 mod respawn;
@@ -2957,8 +2959,21 @@ fn read_region_record(
     let Some(region) = cached_region(cache, key, &path, false)? else {
         return Ok(None);
     };
-    let mut region = region.lock().map_err(|_| "region file poisoned")?;
-    Ok(region.read_nbt(ChunkPos::new(x, z))?)
+    read_anvil_record(&region, ChunkPos::new(x, z), |record| {
+        record.nbt(Limits::saved())
+    })
+}
+
+fn read_anvil_record(
+    region: &Mutex<RegionFile>,
+    position: ChunkPos,
+    decode: impl FnOnce(ChunkRecord) -> std::io::Result<NamedTag>,
+) -> Result<Option<NamedTag>> {
+    let record = region
+        .lock()
+        .map_err(|_| "region file poisoned")?
+        .read(position)?;
+    Ok(record.map(decode).transpose()?)
 }
 /// The `__context` the chunk fixes read: the dimension and its generator type
 /// (`ChunkMap.getChunkDataFixContextTag`).

@@ -61,17 +61,20 @@ cargo run --release -p horizon-chunk-native --example convert_dimension -- \
 
 Use `--into anvil` to export back. The example recognizes the vanilla dimension shapes;
 use `convert::convert_dimension` with the correct `BackendContext` for other shapes.
-This does not change world metadata or the dimension's location. If the dimension is
-inside a world, keep the world's `session.lock` in the copy so the converter can hold it
-without writing outside the dimension. If an archive omitted it, create an empty
+This does not change world metadata or the dimension's location. For a legacy world
+with storage at the world root, `DIM-1/` or `DIM1/`, open the copy in Horizon once to
+migrate its layout, then close it and convert the folder under `dimensions/`.
+If the dimension is inside a world, keep the world's `session.lock` in the copy so the
+converter can hold it without writing outside the dimension. If an archive omitted it, create an empty
 `session.lock` in the closed copy's world root first.
 
 The converter compares the reopened staging output against Horizon's vanilla NBT export,
 including a check for missing or extra positions. It applies SaveDir's record fixes before
 comparison, including to older proto chunks, which stay NBT. It does not compare raw Anvil
 bytes, timestamps, or the original heightmap cache; the export recomputes heightmaps. A damaged
-Anvil header or unreadable named record stops the conversion; `--keep-staging` retains unfinished
-output for inspection.
+Anvil header, unreadable record, or full chunk with unknown palette entries or invalid packed
+sections stops the conversion. Anvil exports must also match after being loaded as a game save.
+Use `--keep-staging` to retain unfinished output for inspection.
 Empty region files are not records and remain in the backup. The native codec checks all
 three registry hashes on native full records; NBT-only stores have no numeric IDs to remap.
 

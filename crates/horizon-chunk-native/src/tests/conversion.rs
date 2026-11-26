@@ -103,12 +103,22 @@ fn fixture(root: &Path) -> [NamedTag; 4] {
         delay: 3,
         priority: TickPriority::Normal,
     });
-    let full = save::encode_with(
+    let mut full = save::encode_with(
         &full,
         context.registry,
         context.biomes,
         context.tables,
         SHAPE,
+    );
+    let Some(Tag::List(entities)) = full.tag.get_mut("block_entities") else {
+        panic!("expected block entities");
+    };
+    let Tag::Compound(fields) = &mut entities[0] else {
+        panic!("expected block entity compound");
+    };
+    fields.insert(
+        "horizon:attachments".into(),
+        Tag::compound([("test", Tag::compound([("marker", Tag::Int(7))]))]),
     );
     let proto = proto(chunk(PROTO, 2));
     let entity = tag([
@@ -234,23 +244,23 @@ fn empty_anvil_export_stays_anvil_even_with_native_default() {
 #[test]
 fn upgrades_117_chunk_and_proto_with_the_saved_version() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let legacy = |pos: (i32, i32), status: &str| {
-        tag([
-            ("DataVersion", Tag::Int(2730)),
-            (
-                "Level",
-                Tag::compound([
-                    ("xPos", Tag::Int(pos.0)),
-                    ("zPos", Tag::Int(pos.1)),
-                    ("Status", Tag::String(status.into())),
-                    ("Sections", Tag::List(Vec::new())),
-                ]),
-            ),
-        ])
-    };
-    write(root, FULL_FILE, TARGET, &legacy(TARGET, "full"));
-    write(root, PROTO_FILE, PROTO, &legacy(PROTO, "carvers"));
+    let world = directory.path();
+    fs::File::create(world.join("level.dat")).unwrap();
+    fs::File::create(world.join("session.lock")).unwrap();
+    let dimension = world.join("dimensions/minecraft/overworld");
+    let root = dimension.as_path();
+    write(
+        root,
+        FULL_FILE,
+        TARGET,
+        &legacy_chunk(TARGET, "full", Some(vec![0; 256])),
+    );
+    write(
+        root,
+        PROTO_FILE,
+        PROTO,
+        &legacy_chunk(PROTO, "carvers", None),
+    );
     let Outcome::Converted(report) = run(root, Format::Native) else {
         panic!("expected new conversion")
     };
@@ -260,6 +270,223 @@ fn upgrades_117_chunk_and_proto_with_the_saved_version() {
         let output = read(root, file, pos);
         assert_eq!(output.tag.get("DataVersion"), Some(&Tag::Int(DATA_VERSION)));
         assert!(output.tag.get("Level").is_none());
+    }
+    let full = save::decode_saved_full(&read(root, FULL_FILE, TARGET), &tables()).unwrap();
+    assert_eq!(full.block(0, 0, 0), BlockStateId(1));
+}
+
+fn legacy_chunk(pos: (i32, i32), status: &str, words: Option<Vec<i64>>) -> NamedTag {
+    let mut section = vec![
+        ("Y", Tag::Byte(0)),
+        (
+            "Palette",
+            Tag::List(vec![Tag::compound([(
+                "Name",
+                Tag::String("minecraft:stone".into()),
+            )])]),
+        ),
+    ];
+    if let Some(words) = words {
+        section.push(("BlockStates", Tag::LongArray(words)));
+    }
+    tag([
+        ("DataVersion", Tag::Int(2730)),
+        (
+            "Level",
+            Tag::compound([
+                ("xPos", Tag::Int(pos.0)),
+                ("zPos", Tag::Int(pos.1)),
+                ("Status", Tag::String(status.into())),
+                (
+                    "Sections",
+                    Tag::List(if status == "full" {
+                        vec![Tag::compound(section)]
+                    } else {
+                        Vec::new()
+                    }),
+                ),
+            ]),
+        ),
+    ])
+}
+
+#[test]
+fn rejects_invalid_legacy_block_data_before_the_fixer_can_replace_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, FULL_FILE, TARGET, &legacy_chunk(TARGET, "full", None));
+    let before = fs::read(root.join(FULL_FILE)).unwrap();
+    failure(root, Format::Native, "invalid legacy packed block data");
+    assert_eq!(fs::read(root.join(FULL_FILE)).unwrap(), before);
+    assert!(!root.join(STORE_DIR).exists());
+}
+
+#[test]
+fn refuses_legacy_layout_without_touching_the_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    fs::File::create(world.join("level.dat")).unwrap();
+    fs::File::create(world.join("session.lock")).unwrap();
+    for root in [world.to_owned(), world.join("DIM-1"), world.join("DIM1")] {
+        fixture(&root);
+        let before = fs::read(root.join(FULL_FILE)).unwrap();
+        failure(&root, Format::Native, "open the world in Horizon once");
+        assert_eq!(fs::read(root.join(FULL_FILE)).unwrap(), before);
+        assert!(!root.join(STORE_DIR).exists());
+        assert!(!root.join("chunks.anvil.backup").exists());
+    }
+}
+
+fn first_section(root: &mut Tag) -> &mut Tag {
+    let Tag::List(sections) = root.get_mut("sections").unwrap() else {
+        panic!("expected sections");
+    };
+    &mut sections[0]
+}
+
+fn palette<'a>(section: &'a mut Tag, container: &str) -> &'a mut Vec<Tag> {
+    let Some(Tag::List(palette)) = section
+        .get_mut(container)
+        .and_then(|tag| tag.get_mut("palette"))
+    else {
+        panic!("expected {container} palette");
+    };
+    palette
+}
+
+#[test]
+fn rejects_lossy_full_anvil_decodes() {
+    type Corruption = (&'static str, fn(&mut Tag));
+    let cases: [Corruption; 11] = [
+        ("unknown block state test:missing", |root| {
+            palette(first_section(root), "block_states")[0] = Tag::String("test:missing".into());
+        }),
+        ("unresolved properties", |root| {
+            palette(first_section(root), "block_states")[0] = Tag::compound([
+                ("id", Tag::String("minecraft:stone".into())),
+                (
+                    "properties",
+                    Tag::compound([("missing", Tag::String("true".into()))]),
+                ),
+            ]);
+        }),
+        ("unknown biome test:missing", |root| {
+            palette(first_section(root), "biomes")[0] = Tag::String("test:missing".into());
+        }),
+        ("block_states: invalid packed data", |root| {
+            let Tag::LongArray(data) = first_section(root)
+                .get_mut("block_states")
+                .unwrap()
+                .get_mut("data")
+                .unwrap()
+            else {
+                panic!("expected packed block data");
+            };
+            data[0] |= 15;
+        }),
+        ("biomes: invalid packed data", |root| {
+            palette(first_section(root), "biomes").push(Tag::String("minecraft:plains".into()));
+        }),
+        ("duplicate section Y", |root| {
+            let Tag::List(sections) = root.get_mut("sections").unwrap() else {
+                panic!("expected sections");
+            };
+            sections.push(sections[0].clone());
+        }),
+        ("outside the dimension height", |root| {
+            *first_section(root).get_mut("Y").unwrap() = Tag::Byte(100);
+        }),
+        ("tick outside its chunk", |root| {
+            let Tag::List(ticks) = root.get_mut("block_ticks").unwrap() else {
+                panic!("expected ticks");
+            };
+            *ticks[0].get_mut("x").unwrap() = Tag::Int(0);
+        }),
+        ("unknown tick id test:missing", |root| {
+            let Tag::List(ticks) = root.get_mut("fluid_ticks").unwrap() else {
+                panic!("expected ticks");
+            };
+            *ticks[0].get_mut("i").unwrap() = Tag::String("test:missing".into());
+        }),
+        ("block entity test:missing", |root| {
+            let Tag::List(entities) = root.get_mut("block_entities").unwrap() else {
+                panic!("expected block entities");
+            };
+            let mut duplicate = entities[0].clone();
+            *duplicate.get_mut("id").unwrap() = Tag::String("test:missing".into());
+            entities.push(duplicate);
+        }),
+        ("invalid structure reference", |root| {
+            *root
+                .get_mut("structures")
+                .unwrap()
+                .get_mut("References")
+                .unwrap() = Tag::compound([
+                ("test:kept", Tag::LongArray(vec![0])),
+                ("test:dropped", Tag::Int(1)),
+            ]);
+        }),
+    ];
+    for (reason, corrupt) in cases {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let [mut full, ..] = fixture(root);
+        corrupt(&mut full.tag);
+        let context = tables();
+        assert!(
+            save::decode_saved_full(&full, &context).is_some(),
+            "tolerant load: {reason}"
+        );
+        let file = root.join(FULL_FILE);
+        let mut writable = RegionFile::open_writable(&file, false).unwrap();
+        writable
+            .write(ChunkPos::new(TARGET.0, TARGET.1), &compressed(&full))
+            .unwrap();
+        writable.sync().unwrap();
+        drop(writable);
+        let before = fs::read(&file).unwrap();
+        let error = convert_dimension(root, Format::Native, &context, Options::default(), |_| {})
+            .expect_err(reason);
+        assert!(error.to_string().starts_with("region (-2, 3): "), "{error}");
+        assert!(
+            error.to_string().contains(reason),
+            "expected {reason}, got {error}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert!(!root.join(STORE_DIR).exists());
+        assert!(!root.join("chunks.anvil.backup").exists());
+    }
+}
+
+#[test]
+fn unknown_ids_that_stay_in_nbt_survive_conversion() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let [mut full, ..] = fixture(root);
+    let Tag::List(entities) = full.tag.get_mut("block_entities").unwrap() else {
+        panic!("expected block entities");
+    };
+    *entities[0].get_mut("id").unwrap() = Tag::String("test:missing".into());
+    *full.tag.get_mut("structures").unwrap() = Tag::compound([
+        (
+            "References",
+            Tag::compound([("test:unknown", Tag::LongArray(vec![0]))]),
+        ),
+        (
+            "starts",
+            Tag::compound([("test:unknown", Tag::compound([("custom", Tag::Int(7))]))]),
+        ),
+    ]);
+    let mut file = RegionFile::open_writable(root.join(FULL_FILE), false).unwrap();
+    file.write(ChunkPos::new(TARGET.0, TARGET.1), &compressed(&full))
+        .unwrap();
+    file.sync().unwrap();
+    drop(file);
+    run(root, Format::Native);
+    run(root, Format::Anvil);
+    let converted = read(root, FULL_FILE, TARGET);
+    for key in ["block_entities", "structures"] {
+        assert_eq!(converted.tag.get(key), full.tag.get(key));
     }
 }
 
@@ -445,6 +672,43 @@ fn exports_the_current_native_chunk_with_its_delta() {
             SHAPE
         )
     );
+}
+
+#[test]
+fn anvil_verification_rejects_a_tick_that_save_dir_would_drop() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &root.join(STORE_DIR),
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    let mut full = chunk(TARGET, 1);
+    Arc::make_mut(full.saved.as_mut().unwrap())
+        .block_ticks
+        .push(SavedTick {
+            kind: TickTypeId(1),
+            pos: BlockPos::new(0, 0, 0),
+            delay: 8,
+            priority: TickPriority::Normal,
+        });
+    backend
+        .write(
+            "region",
+            &[(TARGET, BackendRecord::Chunk(&full, tables(), None))],
+        )
+        .unwrap();
+    drop(backend);
+    failure(
+        root,
+        Format::Anvil,
+        "vanilla NBT differs after loading staged Anvil",
+    );
+    assert!(root.join(STORE_DIR).exists());
+    assert!(!root.join("region").exists());
+    assert!(!root.join("chunks.horizon.backup").exists());
 }
 
 #[test]

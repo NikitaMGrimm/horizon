@@ -86,6 +86,29 @@ fn a_bare_file_name_syncs_the_working_directory() {
 }
 
 #[test]
+fn anvil_record_is_decoded_without_the_region_lock() {
+    use super::*;
+    let directory = tempfile::tempdir().unwrap();
+    let position = ChunkPos::new(0, 0);
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([("marker", Tag::Int(7))]),
+    };
+    let record = ChunkRecord::from_nbt(&tag, Compression::Zlib, 0, Limits::saved()).unwrap();
+    let mut file = RegionFile::open_writable(directory.path().join("r.0.0.mca"), true).unwrap();
+    file.write(position, &record).unwrap();
+    file.sync().unwrap();
+    let region = Mutex::new(file);
+
+    let loaded = read_anvil_record(&region, position, |record| {
+        assert!(region.try_lock().is_ok());
+        record.nbt(Limits::saved())
+    })
+    .unwrap();
+    assert_eq!(loaded, Some(tag));
+}
+
+#[test]
 fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
     use super::*;
     let root = tempfile::tempdir().unwrap();

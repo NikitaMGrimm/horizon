@@ -15,6 +15,7 @@ use horizon_client_lib::{
 };
 use horizon_core::{
     nbt::{Limits, NamedTag, Tag},
+    paletted::ceil_log2,
     position::ChunkPos,
     version::DATA_VERSION,
 };
@@ -116,7 +117,7 @@ pub(crate) fn convert_inner(
     if !exists_dir(&root)? {
         return Err("dimension does not exist".into());
     }
-    let (world, dimension_id) = world_context(&root, context.shape);
+    let (world, dimension_id) = world_context(&root, context.shape)?;
     let _lease = factory::reserve_conversion(&root)?;
     let _session = lock_session(&root, world)?;
     if switch::recover(&root)? == Some(into) {
@@ -212,14 +213,34 @@ pub(crate) fn convert_inner(
             for &position in positions {
                 let expected = original.read(position, context, &upgrader, true)?;
                 let actual = staged.read(position, context, &upgrader, false)?;
-                if (into == Format::Native && expected.is_full() != actual.is_full())
-                    || expected.export(context) != actual.export(context)
-                {
+                let full = expected.is_full();
+                let kind_matches = into != Format::Native || full == actual.is_full();
+                let expected = expected.export(context);
+                let actual = actual.export(context);
+                if !kind_matches || expected != actual {
                     return Err(record_error(
                         *folder,
                         position,
                         "verification failed: vanilla NBT differs",
                     ));
+                }
+                if into == Format::Anvil && full {
+                    let matches = save::decode_saved_full(&actual, context).is_some_and(|chunk| {
+                        save::encode_with(
+                            &chunk,
+                            context.registry,
+                            context.biomes,
+                            context.tables,
+                            context.shape,
+                        ) == expected
+                    });
+                    if !matches {
+                        return Err(record_error(
+                            *folder,
+                            position,
+                            "verification failed: vanilla NBT differs after loading staged Anvil",
+                        ));
+                    }
                 }
                 done += 1;
                 progress(Progress {
@@ -241,7 +262,7 @@ pub(crate) fn convert_inner(
     Ok(Outcome::Converted(report))
 }
 
-fn world_context(root: &Path, shape: LevelShape) -> (&Path, String) {
+fn world_context(root: &Path, shape: LevelShape) -> Result<(&Path, String)> {
     if let Some(dimensions) = root
         .ancestors()
         .skip(1)
@@ -252,7 +273,10 @@ fn world_context(root: &Path, shape: LevelShape) -> (&Path, String) {
             .replace('\\', "/")
             .split_once('/')
     {
-        return (world, format!("{namespace}:{path}"));
+        return Ok((world, format!("{namespace}:{path}")));
+    }
+    if root.join("level.dat").exists() || root.ends_with("DIM-1") || root.ends_with("DIM1") {
+        return Err("legacy dimension layout; open the world in Horizon once to migrate its layout before converting".into());
     }
     let id = if shape == LevelShape::NETHER {
         "minecraft:the_nether"
@@ -263,9 +287,9 @@ fn world_context(root: &Path, shape: LevelShape) -> (&Path, String) {
     };
     let world = root
         .parent()
-        .filter(|parent| root.ends_with("DIM-1") || root.ends_with("DIM1") || world_files(parent))
+        .filter(|parent| world_files(parent))
         .unwrap_or(root);
-    (world, id.to_owned())
+    Ok((world, id.to_owned()))
 }
 
 fn world_files(root: &Path) -> bool {
@@ -557,6 +581,9 @@ impl Reader<'_> {
         {
             return Err("record is newer than this Horizon version".into());
         }
+        if self.folder == Folder::Chunk && matches!(self.input, Input::Anvil(_)) {
+            check_legacy_palettes(&tag.tag)?;
+        }
         upgrader.upgrade(self.folder.name(), &mut tag)?;
         if self.folder == Folder::Chunk && matches!(self.input, Input::Anvil(_)) {
             if !matches!(tag.tag.get("DataVersion"), Some(Tag::Int(DATA_VERSION))) {
@@ -566,22 +593,70 @@ impl Reader<'_> {
             {
                 return Ok(Payload::Nbt(tag));
             }
-            let chunk = save::decode_saved_full(&tag, context)
-                .ok_or("could not decode full Anvil chunk")?;
-            context.biomes.ensure_saveable()?;
+            let chunk = save::decode_saved_full_strict(&tag, context)?;
             if (chunk.x, chunk.z) != (pos.x, pos.z) {
                 return Err("chunk coordinates disagree with the Anvil slot".into());
-            }
-            if !chunk.entities.is_empty() {
-                return Err(
-                    "legacy inline entities must be moved by the world upgrader before conversion"
-                        .into(),
-                );
             }
             return Ok(Payload::Full(Box::new(chunk)));
         }
         Ok(Payload::Nbt(tag))
     }
+}
+
+fn check_legacy_palettes(tag: &Tag) -> Result<()> {
+    let version = save::number(tag.get("DataVersion")).unwrap_or(-1);
+    if version >= 2832 {
+        return Ok(());
+    }
+    let Some(Tag::List(sections)) = tag.get("Level").and_then(|level| level.get("Sections")) else {
+        return Ok(());
+    };
+    let padded = version >= 2527;
+    for section in sections {
+        let (palette, data) = (section.get("Palette"), section.get("BlockStates"));
+        if palette.is_none() && data.is_none() {
+            continue;
+        }
+        let error = || {
+            format!(
+                "section Y {:?}: invalid legacy packed block data",
+                section.get("Y")
+            )
+        };
+        let (Some(Tag::List(palette)), Some(Tag::LongArray(words))) = (palette, data) else {
+            return Err(error().into());
+        };
+        if !(1..=4096).contains(&palette.len()) {
+            return Err(error().into());
+        }
+        let bits = usize::from(ceil_log2(palette.len()).max(4));
+        let per_word = 64 / bits;
+        let expected = if padded {
+            4096_usize.div_ceil(per_word)
+        } else {
+            64 * bits
+        };
+        if words.len() != expected {
+            return Err(error().into());
+        }
+        let mask = (1u64 << bits) - 1;
+        for index in 0..4096 {
+            let bit = if padded {
+                index / per_word * 64 + index % per_word * bits
+            } else {
+                index * bits
+            };
+            let shift = bit % 64;
+            let mut value = words[bit / 64] as u64 >> shift;
+            if shift + bits > 64 {
+                value |= (words[bit / 64 + 1] as u64) << (64 - shift);
+            }
+            if (value & mask) as usize >= palette.len() {
+                return Err(error().into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn record_error(
