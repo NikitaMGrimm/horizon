@@ -106,9 +106,8 @@ pub struct SectorStore {
     max_flush: AtomicU64,
     /// A region file was created since the last `sync_dir`.
     dir_dirty: AtomicBool,
-    /// Region files created since the last completed flush. Nothing in them is durable,
-    /// and their names may not be: a failed directory sync can lose a creation for good,
-    /// and the next one succeeds without it. Going back to the last flush removes them.
+    /// New regions stay under a temporary name until their first root is synced.
+    /// Going back to the last flush removes them, even if the rename already ran.
     created: Mutex<std::collections::BTreeSet<RegionKey>>,
     /// Open finished recovery. Until then a close must not flush or mark the store
     /// clean: regions not yet settled would be trusted on the next open.
@@ -303,8 +302,12 @@ impl SectorStore {
         self.root.join(format!("r.{x}.{z}.sr"))
     }
 
+    fn pending_region_path(&self, (x, z): RegionKey) -> PathBuf {
+        self.root.join(format!("r.{x}.{z}.pending"))
+    }
+
     fn region_keys(&self) -> io::Result<Vec<RegionKey>> {
-        let mut keys = Vec::new();
+        let mut keys = self.created.lock().unwrap().clone();
         for path in self.vfs.list(&self.root)? {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
@@ -312,10 +315,10 @@ impl SectorStore {
             if let ["r", x, z, "sr"] = name.split('.').collect::<Vec<_>>()[..]
                 && let (Ok(x), Ok(z)) = (x.parse(), z.parse())
             {
-                keys.push((x, z));
+                keys.insert((x, z));
             }
         }
-        Ok(keys)
+        Ok(keys.into_iter().collect())
     }
 
     /// The region, opened on first use. `create` makes the file when it is missing.
@@ -343,7 +346,7 @@ impl SectorStore {
             return Ok(entry.clone());
         }
         let path = self.region_path(rk);
-        let region = match self.vfs.open(&path, false) {
+        let existing = match self.vfs.open(&path, false) {
             Ok(file) => {
                 let abandoned = self.abandoned.lock().unwrap().clone();
                 let ready = self.ready.load(SeqCst);
@@ -365,21 +368,25 @@ impl SectorStore {
                 if region.info.needs_repair && ready {
                     self.repair.lock().unwrap().push((rk, region.clone()));
                 }
-                Some(region)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound && create => {
-                let file = self.vfs.open(&path, true)?;
-                self.dir_dirty.store(true, SeqCst);
-                self.created.lock().unwrap().insert(rk);
-                Some(Arc::new(Region::empty(
-                    rk.0,
-                    rk.1,
-                    file,
-                    self.options.unit_shift,
-                )))
+                (!region.is_empty_file()).then_some(region)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
+        };
+        let region = if existing.is_none() && create {
+            let pending = self.pending_region_path(rk);
+            self.remove_if_present(&pending)?;
+            let file = self.vfs.open(&pending, true)?;
+            self.dir_dirty.store(true, SeqCst);
+            self.created.lock().unwrap().insert(rk);
+            Some(Arc::new(Region::empty(
+                rk.0,
+                rk.1,
+                file,
+                self.options.unit_shift,
+            )))
+        } else {
+            existing
         };
         if let Some(region) = &region {
             self.touch(region);
@@ -387,6 +394,13 @@ impl SectorStore {
         }
         map.insert(rk, region.clone());
         Ok(region)
+    }
+
+    fn remove_if_present(&self, path: &Path) -> io::Result<()> {
+        match self.vfs.remove(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     fn touch(&self, region: &Region) {
@@ -539,6 +553,10 @@ impl SectorStore {
         for region in &regions {
             region.file.sync()?;
         }
+        for &rk in self.created.lock().unwrap().iter() {
+            self.vfs
+                .rename(&self.pending_region_path(rk), &self.region_path(rk))?;
+        }
         if self.dir_dirty.swap(false, SeqCst)
             && let Err(e) = self.vfs.sync_dir(&self.root)
         {
@@ -617,19 +635,16 @@ impl SectorStore {
         for rk in writer.dirty.keys() {
             self.forget(*rk);
         }
-        for region in writer.dirty.values() {
-            region.wipe_staged()?;
+        let created = self.created.lock().unwrap().clone();
+        for (rk, region) in &writer.dirty {
+            if !created.contains(rk) {
+                region.wipe_staged()?;
+            }
         }
-        // Files created since the last flush go; a later write creates them again, and
-        // its creation is then made durable by a directory sync that succeeds.
-        let created: Vec<RegionKey> = self.created.lock().unwrap().iter().copied().collect();
         for rk in created {
             self.forget(rk);
-            match self.vfs.remove(&self.region_path(rk)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
+            self.remove_if_present(&self.region_path(rk))?;
+            self.remove_if_present(&self.pending_region_path(rk))?;
             self.created.lock().unwrap().remove(&rk);
             self.dir_dirty.store(true, SeqCst);
         }

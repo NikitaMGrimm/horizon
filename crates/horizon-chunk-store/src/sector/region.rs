@@ -259,6 +259,10 @@ impl Region {
         )
     }
 
+    pub(super) fn is_empty_file(&self) -> bool {
+        self.limit.load(Relaxed) == 0
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build(
         rx: i32,
@@ -353,9 +357,6 @@ impl Region {
         let file_len = file.len()?;
         let mut header = vec![0u8; HEADER_BYTES as usize];
         let header_len = file.read_at(&mut header, 0)?;
-        if recovering && header_len != 0 {
-            file.write_classified(&header[..header_len], 0, WriteClass::SectorRoot, 0)?;
-        }
         // The newest valid copy of each slot.
         let mut slots: [Option<Root>; 2] = [None, None];
         let mut max_seq = 0;
@@ -374,11 +375,10 @@ impl Region {
         }
         let (h_slot, h) = match (slots[0], slots[1]) {
             (None, None) => {
-                // No root survived: no flush of this file completed (a completed one
-                // leaves two copies of its root, and one bit flip cannot spoil both).
-                let region = Self::empty(rx, rz, file, default_shift);
-                region.w.lock().unwrap().max_seq = max_seq;
-                return Ok(region.with(info));
+                if file_len == 0 {
+                    return Ok(Self::empty(rx, rz, file, default_shift));
+                }
+                return Err(corrupt(format!("region {rx},{rz}: no valid root")));
             }
             (Some(a), Some(b)) => {
                 if a.seq > b.seq {
@@ -390,6 +390,9 @@ impl Region {
             (Some(a), None) => (0, a),
             (None, Some(b)) => (1, b),
         };
+        if recovering {
+            file.write_classified(&header[..header_len], 0, WriteClass::SectorRoot, 0)?;
+        }
         let p = slots[1 - h_slot].filter(|p| p.seq < h.seq);
         let shift = h.unit_shift as u32;
         let index_extent = |r: &Root| {

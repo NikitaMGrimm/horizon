@@ -1,4 +1,5 @@
 use super::*;
+use crate::vfs::read_exact_at;
 use crate::{
     KIND_CHUNK, KIND_ENTITIES, KIND_PART, KIND_POI,
     sim::{Rng, SimVfs},
@@ -50,6 +51,80 @@ fn sector_makes_nested_root_durable() {
     assert_eq!(
         store.read(key).unwrap().as_deref(),
         Some(b"durable".as_slice())
+    );
+}
+
+#[test]
+fn published_region_without_roots_is_not_empty() {
+    let disk = Arc::new(SimVfs::new());
+    let root = Path::new("/w");
+    let options = SectorOptions::default();
+    let key = Key::chunk(0, 0);
+    let store = SectorStore::open(disk.clone(), root, options).unwrap();
+    store.write(&[(key, Some(b"first"))]).unwrap();
+    store.sync().unwrap();
+    store.write(&[(key, Some(b"durable payload"))]).unwrap();
+    store.close().unwrap();
+    drop(store);
+
+    let file = disk.open(&root.join("r.0.0.sr"), false).unwrap();
+    let mut damaged = vec![0; file.len().unwrap() as usize];
+    read_exact_at(&*file, &mut damaged, 0).unwrap();
+    damaged[..format::HEADER_BYTES as usize].fill(0);
+    file.write_at(&damaged[..format::HEADER_BYTES as usize], 0)
+        .unwrap();
+
+    let store = SectorStore::open(disk, root, options).unwrap();
+    assert_eq!(
+        store.read(key).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        store.keys_in_region(KIND_CHUNK, 0, 0).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(store.write(&[(key, Some(b"replacement"))]).is_err());
+    let mut after = vec![0; file.len().unwrap() as usize];
+    read_exact_at(&*file, &mut after, 0).unwrap();
+    assert_eq!(after, damaged);
+}
+
+#[test]
+fn interrupted_first_flush_leaves_only_an_unpublished_region() {
+    let disk = Arc::new(SimVfs::new());
+    let root = Path::new("/w");
+    let options = with_commit_each_flush();
+    let stable = Key::chunk(0, 0);
+    let pending = Key::chunk(32, 0);
+    let store = SectorStore::open(disk.clone(), root, options).unwrap();
+    store.write(&[(stable, Some(b"stable"))]).unwrap();
+    store.sync().unwrap();
+    store.write(&[(pending, Some(b"incomplete"))]).unwrap();
+    assert!(store.keys(KIND_CHUNK).unwrap().contains(&pending));
+    assert!(!disk.exists(&store.region_path(pending.region())));
+    let path = store.pending_region_path(pending.region());
+    disk.open(&path, false)
+        .unwrap()
+        .write_at(&vec![0; format::HEADER_BYTES as usize], 0)
+        .unwrap();
+    let reboot = testkit::cut_power(&disk, crate::sim::Crash::KeepAll, &mut Rng::new(0));
+    drop(store);
+    assert!(reboot.exists(&path));
+
+    let store = SectorStore::open(reboot.clone(), root, options).unwrap();
+    assert_eq!(
+        store.read(stable).unwrap().as_deref(),
+        Some(b"stable".as_slice())
+    );
+    assert_eq!(store.read(pending).unwrap(), None);
+    assert!(store.keys_in_region(KIND_CHUNK, 1, 0).unwrap().is_empty());
+    store.write(&[(pending, Some(b"replacement"))]).unwrap();
+    store.sync().unwrap();
+    assert!(!reboot.exists(&path));
+    store.forget(pending.region());
+    assert_eq!(
+        store.read(pending).unwrap().as_deref(),
+        Some(b"replacement".as_slice())
     );
 }
 
@@ -957,7 +1032,7 @@ mod faults {
         let store = SectorStore::open(disk.clone(), root, options).unwrap();
         store.write(&[(target, Some(b"new"))]).unwrap();
         let file = disk
-            .open(&store.region_path(target.region()), false)
+            .open(&store.pending_region_path(target.region()), false)
             .unwrap();
         let mut header = vec![0; format::HEADER_BYTES as usize];
         file.read_at(&mut header, 0).unwrap();
