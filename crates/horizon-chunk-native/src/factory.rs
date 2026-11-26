@@ -156,44 +156,61 @@ impl Dimensions {
     ) -> Result<Option<Arc<dyn Backend>>> {
         if !is_native_world(world) {
             let canonical_world = match fs::canonicalize(world) {
-                Ok(path) => Some(path),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Ok(path) => path,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    check_relative_under_world(world, root)?;
+                    return Ok(None);
+                }
                 Err(error) => return Err(error.into()),
             };
-            let canonical_root = match fs::canonicalize(root) {
-                Ok(path) => Some(path),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
+            let validated_root = match dimension_path(world, &canonical_world, root)? {
+                DimensionPath::Real(path) => path,
+                DimensionPath::Symlink(link) => {
+                    if convert::has_switch_journal(root)? {
+                        return Err(format!(
+                            "{} uses symlinked dimension component {} leading to a conversion journal",
+                            root.display(),
+                            link.display()
+                        )
+                        .into());
+                    }
+                    return match fs::symlink_metadata(root.join(STORE_DIR)) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                        Err(error) => Err(error.into()),
+                        Ok(_) => Err(format!(
+                            "{} uses symlinked dimension component {} leading to a native store",
+                            root.display(),
+                            link.display()
+                        )
+                        .into()),
+                    };
+                }
             };
-            if canonical_world.is_some() || canonical_root.is_some() {
+            {
                 let mut open = self.open.lock().unwrap();
-                if let Some(canonical_world) = &canonical_world
-                    && open.dimensions.values().any(|entry| {
-                        matches!(entry, Entry::Converting { world } if world == canonical_world)
-                    })
-                {
+                if open.dimensions.values().any(|entry| {
+                    matches!(entry, Entry::Converting { world } if world == &canonical_world)
+                }) {
                     return Err("dimension is being converted".into());
                 }
-                if let Some(canonical_root) = &canonical_root {
-                    while let Some(entry) = open.dimensions.get(canonical_root) {
-                        match entry {
-                            Entry::Converting { .. } => {
-                                return Err("dimension is being converted".into());
-                            }
-                            Entry::Open { backend, .. } if backend.upgrade().is_some() => {
-                                return Err(format!(
-                                    "{} is open as a native store without native world metadata",
-                                    root.display()
-                                )
-                                .into());
-                            }
-                            Entry::Open { .. } => open = self.closed.wait(open).unwrap(),
+                while let Some(entry) = open.dimensions.get(&validated_root) {
+                    match entry {
+                        Entry::Converting { .. } => {
+                            return Err("dimension is being converted".into());
                         }
+                        Entry::Open { backend, .. } if backend.upgrade().is_some() => {
+                            return Err(format!(
+                                "{} is open as a native store without native world metadata",
+                                root.display()
+                            )
+                            .into());
+                        }
+                        Entry::Open { .. } => open = self.closed.wait(open).unwrap(),
                     }
-                    convert::recover_switch(canonical_root)?;
                 }
+                convert::recover_switch(&validated_root)?;
             }
-            return match fs::symlink_metadata(root.join(STORE_DIR)) {
+            return match fs::symlink_metadata(validated_root.join(STORE_DIR)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
                 Ok(_) => Err(format!(
@@ -282,34 +299,73 @@ impl Dimensions {
     }
 }
 
-fn native_dimension_path(world: &Path, canonical_world: &Path, root: &Path) -> Result<PathBuf> {
+enum DimensionPath {
+    Real(PathBuf),
+    Symlink(PathBuf),
+}
+
+fn check_relative_under_world(world: &Path, root: &Path) -> Result<()> {
+    let relative = root.strip_prefix(world)?;
+    let mut depth = 0usize;
+    for component in relative.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => (),
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return Err(format!("{} is outside the world", root.display()).into()),
+        }
+    }
+    Ok(())
+}
+
+fn dimension_path(world: &Path, canonical_world: &Path, root: &Path) -> Result<DimensionPath> {
     let relative = root.strip_prefix(world)?;
     let mut path = canonical_world.to_path_buf();
+    let mut symlink = None;
     for component in relative.components() {
         match component {
             Component::Normal(name) => {
                 path.push(name);
-                match fs::symlink_metadata(&path) {
-                    Ok(entry) if entry.is_dir() => (),
-                    Ok(_) => {
-                        return Err(format!(
-                            "{} is not a real native dimension directory",
-                            path.display()
-                        )
-                        .into());
+                if symlink.is_none() {
+                    match fs::symlink_metadata(&path) {
+                        Ok(entry) if entry.is_dir() => (),
+                        Ok(entry) if entry.file_type().is_symlink() => {
+                            symlink = Some(path.clone());
+                        }
+                        Ok(_) => {
+                            return Err(format!(
+                                "{} is not a real dimension directory",
+                                path.display()
+                            )
+                            .into());
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+                        Err(err) => return Err(err.into()),
                     }
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-                    Err(err) => return Err(err.into()),
                 }
             }
             Component::CurDir => (),
-            Component::ParentDir if path != canonical_world => {
+            Component::ParentDir if symlink.is_none() && path != canonical_world => {
                 path.pop();
             }
-            _ => return Err(format!("{} is outside the native world", root.display()).into()),
+            _ => return Err(format!("{} is outside the world", root.display()).into()),
         }
     }
-    Ok(path)
+    Ok(match symlink {
+        Some(link) => DimensionPath::Symlink(link),
+        None => DimensionPath::Real(path),
+    })
+}
+
+fn native_dimension_path(world: &Path, canonical_world: &Path, root: &Path) -> Result<PathBuf> {
+    match dimension_path(world, canonical_world, root)? {
+        DimensionPath::Real(path) => Ok(path),
+        DimensionPath::Symlink(path) => Err(format!(
+            "{} is not a real native dimension directory",
+            path.display()
+        )
+        .into()),
+    }
 }
 
 pub(super) fn has_anvil(path: &Path) -> io::Result<bool> {

@@ -107,6 +107,10 @@ pub fn convert_dimension(
     )
 }
 
+pub(super) fn has_switch_journal(root: &Path) -> io::Result<bool> {
+    switch::has_journal(root)
+}
+
 pub(super) fn recover_switch(root: &Path) -> io::Result<()> {
     switch::recover(root).map(drop)
 }

@@ -1421,3 +1421,67 @@ fn latched_native_world_skips_switch_recovery_on_dimension_open() {
     assert!(!pending.join(".chunk-convert-to-native").exists());
     assert!(pending.join(STORE_DIR).is_dir());
 }
+
+#[cfg(unix)]
+#[test]
+fn anvil_factory_refuses_symlinked_journals_and_stores_without_mutating_targets() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path().join("anvil");
+    let outside = directory.path().join("outside");
+    let to_native = outside.join("to_native");
+    let to_anvil = outside.join("to_anvil");
+    let native_only = outside.join("native_only");
+    let plain_anvil = outside.join("plain_anvil");
+    fixture(&to_native);
+    fixture(&to_anvil);
+    fixture(&native_only);
+    fixture(&plain_anvil);
+    leave_switch_journal(&to_native, Format::Native);
+    run(&to_anvil, Format::Native);
+    leave_switch_journal(&to_anvil, Format::Anvil);
+    run(&native_only, Format::Native);
+
+    let dimensions = world.join("dimensions");
+    fs::create_dir_all(dimensions.join("mod")).unwrap();
+    symlink(&outside, dimensions.join("linked_parent")).unwrap();
+    symlink(&to_native, dimensions.join("mod/to_native")).unwrap();
+    symlink(&to_anvil, dimensions.join("mod/to_anvil")).unwrap();
+    symlink(&native_only, dimensions.join("mod/native_only")).unwrap();
+    symlink(&plain_anvil, dimensions.join("mod/plain_anvil")).unwrap();
+
+    let open = factory();
+    for path in [
+        dimensions.join("mod/to_native"),
+        dimensions.join("linked_parent/to_native"),
+    ] {
+        let error = open(&world, &path, SHAPE).err().expect("refused");
+        assert!(error.to_string().contains("symlink"), "{error}");
+        assert!(to_native.join(".chunk-convert-to-native").is_dir());
+        assert!(!to_native.join(STORE_DIR).exists());
+    }
+    for path in [
+        dimensions.join("mod/to_anvil"),
+        dimensions.join("linked_parent/to_anvil"),
+    ] {
+        let error = open(&world, &path, SHAPE).err().expect("refused");
+        assert!(error.to_string().contains("symlink"), "{error}");
+        assert!(to_anvil.join(".chunk-convert-to-anvil").is_dir());
+        assert!(to_anvil.join(STORE_DIR).is_dir());
+        assert!(!to_anvil.join("region").exists());
+    }
+    for path in [
+        dimensions.join("mod/native_only"),
+        dimensions.join("linked_parent/native_only"),
+    ] {
+        let error = open(&world, &path, SHAPE).err().expect("refused");
+        assert!(error.to_string().contains("symlink"), "{error}");
+    }
+    for path in [
+        dimensions.join("mod/plain_anvil"),
+        dimensions.join("linked_parent/plain_anvil"),
+    ] {
+        assert!(open(&world, &path, SHAPE).unwrap().is_none());
+    }
+}

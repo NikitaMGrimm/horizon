@@ -77,6 +77,17 @@ pub(super) fn start(
     finish(root, into, step)
 }
 
+pub(super) fn has_journal(root: &Path) -> io::Result<bool> {
+    for format in [Format::Native, Format::Anvil] {
+        match fs::symlink_metadata(root.join(format.journal())) {
+            Ok(_) => return Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn recover(root: &Path) -> io::Result<Option<Format>> {
     let native = exists_dir(&root.join(Format::Native.journal()))?;
     let anvil = exists_dir(&root.join(Format::Anvil.journal()))?;
