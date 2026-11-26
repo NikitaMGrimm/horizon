@@ -818,7 +818,7 @@ fn an_unknown_terrain_status_latches_on_full_and_proto_reads() {
                 .unwrap()
                 .contains("unknown chunk status")
         );
-        assert!(write_chunk(&backend, &chunk(TARGET, 7)).is_err());
+        assert!(write_chunk(backend.as_ref(), &chunk(TARGET, 7)).is_err());
     }
 }
 
@@ -852,7 +852,7 @@ fn missing_structure_starts_latch_before_generation_can_save() {
                 .unwrap()
                 .contains("invalid saved structure starts")
         );
-        assert!(write_chunk(&backend, &chunk(ANCHOR, 7)).is_err());
+        assert!(write_chunk(backend.as_ref(), &chunk(ANCHOR, 7)).is_err());
     }
 }
 
