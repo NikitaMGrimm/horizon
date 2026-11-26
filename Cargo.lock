@@ -1829,6 +1829,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-chunk-native"
+version = "0.1.0"
+dependencies = [
+ "horizon-assets",
+ "horizon-chunk-codec",
+ "horizon-chunk-store",
+ "horizon-client-lib",
+ "horizon-client-render",
+ "horizon-core",
+ "horizon-threads",
+ "horizon-world",
+ "rayon",
+ "tempfile",
+]
+
+[[package]]
 name = "horizon-chunk-store"
 version = "0.1.0"
 dependencies = [

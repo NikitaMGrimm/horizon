@@ -1,0 +1,79 @@
+use super::*;
+use horizon_chunk_store::vfs::VFile;
+use std::{path::PathBuf, sync::atomic::AtomicUsize};
+
+type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+#[derive(Default)]
+pub(super) struct Probe {
+    pub(super) sim: Arc<SimVfs>,
+    pub(super) lists: AtomicUsize,
+    after_sync: Hook,
+}
+
+impl Probe {
+    pub(super) fn on_next_sync(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.after_sync.lock().unwrap() = Some(Box::new(hook));
+    }
+}
+
+struct File {
+    inner: Arc<dyn VFile>,
+    after_sync: Hook,
+}
+
+impl VFile for File {
+    fn read_at(&self, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.inner.read_at(bytes, offset)
+    }
+    fn write_at(&self, bytes: &[u8], offset: u64) -> io::Result<()> {
+        self.inner.write_at(bytes, offset)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.inner.len()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.inner.set_len(len)
+    }
+    fn sync(&self) -> io::Result<()> {
+        self.inner.sync()?;
+        let hook = self.after_sync.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(())
+    }
+}
+
+impl Vfs for Probe {
+    fn open(&self, path: &Path, create: bool) -> io::Result<Arc<dyn VFile>> {
+        let inner = self.sim.open(path, create)?;
+        if path.extension().is_some_and(|extension| extension == "sr") {
+            Ok(Arc::new(File {
+                inner,
+                after_sync: Arc::clone(&self.after_sync),
+            }))
+        } else {
+            Ok(inner)
+        }
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.sim.exists(path)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.sim.remove(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.sim.rename(from, to)
+    }
+    fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        self.lists.fetch_add(1, Ordering::Relaxed);
+        self.sim.list(dir)
+    }
+    fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        self.sim.create_dir_all(dir)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        self.sim.sync_dir(dir)
+    }
+}
