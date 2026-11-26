@@ -276,6 +276,21 @@ fn unlock(file: &fs::File) -> std::io::Result<()> {
     file.unlock()
 }
 impl SessionLock {
+    /// Lock an existing world session file without rewriting it or creating a name.
+    pub fn acquire_existing(world: &Path) -> Result<Option<Self>> {
+        let file = match fs::OpenOptions::new()
+            .write(true)
+            .open(world.join("session.lock"))
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        try_lock(&file)
+            .map_err(|_| format!("{} is already open in another instance", world.display()))?;
+        Ok(Some(Self(file)))
+    }
+
     pub fn acquire(world: &Path) -> Result<Self> {
         use std::io::Write;
         fs::create_dir_all(world)?;
@@ -2942,20 +2957,54 @@ fn read_region_record(
     let Some(region) = cached_region(cache, key, &path, false)? else {
         return Ok(None);
     };
-    let record = region
-        .lock()
-        .map_err(|_| "region file poisoned")?
-        .read(ChunkPos::new(x, z))?;
-    Ok(match record {
-        Some(r) => Some(r.nbt(Limits::saved())?),
-        None => None,
-    })
+    let mut region = region.lock().map_err(|_| "region file poisoned")?;
+    Ok(region.read_nbt(ChunkPos::new(x, z))?)
 }
 /// The `__context` the chunk fixes read: the dimension and its generator type
 /// (`ChunkMap.getChunkDataFixContextTag`).
 struct DatafixContext {
     dimension: String,
     generator: Option<String>,
+}
+
+/// Apply SaveDir's read-time data fixes to records read by an offline tool.
+pub struct RecordUpgrader(DatafixContext);
+
+impl RecordUpgrader {
+    pub fn new(world: &Path, dimension: &str) -> Self {
+        let generator = world_gen_settings(world).and_then(|settings| {
+            text(
+                settings
+                    .get("dimensions")?
+                    .get(dimension)?
+                    .get("generator")?
+                    .get("type"),
+            )
+        });
+        Self(DatafixContext {
+            dimension: dimension.to_owned(),
+            generator,
+        })
+    }
+
+    /// `folder` is one of `region`, `entities` or `poi`.
+    pub fn upgrade(&self, folder: &str, record: &mut NamedTag) -> Result<()> {
+        upgrade_record(Folder::of(folder), record, || Some(&self.0))
+    }
+}
+
+/// Decode a full saved column, including the light and legacy entities SaveDir loads.
+pub fn decode_saved_full(root: &NamedTag, context: &BackendContext<'_>) -> Option<Chunk> {
+    let mut chunk = decode_with(
+        root,
+        context.registry,
+        context.biomes,
+        context.tables,
+        context.shape.column(),
+    )?;
+    load_light(&root.tag, &mut chunk, context.shape.sky_light);
+    chunk.entities = horizon_world::chunk::legacy_entities(&root.tag);
+    Some(chunk)
 }
 impl DatafixContext {
     /// From a dimension folder made by [`dimension_dir`] and the world's
@@ -3660,9 +3709,15 @@ impl SaveDir {
             };
             root
         };
-        let tables = self.tables.get().map(|t| &**t);
-        let Some(mut chunk) = decode_with(&root, registry, biomes, tables, self.shape.column())
-        else {
+        let Some(chunk) = decode_saved_full(
+            &root,
+            &BackendContext {
+                registry,
+                biomes,
+                tables: self.tables.get().map(|tables| &**tables),
+                shape: self.shape,
+            },
+        ) else {
             if self.backend.is_some()
                 && root
                     .tag
@@ -3679,8 +3734,6 @@ impl SaveDir {
             self.report_read_failure("region", x, z, &"invalid native chunk coordinates");
             return Err(());
         }
-        load_light(&root.tag, &mut chunk, self.shape.sky_light);
-        chunk.entities = horizon_world::chunk::legacy_entities(&root.tag);
         Ok(Some(chunk))
     }
     /// Read a pending snapshot instead of consulting the backend if a write is queued.

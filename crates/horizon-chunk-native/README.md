@@ -49,3 +49,35 @@ entity and POI keys. A listing is not a durable snapshot: it can include a recor
 batch has not synced yet, or miss one being written. `SavedOldWorld` caches the old-chunk
 bits it builds from a listing; no save path adds old records at absent positions today,
 so a future import into a live folder has to invalidate that cache.
+
+## Converting a dimension
+
+Run this on a copy of a closed world:
+
+```sh
+cargo run --release -p horizon-chunk-native --example convert_dimension -- \
+  --resources /path/to/prepared/26.3 --dimension /path/to/dimension-copy --into native
+```
+
+Use `--into anvil` to export back. The example recognizes the vanilla dimension shapes;
+use `convert::convert_dimension` with the correct `BackendContext` for other shapes.
+This does not change world metadata or the dimension's location. If the dimension is
+inside a world, keep the world's `session.lock` in the copy so the converter can hold it
+without writing outside the dimension. If an archive omitted it, create an empty
+`session.lock` in the closed copy's world root first.
+
+The converter compares the reopened staging output against Horizon's vanilla NBT export,
+including a check for missing or extra positions. It applies SaveDir's record fixes before
+comparison, including to older proto chunks, which stay NBT. It does not compare raw Anvil
+bytes, timestamps, or the original heightmap cache; the export recomputes heightmaps. A damaged
+Anvil header or unreadable named record stops the conversion; `--keep-staging` retains unfinished
+output for inspection.
+Empty region files are not records and remain in the backup. The native codec checks all
+three registry hashes on native full records; NBT-only stores have no numeric IDs to remap.
+
+The verified stage becomes a journal before any source move. The converter or the native
+factory finishes that journal on reopen: it syncs the backup moves, installs the output,
+then removes the journal. Staging without a journal is ignored. Keep vanilla and older
+Horizon builds closed until a converter retry or a journal-aware Horizon open finishes;
+those builds do not replay the journal. The old directories stay under `chunks.anvil.backup`
+or `chunks.horizon.backup`. A conversion never overwrites an existing backup.

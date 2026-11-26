@@ -246,6 +246,13 @@ fn write_region_header(
 /// The header of a region file, from its start: each chunk's place (sector
 /// and sector count) and timestamp.
 fn read_header(file: &mut (impl Read + Seek)) -> io::Result<([u32; 1024], [u32; 1024])> {
+    read_header_with(file, false)
+}
+
+fn read_header_with(
+    file: &mut (impl Read + Seek),
+    strict: bool,
+) -> io::Result<([u32; 1024], [u32; 1024])> {
     let len = file.seek(SeekFrom::End(0))?;
     file.seek(SeekFrom::Start(0))?;
     // RegionFile's constructor: a short header (an empty or truncated file)
@@ -257,6 +264,9 @@ fn read_header(file: &mut (impl Read + Seek)) -> io::Result<([u32; 1024], [u32; 
             0 => break,
             n => read += n,
         }
+    }
+    if strict && read != 0 && read != HEADER {
+        return Err(invalid("truncated Anvil header"));
     }
     let mut offsets = [0; 1024];
     let mut timestamps = [0; 1024];
@@ -275,7 +285,22 @@ fn read_header(file: &mut (impl Read + Seek)) -> io::Result<([u32; 1024], [u32; 
         // Vanilla drops entries that overlap the header, are empty or start past
         // the end of the file (logged as invalid sectors).
         if start < 2 || count == 0 || u64::from(start) * SECTOR as u64 > len {
+            if strict {
+                return Err(invalid(format!("invalid Anvil sector entry at slot {i}")));
+            }
             offsets[i] = 0;
+        }
+    }
+    if strict {
+        let mut ordered = offsets;
+        ordered.sort_unstable();
+        let mut end = 2;
+        for offset in ordered.into_iter().filter(|offset| *offset != 0) {
+            let start = offset >> 8;
+            if start < end {
+                return Err(invalid("overlapping Anvil sector entries"));
+            }
+            end = start + (offset & 255);
         }
     }
     Ok((offsets, timestamps))
@@ -384,6 +409,14 @@ impl RegionFile {
         Self::from_file(path, Disk::File(file), false)
     }
 
+    /// Open an offline source without silently dropping damaged header entries.
+    pub fn open_strict(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref().to_owned();
+        let mut file = File::open(&path)?;
+        let header = read_header_with(&mut file, true)?;
+        Self::from_header(path, Disk::File(file), false, header)
+    }
+
     /// Open for reading and in-place writes (`write`, `clear`, made durable
     /// by `sync`), creating an empty region with `create`, and the folders
     /// it goes in that are missing. The first `sync` of a region in them
@@ -414,8 +447,17 @@ impl RegionFile {
     }
 
     fn from_file(path: PathBuf, mut file: Disk, writable: bool) -> io::Result<Self> {
+        let header = read_header(&mut file)?;
+        Self::from_header(path, file, writable, header)
+    }
+
+    fn from_header(
+        path: PathBuf,
+        file: Disk,
+        writable: bool,
+        (offsets, timestamps): ([u32; 1024], [u32; 1024]),
+    ) -> io::Result<Self> {
         let position = position_from_path(&path)?;
-        let (offsets, timestamps) = read_header(&mut file)?;
         let mut region = Self {
             file,
             path,
@@ -863,6 +905,12 @@ impl RegionFile {
             self.offsets[i],
             self.timestamps[i],
         )
+    }
+
+    pub fn read_nbt(&mut self, chunk: ChunkPos) -> io::Result<Option<NamedTag>> {
+        self.read(chunk)?
+            .map(|record| record.nbt(Limits::saved()))
+            .transpose()
     }
 
     /// The chunk as [`read`](Self::read) would give it with its `c.X.Z.mcc`

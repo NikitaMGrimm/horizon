@@ -1,4 +1,4 @@
-use crate::{NativeBackend, Position, RecordAt, WorldHealth};
+use crate::{NativeBackend, Position, RecordAt, WorldHealth, convert};
 use horizon_chunk_store::vfs::{RealVfs, SyncMode};
 use horizon_client_lib::{
     Result,
@@ -25,9 +25,12 @@ pub fn install() -> bool {
 
 /// Build a SaveDir factory with the given policy. Factories share one registry of open folders.
 pub fn factory() -> BackendFactory {
+    Box::new(move |world, root, shape| dimensions().choose(world, root, shape))
+}
+
+fn dimensions() -> &'static Arc<Dimensions> {
     static DIMENSIONS: OnceLock<Arc<Dimensions>> = OnceLock::new();
-    let dimensions = DIMENSIONS.get_or_init(Arc::default);
-    Box::new(move |world, root, shape| dimensions.choose(world, root, shape))
+    DIMENSIONS.get_or_init(Arc::default)
 }
 
 #[derive(Default)]
@@ -38,8 +41,13 @@ struct Dimensions {
 
 #[derive(Default)]
 struct OpenStores {
-    dimensions: HashMap<PathBuf, Weak<NativeBackend>>,
+    dimensions: HashMap<PathBuf, Entry>,
     worlds: HashMap<PathBuf, Weak<WorldHealth>>,
+}
+
+enum Entry {
+    Open(Weak<NativeBackend>),
+    Converting,
 }
 
 struct DisabledDimension(Arc<WorldHealth>);
@@ -72,9 +80,23 @@ impl Backend for DisabledDimension {
     }
 }
 
+pub(super) fn reserve_conversion(root: &Path) -> Result<Lease> {
+    let dimensions = dimensions();
+    let mut open = dimensions.open.lock().unwrap();
+    if open.dimensions.contains_key(root) {
+        return Err(format!("{} is already open or converting", root.display()).into());
+    }
+    open.dimensions.insert(root.to_owned(), Entry::Converting);
+    Ok(Lease {
+        dimensions: Arc::clone(dimensions),
+        world: None,
+        root: root.to_owned(),
+    })
+}
+
 pub(super) struct Lease {
     dimensions: Arc<Dimensions>,
-    world: PathBuf,
+    world: Option<PathBuf>,
     root: PathBuf,
 }
 
@@ -82,12 +104,13 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let mut open = self.dimensions.open.lock().unwrap();
         open.dimensions.remove(&self.root);
-        if open
-            .worlds
-            .get(&self.world)
-            .is_some_and(|world| world.strong_count() == 0)
+        if let Some(world) = &self.world
+            && open
+                .worlds
+                .get(world)
+                .is_some_and(|world| world.strong_count() == 0)
         {
-            open.worlds.remove(&self.world);
+            open.worlds.remove(world);
         }
         self.dimensions.closed.notify_all();
     }
@@ -101,6 +124,27 @@ impl Dimensions {
         shape: LevelShape,
     ) -> Result<Option<Arc<dyn Backend>>> {
         if !is_native_world(world) {
+            match fs::canonicalize(root) {
+                Ok(canonical_root) => {
+                    let mut open = self.open.lock().unwrap();
+                    while let Some(entry) = open.dimensions.get(&canonical_root) {
+                        match entry {
+                            Entry::Converting => return Err("dimension is being converted".into()),
+                            Entry::Open(entry) if entry.upgrade().is_some() => {
+                                return Err(format!(
+                                    "{} is open as a native store without native world metadata",
+                                    root.display()
+                                )
+                                .into());
+                            }
+                            Entry::Open(_) => open = self.closed.wait(open).unwrap(),
+                        }
+                    }
+                    convert::recover_switch(&canonical_root)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
             return match fs::symlink_metadata(root.join(STORE_DIR)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
@@ -116,6 +160,20 @@ impl Dimensions {
         let root = native_dimension_path(world, &canonical_world, root)?;
         let store = root.join(STORE_DIR);
         let mut open = self.open.lock().unwrap();
+        while let Some(entry) = open.dimensions.get(&root) {
+            match entry {
+                Entry::Converting => return Err("dimension is being converted".into()),
+                Entry::Open(entry) => {
+                    if let Some(backend) = entry.upgrade() {
+                        drop(open);
+                        backend.check_shape(shape)?;
+                        return Ok(Some(backend));
+                    }
+                }
+            }
+            open = self.closed.wait(open).unwrap();
+        }
+        convert::recover_switch(&root)?;
         match fs::symlink_metadata(&store) {
             Ok(entry) if entry.is_dir() => (),
             Ok(_) => {
@@ -132,14 +190,6 @@ impl Dimensions {
                 )
                 .into());
             }
-        }
-        while let Some(entry) = open.dimensions.get(&root) {
-            if let Some(backend) = entry.upgrade() {
-                drop(open);
-                backend.check_shape(shape)?;
-                return Ok(Some(backend));
-            }
-            open = self.closed.wait(open).unwrap();
         }
         open.worlds.retain(|_, health| health.strong_count() > 0);
         let health = open
@@ -161,11 +211,12 @@ impl Dimensions {
             .insert(canonical_world.clone(), Arc::downgrade(&health));
         backend.lease = Some(Lease {
             dimensions: Arc::clone(self),
-            world: canonical_world,
+            world: Some(canonical_world),
             root: root.clone(),
         });
         let backend = Arc::new(backend);
-        open.dimensions.insert(root, Arc::downgrade(&backend));
+        open.dimensions
+            .insert(root, Entry::Open(Arc::downgrade(&backend)));
         Ok(Some(backend))
     }
 }
@@ -200,7 +251,7 @@ fn native_dimension_path(world: &Path, canonical_world: &Path, root: &Path) -> R
     Ok(path)
 }
 
-fn has_anvil(path: &Path) -> io::Result<bool> {
+pub(super) fn has_anvil(path: &Path) -> io::Result<bool> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),

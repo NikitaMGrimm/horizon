@@ -306,7 +306,8 @@ impl SectorStore {
         self.root.join(format!("r.{x}.{z}.pending"))
     }
 
-    fn region_keys(&self) -> io::Result<Vec<RegionKey>> {
+    /// List the region files, including files without any live records.
+    pub fn region_keys(&self) -> io::Result<Vec<(i32, i32)>> {
         let mut keys = self.created.lock().unwrap().clone();
         for path in self.vfs.list(&self.root)? {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {

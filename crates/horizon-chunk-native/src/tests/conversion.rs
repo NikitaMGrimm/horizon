@@ -1,0 +1,625 @@
+use super::{SHAPE, TARGET, change, chunk, context, part, proto};
+use crate::convert::{self, Format, Options, Outcome, Phase, Progress, convert_dimension};
+use crate::{NativeBackend, STORE_DIR, factory};
+use horizon_chunk_store::vfs::{RealVfs, SyncMode};
+use horizon_client_lib::{
+    assets::{Assets, Properties},
+    biome::Biomes,
+    containers::BlockEntity,
+    save::{self, Backend, BackendContext, BackendRecord, SaveTables, SessionLock},
+};
+use horizon_core::{
+    nbt::{Limits, NamedTag, Tag},
+    position::{BlockPos, ChunkPos},
+    ticks::{SavedTick, TickPriority, TickTypeId},
+    version::DATA_VERSION,
+};
+use horizon_world::{
+    compression::Compression,
+    fluid::{ModFluidRules, ModFluidType, register_mod_fluid},
+    region::{ChunkRecord, RegionFile, RegionWriter},
+    registry::{BlockRegistry, BlockStateId},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
+
+const FULL_FILE: &str = "region/r.-1.0.mca";
+const PROTO_FILE: &str = "region/r.0.0.mca";
+const ENTITY_FILE: &str = "entities/r.1.0.mca";
+const POI_FILE: &str = "poi/r.-2.0.mca";
+const EMPTY_FILE: &str = "region/r.10.10.mca";
+const PROTO: (i32, i32) = (4, 4);
+const ENTITY: (i32, i32) = (33, 4);
+const POI: (i32, i32) = (-33, 4);
+
+fn tables() -> BackendContext<'static> {
+    static TABLES: OnceLock<SaveTables> = OnceLock::new();
+    let mut context = context();
+    context.tables = Some(TABLES.get_or_init(|| {
+        SaveTables::new(&Assets {
+            registry: context.registry,
+            properties: Properties::for_tests(&[
+                (true, false, false, false),
+                (false, false, true, true),
+                (false, false, true, true),
+            ]),
+            material_states: [BlockStateId(0); 6],
+            blocks_fluid_flow: Default::default(),
+        })
+    }));
+    context
+}
+
+fn write(root: &Path, name: &str, pos: (i32, i32), tag: &NamedTag) {
+    let mut writer = RegionWriter::create(root.join(name)).unwrap();
+    writer
+        .write(ChunkPos::new(pos.0, pos.1), &compressed(tag))
+        .unwrap();
+    writer.finish().unwrap();
+}
+
+fn compressed(tag: &NamedTag) -> ChunkRecord {
+    ChunkRecord::from_nbt(tag, Compression::Zlib, 0, Limits::saved()).unwrap()
+}
+
+fn read(root: &Path, name: &str, pos: (i32, i32)) -> NamedTag {
+    read_at(root, name, pos).unwrap()
+}
+
+fn read_at(root: &Path, name: &str, pos: (i32, i32)) -> Option<NamedTag> {
+    RegionFile::open(root.join(name))
+        .unwrap()
+        .read_nbt(ChunkPos::new(pos.0, pos.1))
+        .unwrap()
+}
+
+fn tag(fields: impl IntoIterator<Item = (&'static str, Tag)>) -> NamedTag {
+    NamedTag {
+        name: "".into(),
+        tag: Tag::compound(fields),
+    }
+}
+
+fn fixture(root: &Path) -> [NamedTag; 4] {
+    let context = tables();
+    let mut full = chunk(TARGET, 1);
+    let y = full.min_y();
+    let pos = (TARGET.0 * 16, y, TARGET.1 * 16);
+    full.set(0, y, 0, 2);
+    full.set_revised_block_entities(vec![(pos, BlockEntity::Chest(vec![None; 27]))], [None]);
+    let extras = Arc::make_mut(full.saved.get_or_insert_with(Default::default));
+    extras.block_ticks.push(SavedTick {
+        kind: TickTypeId(1),
+        pos: BlockPos::new(pos.0, pos.1, pos.2),
+        delay: 8,
+        priority: TickPriority::Normal,
+    });
+    extras.fluid_ticks.push(SavedTick {
+        kind: TickTypeId(1),
+        pos: BlockPos::new(pos.0, pos.1, pos.2),
+        delay: 3,
+        priority: TickPriority::Normal,
+    });
+    let full = save::encode_with(
+        &full,
+        context.registry,
+        context.biomes,
+        context.tables,
+        SHAPE,
+    );
+    let proto = proto(chunk(PROTO, 2));
+    let entity = tag([
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        ("Position", Tag::IntArray(vec![ENTITY.0, ENTITY.1])),
+        (
+            "Entities",
+            Tag::List(vec![Tag::compound([(
+                "id",
+                Tag::String("minecraft:pig".into()),
+            )])]),
+        ),
+    ]);
+    let poi = tag([
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        (
+            "Sections",
+            Tag::compound([("0", Tag::compound([("Valid", Tag::Byte(1))]))]),
+        ),
+    ]);
+    for (file, pos, tag) in [
+        (FULL_FILE, TARGET, &full),
+        (PROTO_FILE, PROTO, &proto),
+        (ENTITY_FILE, ENTITY, &entity),
+        (POI_FILE, POI, &poi),
+    ] {
+        write(root, file, pos, tag);
+    }
+    fs::File::create(root.join(EMPTY_FILE)).unwrap();
+    [full, proto, entity, poi]
+}
+
+fn run(root: &Path, into: Format) -> Outcome {
+    convert_dimension(root, into, &tables(), Options::default(), |_| {}).unwrap()
+}
+
+#[test]
+fn round_trip_preserves_full_proto_entities_and_poi() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let [full, proto, entity, poi] = fixture(root);
+    for field in ["block_entities", "block_ticks", "fluid_ticks"] {
+        assert!(
+            matches!(full.tag.get(field), Some(Tag::List(items)) if !items.is_empty()),
+            "missing fixture {field}"
+        );
+    }
+    assert!(full.tag.get("Heightmaps").is_some());
+    let mut progress = Vec::new();
+    let outcome = convert_dimension(
+        root,
+        Format::Native,
+        &tables(),
+        Options::default(),
+        |entry| progress.push(entry),
+    )
+    .unwrap();
+    let Outcome::Converted(report) = outcome else {
+        panic!("conversion did not run")
+    };
+    assert_eq!(
+        (
+            report.native_chunks,
+            report.nbt_chunks,
+            report.entities,
+            report.poi
+        ),
+        (1, 1, 1, 1)
+    );
+    assert!(report.bytes_before > 0 && report.bytes_after > 0);
+    assert_eq!(
+        progress.first(),
+        Some(&Progress {
+            phase: Phase::Write,
+            done: 0,
+            total: 4
+        })
+    );
+    assert_eq!(
+        progress.last(),
+        Some(&Progress {
+            phase: Phase::Verify,
+            done: 4,
+            total: 4
+        })
+    );
+    let recovered_from_native = run(root, Format::Anvil);
+    let Outcome::Converted(reverse) = recovered_from_native else {
+        panic!("reverse conversion did not run")
+    };
+    assert_eq!(
+        (
+            reverse.native_chunks,
+            reverse.nbt_chunks,
+            reverse.entities,
+            reverse.poi
+        ),
+        (1, 1, 1, 1)
+    );
+    assert!(root.join("chunks.anvil.backup").join(EMPTY_FILE).is_file());
+    assert!(root.join("chunks.horizon.backup").join(STORE_DIR).is_dir());
+    assert_eq!(read(root, FULL_FILE, TARGET), full);
+    assert_eq!(read(root, PROTO_FILE, PROTO), proto);
+    assert_eq!(read(root, ENTITY_FILE, ENTITY), entity);
+    assert_eq!(read(root, POI_FILE, POI), poi);
+}
+
+#[test]
+fn empty_anvil_export_stays_anvil_even_with_native_default() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::create_dir(root.join("region")).unwrap();
+    fs::File::create(root.join(EMPTY_FILE)).unwrap();
+    run(root, Format::Native);
+    let Outcome::Converted(report) = run(root, Format::Anvil) else {
+        panic!("expected new conversion");
+    };
+    assert_eq!(report.verified(), 0);
+    assert!(factory()(root, root, SHAPE).unwrap().is_none());
+    assert!(root.join("chunks.anvil.backup").join(EMPTY_FILE).is_file());
+}
+
+#[test]
+fn upgrades_117_chunk_and_proto_with_the_saved_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let legacy = |pos: (i32, i32), status: &str| {
+        tag([
+            ("DataVersion", Tag::Int(2730)),
+            (
+                "Level",
+                Tag::compound([
+                    ("xPos", Tag::Int(pos.0)),
+                    ("zPos", Tag::Int(pos.1)),
+                    ("Status", Tag::String(status.into())),
+                    ("Sections", Tag::List(Vec::new())),
+                ]),
+            ),
+        ])
+    };
+    write(root, FULL_FILE, TARGET, &legacy(TARGET, "full"));
+    write(root, PROTO_FILE, PROTO, &legacy(PROTO, "carvers"));
+    let Outcome::Converted(report) = run(root, Format::Native) else {
+        panic!("expected new conversion")
+    };
+    assert_eq!((report.native_chunks, report.nbt_chunks), (1, 1));
+    run(root, Format::Anvil);
+    for (file, pos) in [(FULL_FILE, TARGET), (PROTO_FILE, PROTO)] {
+        let output = read(root, file, pos);
+        assert_eq!(output.tag.get("DataVersion"), Some(&Tag::Int(DATA_VERSION)));
+        assert!(output.tag.get("Level").is_none());
+    }
+}
+
+#[test]
+fn damaged_anvil_record_is_not_skipped_or_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    let path = root.join(FULL_FILE);
+    let clean = fs::read(&path).unwrap();
+    for (offset, replacement, error) in [
+        (4 * 126, 255, "invalid Anvil sector"),
+        (8192 + 4, 99, "unsupported region compression ID 99"),
+    ] {
+        let mut damaged = clean.clone();
+        damaged[offset] = replacement;
+        fs::write(&path, &damaged).unwrap();
+        let fault = convert_dimension(root, Format::Native, &tables(), Options::default(), |_| {})
+            .unwrap_err();
+        assert!(fault.to_string().contains(error), "{fault}");
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+        assert!(!root.join(STORE_DIR).exists());
+        assert!(!root.join("chunks.anvil.backup").exists());
+    }
+}
+
+fn failure(root: &Path, into: Format, expected: &str) {
+    let error = convert_dimension(root, into, &tables(), Options::default(), |_| {}).unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+}
+
+#[test]
+fn refuses_a_world_session_lock_and_a_factory_lease() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let root = world.join("dimensions/minecraft/overworld");
+    fixture(&root);
+    let lock = SessionLock::acquire(world).unwrap();
+    failure(&root, Format::Native, "already open");
+    drop(lock);
+    run(&root, Format::Native);
+    save::Level::default().write_new_native(world).unwrap();
+    let backend = factory()(world, &root, SHAPE).unwrap().unwrap();
+    failure(&root, Format::Anvil, "already open");
+    drop(backend);
+    run(&root, Format::Anvil);
+}
+
+#[test]
+fn refuses_mixed_storage_and_occupied_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    fs::create_dir(root.join(STORE_DIR)).unwrap();
+    failure(root, Format::Native, "both native and Anvil");
+    failure(root, Format::Anvil, "both native and Anvil");
+    fs::remove_dir(root.join(STORE_DIR)).unwrap();
+    fs::create_dir(root.join("chunks.anvil.backup")).unwrap();
+    failure(root, Format::Native, "output already exists");
+    fs::remove_dir(root.join("chunks.anvil.backup")).unwrap();
+    run(root, Format::Native);
+    failure(root, Format::Native, "output already exists");
+    fs::create_dir(root.join("poi")).unwrap();
+    failure(root, Format::Anvil, "output already exists");
+}
+
+#[test]
+fn refuses_a_native_store_written_with_a_different_registry() {
+    if let Some(root) = std::env::var_os("HORIZON_CONVERT_FLUID_MISMATCH") {
+        register_mod_fluid(ModFluidType {
+            id: "test:oil".into(),
+            flowing_id: "test:flowing_oil".into(),
+            bucket: None,
+            rules: ModFluidRules {
+                tick_delay: 20,
+                drop_off: 2,
+                slope_find_distance: 2,
+                converts_to_source: false,
+            },
+        })
+        .unwrap();
+        failure(Path::new(&root), Format::Anvil, "fluid table mismatch");
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    run(root, Format::Native);
+    let (registry, _) = BlockRegistry::from_facts_json_bytes(
+        br#"{"states":[
+        ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
+        ["minecraft:chest",false,false,"",{"id":"minecraft:chest"}],
+        ["minecraft:stone",false,false,"",{"id":"minecraft:stone"}]
+    ],"defaults":{"minecraft:air":0,"minecraft:chest":1,"minecraft:stone":2}}"#,
+    )
+    .unwrap();
+    let wrong = BackendContext {
+        registry: &registry,
+        ..tables()
+    };
+    let error =
+        convert_dimension(root, Format::Anvil, &wrong, Options::default(), |_| {}).unwrap_err();
+    assert!(
+        error.to_string().contains("block state table mismatch"),
+        "{error}"
+    );
+    assert!(root.join(STORE_DIR).is_dir());
+    assert!(!root.join("region").exists());
+    assert!(!root.join("chunks.horizon.backup").exists());
+
+    let resources = tempfile::tempdir().unwrap();
+    let biomes = resources.path().join("data/minecraft/worldgen/biome");
+    fs::create_dir_all(&biomes).unwrap();
+    fs::write(biomes.join("plains.json"), "{}").unwrap();
+    fs::write(biomes.join("desert.json"), "{}").unwrap();
+    let biomes = Biomes::load_for_server(
+        &horizon_assets::resource_source::ResourceRoot::directory(resources.path().to_owned()),
+    )
+    .unwrap();
+    let wrong = BackendContext {
+        biomes: &biomes,
+        ..tables()
+    };
+    let error =
+        convert_dimension(root, Format::Anvil, &wrong, Options::default(), |_| {}).unwrap_err();
+    assert!(
+        error.to_string().contains("biome table mismatch"),
+        "{error}"
+    );
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::conversion::refuses_a_native_store_written_with_a_different_registry",
+        ])
+        .env("HORIZON_CONVERT_FLUID_MISMATCH", root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(!root.join("region").exists());
+}
+
+#[test]
+fn exports_the_current_native_chunk_with_its_delta() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &root.join(STORE_DIR),
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    let mut full = chunk(TARGET, 1);
+    backend
+        .write(
+            "region",
+            &[(TARGET, BackendRecord::Chunk(&full, tables(), None))],
+        )
+        .unwrap();
+    change(&mut full, 2);
+    backend
+        .write(
+            "region",
+            &[(TARGET, BackendRecord::Chunk(&full, tables(), None))],
+        )
+        .unwrap();
+    assert!(backend.store.contains_key(part(TARGET)).unwrap());
+    drop(backend);
+    run(root, Format::Anvil);
+    let context = tables();
+    assert_eq!(
+        read(root, FULL_FILE, TARGET),
+        save::encode_with(
+            &full,
+            context.registry,
+            context.biomes,
+            context.tables,
+            SHAPE
+        )
+    );
+}
+
+#[test]
+fn verification_refuses_changed_nbt_in_either_direction() {
+    for into in [Format::Native, Format::Anvil] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fixture(root);
+        if into == Format::Anvil {
+            run(root, Format::Native);
+        }
+        let error = convert::convert_inner(
+            root,
+            into,
+            &tables(),
+            Options { keep_staging: true },
+            |_| {},
+            |stage| {
+                let changed = tag([
+                    ("DataVersion", Tag::Int(DATA_VERSION)),
+                    ("Entities", Tag::List(Vec::new())),
+                ]);
+                match into {
+                    Format::Native => {
+                        let backend = NativeBackend::open(
+                            Arc::new(RealVfs::new(SyncMode::Fsync)),
+                            &stage.join(STORE_DIR),
+                            SHAPE,
+                            Arc::default(),
+                        )?;
+                        backend.write("entities", &[(ENTITY, BackendRecord::Tag(&changed))])?;
+                    }
+                    Format::Anvil => {
+                        let mut file = RegionFile::open_writable(stage.join(ENTITY_FILE), false)?;
+                        file.write(ChunkPos::new(ENTITY.0, ENTITY.1), &compressed(&changed))?;
+                        file.sync()?;
+                    }
+                }
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("verification failed: vanilla NBT differs"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("staging retained at"));
+        if into == Format::Anvil {
+            save::Level::default().write_new_native(root).unwrap();
+        }
+        assert_eq!(
+            factory()(root, root, SHAPE).unwrap().is_some(),
+            into == Format::Anvil
+        );
+    }
+}
+
+#[test]
+fn crash_child() {
+    let Some(root) = std::env::var_os("HORIZON_CONVERT_CRASH_ROOT").map(PathBuf::from) else {
+        return;
+    };
+    let into = match std::env::var("HORIZON_CONVERT_CRASH_INTO")
+        .unwrap()
+        .as_str()
+    {
+        "Native" => Format::Native,
+        "Anvil" => Format::Anvil,
+        _ => unreachable!(),
+    };
+    let crash: usize = std::env::var("HORIZON_CONVERT_CRASH_AT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut step = 0;
+    convert::convert_inner(
+        &root,
+        into,
+        &tables(),
+        Options::default(),
+        |_| {},
+        |_| {
+            if crash == 0 {
+                std::process::abort();
+            }
+            Ok(())
+        },
+        || {
+            step += 1;
+            if step == crash {
+                std::process::abort();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(step, 20);
+}
+
+#[test]
+#[cfg(unix)]
+fn process_abort_at_every_switch_boundary_recovers_both_ways() {
+    use std::{os::unix::process::ExitStatusExt, process::Command};
+    for into in [Format::Native, Format::Anvil] {
+        for crash in 0..=21 {
+            let directory = tempfile::tempdir().unwrap();
+            let world = directory.path();
+            let root = world.join("dimensions/minecraft/overworld");
+            let [full, ..] = fixture(&root);
+            drop(SessionLock::acquire(world).unwrap());
+            if into == Format::Anvil {
+                run(&root, Format::Native);
+            }
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::conversion::crash_child"])
+                .env("HORIZON_CONVERT_CRASH_ROOT", &root)
+                .env("HORIZON_CONVERT_CRASH_INTO", format!("{into:?}"))
+                .env("HORIZON_CONVERT_CRASH_AT", crash.to_string())
+                .output()
+                .unwrap();
+            if crash == 21 {
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            } else {
+                assert_eq!(
+                    output.status.signal(),
+                    Some(6),
+                    "{into:?} step {crash}: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+            if (2..19).contains(&crash) && crash % 2 == 0 {
+                assert_eq!(run(&root, into), Outcome::Recovered);
+            }
+            let open = factory();
+            let initial = if crash < 2 {
+                into == Format::Anvil
+            } else {
+                into == Format::Native
+            };
+            if initial {
+                save::Level::default().write_new_native(world).unwrap();
+            }
+            assert_eq!(
+                open(world, &root, SHAPE).unwrap().is_some(),
+                initial,
+                "{into:?} step {crash}"
+            );
+            if crash < 2 {
+                assert!(matches!(run(&root, into), Outcome::Converted(_)));
+            } else {
+                failure(&root, into, "output already exists");
+            }
+            match into {
+                Format::Native => {
+                    if !initial {
+                        save::Level::default().write_new_native(world).unwrap();
+                    }
+                    let backend = open(world, &root, SHAPE).unwrap().unwrap();
+                    assert_eq!(backend.region_chunks(-1, 0).unwrap(), vec![TARGET]);
+                    assert!(
+                        backend
+                            .read_tag("entities", ENTITY.0, ENTITY.1)
+                            .unwrap()
+                            .is_some()
+                    );
+                    assert!(backend.read_tag("poi", POI.0, POI.1).unwrap().is_some());
+                }
+                Format::Anvil => assert_eq!(read(&root, FULL_FILE, TARGET), full),
+            }
+        }
+    }
+}

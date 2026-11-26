@@ -31,6 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod conversion;
 mod probe;
 use probe::Probe;
 
