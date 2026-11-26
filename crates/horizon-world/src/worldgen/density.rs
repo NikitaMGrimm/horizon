@@ -393,6 +393,29 @@ impl Loader {
                         i32::MAX,
                     )?,
                 },
+                // 26.4's per-axis form of `interpolated`; vanilla's data only uses linear
+                // interpolation with equal x and z cell sizes.
+                "minecraft:upscale" => {
+                    let axis = |name: &'static str| -> Result<i32, DecodeError> {
+                        let raw = required(&object, name)?;
+                        let axis: Object = serde_json::from_str(raw.get())?;
+                        if string(required(&axis, "mode")?)? != "interpolate_linear" {
+                            return Err(DecodeError::Field("upscale mode"));
+                        }
+                        int_range(required(&axis, "cell_size")?, "cell_size", 1, 64)
+                    };
+                    let x = axis("x")?;
+                    let y = axis("y")?;
+                    let z = axis("z")?;
+                    if x != z {
+                        return Err(DecodeError::Field("upscale cell sizes"));
+                    }
+                    GraphNode::Interpolated {
+                        input: self.input(&object, "input", depth)?,
+                        xz: x,
+                        y,
+                    }
+                }
                 "minecraft:find_top_surface" => GraphNode::Surface {
                     density: self.input(&object, "density", depth)?,
                     upper: self.input(&object, "upper_bound", depth)?,
