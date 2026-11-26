@@ -27,4 +27,7 @@ store close, unless the store flushes earlier to stay within its open-file limit
 allocator keeps their old extents reserved until the flush. A later pass can truncate
 the released tail. Only touched regions are maintained. Region listings
 read the live sector index without waiting for the backend writer and exclude delta,
-entity and POI keys.
+entity and POI keys. A listing is not a durable snapshot: it can include a record whose
+batch has not synced yet, or miss one being written. `SavedOldWorld` caches the old-chunk
+bits it builds from a listing; no save path adds old records at absent positions today,
+so a future import into a live folder has to invalidate that cache.
