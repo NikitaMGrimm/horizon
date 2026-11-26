@@ -268,17 +268,25 @@ pub fn clientbound(
             let _legacy = session.legacy_item_context();
             particles(ids, payload)?
         }
-        (State::Play, cb::EXPLODE) => {
+        (State::Play, cb::EXPLODE) if session.version.at_most(ServerVersion::V26_2) => {
             // 26.3 adds whether the blast's sound plays, last; 26.2 always played it.
             let mut body = payload.to_vec();
             body.push(1);
             redecode(ids, id, &body)?
         }
-        (State::Play, cb::MOVE_ENTITY_POS) => move_entity(payload, true, false)?,
-        (State::Play, cb::MOVE_ENTITY_POS_ROT) => move_entity(payload, true, true)?,
-        (State::Play, cb::MOVE_ENTITY_ROT) => move_entity(payload, false, true)?,
-        (State::Play, cb::ENTITY_POSITION_SYNC) => position_sync(payload)?,
-        (State::Play, cb::ANIMATE) => {
+        (State::Play, cb::MOVE_ENTITY_POS) if session.version.at_most(ServerVersion::V26_2) => {
+            move_entity(payload, true, false)?
+        }
+        (State::Play, cb::MOVE_ENTITY_POS_ROT) if session.version.at_most(ServerVersion::V26_2) => {
+            move_entity(payload, true, true)?
+        }
+        (State::Play, cb::MOVE_ENTITY_ROT) if session.version.at_most(ServerVersion::V26_2) => {
+            move_entity(payload, false, true)?
+        }
+        (State::Play, cb::ENTITY_POSITION_SYNC) if session.version.at_most(ServerVersion::V26_2) => {
+            position_sync(payload)?
+        }
+        (State::Play, cb::ANIMATE) if session.version.at_most(ServerVersion::V26_2) => {
             return animate(payload).map(|(id, body)| Some((id, Some(body))));
         }
         (State::Play, cb::ADD_ENTITY) => {
