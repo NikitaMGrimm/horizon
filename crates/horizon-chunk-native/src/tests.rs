@@ -387,7 +387,11 @@ fn write_and_sync_faults_latch_and_reopen_on_the_durable_base() {
             sync_lands: 0,
             ..FaultPlan::NONE
         });
-        assert!(write_chunk(&backend, &chunk(TARGET, 7)).is_err());
+        assert!(
+            backend
+                .write("region", &[(TARGET, BackendRecord::Delete)])
+                .is_err()
+        );
         assert_eq!(vfs.faults_injected(), 1);
         vfs.set_faults(FaultPlan::NONE);
         assert!(write_chunk(&backend, &target).is_err());
