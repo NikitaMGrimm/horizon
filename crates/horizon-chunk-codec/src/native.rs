@@ -4,7 +4,7 @@ use crate::{
 };
 use horizon_client_lib::{
     chunk::{BIOME_STRATEGY, Chunk, Light, Section, block_strategy},
-    save::{self, BackendChunk, BackendContext},
+    save::{self, BackendChunk, BackendContext, BlockEntityCache},
 };
 use horizon_core::{
     nbt::{self, NamedTag, Tag},
@@ -21,13 +21,14 @@ const TAIL_FIELD: usize = 22;
 const MIN_TICK_BYTES: usize = 18;
 const MAX_TICKS: usize = 1 << 20;
 
-/// A codec bound to one world's block and biome tables and dimension shape.
-/// Reuse it for the same context; create another when the world's tables change.
+/// A codec bound to one dimension and its block entity store, block and biome tables, and shape.
+/// Reuse it within that context; create another when any of those change.
 pub struct ChunkCodec<'a> {
     context: BackendContext<'a>,
     codec: Codec,
     blocks: (usize, u64),
     biomes: (usize, u64),
+    block_entities: BlockEntityCache,
 }
 
 impl<'a> ChunkCodec<'a> {
@@ -39,6 +40,7 @@ impl<'a> ChunkCodec<'a> {
             codec,
             blocks,
             biomes,
+            block_entities: BlockEntityCache::default(),
         })
     }
 
@@ -99,14 +101,9 @@ impl<'a> ChunkCodec<'a> {
             fluids.0,
             true,
         )?;
-        let tag = save::encode_rest_saved(
-            chunk,
-            context.registry,
-            context.biomes,
-            context.tables,
-            context.shape,
-            blending,
-        );
+        let tag = self
+            .block_entities
+            .encode_rest_saved(chunk, context, blending);
         let bytes = nbt::write_named(&tag, nbt_limits()).map_err(|err| invalid(err.to_string()))?;
         payload.extend((bytes.len() as u32).to_le_bytes());
         payload.extend(bytes);

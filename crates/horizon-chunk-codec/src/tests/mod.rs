@@ -194,6 +194,19 @@ fn native_round_trip_keeps_vanilla_export() {
 }
 
 #[test]
+fn repeated_saves_keep_revised_block_entity_nbt() {
+    let mut chunk = chest_chunk();
+    let entities = std::mem::take(&mut chunk.block_entities);
+    chunk.set_revised_block_entities(entities, [Some(1)]);
+    let writer = ChunkCodec::new(context(), Codec::None).unwrap();
+    let expected = nbt_bytes(&export(&chunk));
+    for _ in 0..3 {
+        let record = writer.encode_chunk(&chunk, None).unwrap();
+        assert_eq!(nbt_bytes(&export(&full(&writer, &record))), expected);
+    }
+}
+
+#[test]
 fn proto_nbt_round_trips() {
     let ctx = context();
     let tag = save::encode_proto(

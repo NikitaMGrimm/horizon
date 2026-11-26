@@ -1,4 +1,4 @@
-//! Lazy cache of the block entity tags a `SaveDir` wrote, for repeated saves.
+//! Lazy cache of block entity tags for repeated saves in one dimension.
 //!
 //! A saved block entity is a function of the live block entity, its block's
 //! name, its `CustomName`, and the source NBT it was loaded with. The live
@@ -29,7 +29,7 @@ use std::{
 
 type Pos = (i32, i32, i32);
 
-/// Default per-`SaveDir` byte cap for retained block entity tags.
+/// Default per-cache byte cap for retained block entity tags.
 pub(super) const DEFAULT_BYTES: usize = 64 * 1024 * 1024;
 /// Entries larger than this (with their source) are not kept.
 const ENTRY_BYTES: usize = 64 * 1024;
@@ -113,7 +113,8 @@ impl Shard {
     }
 }
 
-pub(super) struct BlockEntityCache {
+/// Cached serialization for revisions from a single dimension's block entity store.
+pub struct BlockEntityCache {
     shards: [Mutex<Shard>; SHARDS],
     shard_bytes: usize,
     protect: Duration,
@@ -197,7 +198,14 @@ fn read(bytes: &[u8]) -> Option<Tag> {
         .map(|(root, _)| root.tag)
 }
 
+impl Default for BlockEntityCache {
+    fn default() -> Self {
+        Self::protecting(DEFAULT_BYTES, PROTECT)
+    }
+}
+
 impl BlockEntityCache {
+    #[cfg(test)]
     pub(super) fn new(bytes: usize) -> Self {
         Self::protecting(bytes, PROTECT)
     }
