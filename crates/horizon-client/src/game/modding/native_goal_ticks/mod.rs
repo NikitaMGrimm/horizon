@@ -316,6 +316,13 @@ impl GoalCx<'_, '_> {
         }
     }
 
+    /// The UUID is not in the snapshot: the game host answers it, as the level's own reads
+    /// do. A UUID does not change during a tick, so the answer is the same as the tick's.
+    fn r_entity_known_uuid(&self, entity: EntityRef) -> Option<u128> {
+        // The handle's own read, as `EntityRef::kind` is: the game host answers it.
+        entity.known_uuid(self.host)
+    }
+
     fn r_living_health(&self, living: LivingRef) -> Option<f32> {
         match self.resolve(living.entity())? {
             Resolved::Own => Some(self.m.health),
