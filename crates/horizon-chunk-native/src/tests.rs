@@ -785,7 +785,7 @@ fn an_unknown_terrain_status_latches_on_full_and_proto_reads() {
         let save = SaveDir::with_backend("world".into(), SHAPE, backend.clone());
         let mut tag = proto(chunk(TARGET, 1));
         let ctx = context();
-        let write = |tag| backend.write("region", &[(TARGET, BackendRecord::Tag(tag))]);
+        let write = |tag: &NamedTag| backend.write("region", &[(TARGET, BackendRecord::Tag(tag))]);
         write(&tag).unwrap();
         assert!(
             save.load(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
