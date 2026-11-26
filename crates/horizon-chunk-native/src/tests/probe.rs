@@ -66,7 +66,10 @@ impl VFile for File {
 impl Vfs for Probe {
     fn open(&self, path: &Path, create: bool) -> io::Result<Arc<dyn VFile>> {
         let inner = self.sim.open(path, create)?;
-        if path.extension().is_some_and(|extension| extension == "sr") {
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "sr" || extension == "pending")
+        {
             Ok(Arc::new(File {
                 inner,
                 after_sync: Arc::clone(&self.after_sync),
