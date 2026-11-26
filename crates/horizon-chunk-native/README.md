@@ -9,10 +9,17 @@ only affects newly created worlds. The guard is gzip NBT: `Data.version` is the 
 `Data.DataVersion` is the game's data version, and `Data.Version` has the strings
 `Series: "horizon:native"` and `Name: "Horizon native chunk storage"`. Vanilla refuses the
 storage version; pre-switch Horizon refuses the foreign series. There is no `level.dat_old`.
+The guard stops older builds from generating terrain, not from writing any files. At
+`567aa7ac21`, dedicated startup runs biome setup before the series check. It can write
+`session.lock` and, if opted in, the biome layout before refusing the world.
+
+Use offline backups for native worlds. `save-off` does not pause all streaming writes.
 
 The factory keys open stores by canonical dimension path. It waits for the store to finish
 closing before releasing the entry. This is process-local; callers still
 need the world's usual cross-process session lock.
+
+`scene_replay` reads Anvil region files for remeshing. It does not write to the world.
 
 One writer serializes batches per dimension. Pair reads, including installation of their
 delta baseline, are serialized with writes to the same exact position. Unrelated chunk

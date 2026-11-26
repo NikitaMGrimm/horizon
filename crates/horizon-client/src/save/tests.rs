@@ -1,6 +1,36 @@
 use crate::mobs::spawner::SpawnDataExt;
 
 #[test]
+fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
+    use super::*;
+    let temp = tempfile::tempdir().unwrap();
+    let orphan = temp.path().join("orphan");
+    let incomplete = temp.path().join("incomplete");
+    let store_path = |world: &Path| dimension_dir(world, "minecraft:overworld").join(NATIVE_STORE);
+    assert!(dedicated_world_needs_creation(&orphan).unwrap());
+    fs::create_dir_all(store_path(&orphan)).unwrap();
+    assert!(dedicated_world_needs_creation(&orphan).is_err());
+
+    Level::default().write_new_native(&incomplete).unwrap();
+    assert!(dedicated_world_needs_creation(&incomplete).is_err());
+    let store = store_path(&incomplete);
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, b"not a directory").unwrap();
+    assert!(dedicated_world_needs_creation(&incomplete).is_err());
+    fs::remove_file(&store).unwrap();
+    fs::create_dir(&store).unwrap();
+    assert!(!dedicated_world_needs_creation(&incomplete).unwrap());
+    fs::write(incomplete.join(NATIVE_LEVEL), b"not NBT").unwrap();
+    assert!(dedicated_world_needs_creation(&incomplete).is_err());
+    fs::remove_file(incomplete.join(NATIVE_LEVEL)).unwrap();
+    fs::remove_dir_all(incomplete.join("dimensions")).unwrap();
+    assert!(
+        dedicated_world_needs_creation(&incomplete).is_err(),
+        "orphaned guard"
+    );
+}
+
+#[test]
 fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     use super::*;
     let world = tempfile::tempdir().unwrap();

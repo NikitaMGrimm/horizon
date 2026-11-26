@@ -163,6 +163,8 @@ struct MemoryBackend {
     chunk_tags: Mutex<ChunkTags>,
     write_gate: Mutex<Option<WriteGate>>,
     region_chunk_queries: AtomicUsize,
+    fail_chunk_read: Option<(i32, i32)>,
+    fail_tag_read: Option<(i32, i32)>,
 }
 
 impl MemoryBackend {
@@ -183,6 +185,9 @@ impl Backend for MemoryBackend {
         z: i32,
         _context: &BackendContext<'_>,
     ) -> Result<Option<BackendChunk>> {
+        if self.fail_chunk_read == Some((x, z)) {
+            return Err("native chunk read failed".into());
+        }
         let chunk = self.chunks.lock().unwrap().get(&(x, z)).cloned();
         if let Some(chunk) = chunk {
             return Ok(Some(BackendChunk::Chunk(Box::new(chunk))));
@@ -194,6 +199,9 @@ impl Backend for MemoryBackend {
     }
 
     fn read_tag(&self, folder: &str, x: i32, z: i32) -> Result<Option<NamedTag>> {
+        if folder == "region" && self.fail_tag_read == Some((x, z)) {
+            return Err("native proto read failed".into());
+        }
         Ok(self
             .records
             .lock()
@@ -256,6 +264,146 @@ impl Backend for MemoryBackend {
             .flat_map(|records| records.keys().copied())
             .filter(|(x, z)| x >> 5 == rx && z >> 5 == rz)
             .collect())
+    }
+}
+
+#[test]
+fn failed_native_reads_do_not_generate_or_replace_stored_chunks() {
+    use crate::{
+        blocks::BlockFacts,
+        light::LightTables,
+        mesher::MeshTables,
+        streaming::{Proto, Streaming, WorkerContext},
+        world::World,
+    };
+    use horizon_world::block_render::FaceVisibility;
+
+    #[derive(Default)]
+    struct Generator(Mutex<Vec<(i32, i32)>>);
+    impl ChunkGenerator for Generator {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+            self.0.lock().unwrap().push((x, z));
+            Box::new((x, z))
+        }
+        fn finish(&self, proto: Proto) -> Chunk {
+            let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
+            let mut chunk = Chunk::empty(x, z);
+            chunk.fresh = true;
+            chunk
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("gameplay-facts.json"),
+        r#"{"states":[{"id":0},{"id":1}]}"#,
+    )
+    .unwrap();
+    let assets = Arc::new(crate::assets::Assets {
+        registry: registry(),
+        properties: tables().heightmaps,
+        material_states: [BlockStateId(0); 6],
+        blocks_fluid_flow: Default::default(),
+    });
+    let facts = BlockFacts::load_with_behaviour_json(
+        root.path(),
+        registry(),
+        &serde_json::json!({
+            "states": [[0, 0], [0, 0]],
+            "blocks": [
+                {"name": "minecraft:air", "class": ["Block"]},
+                {"name": "minecraft:bell", "class": ["Block"]},
+            ],
+        }),
+    )
+    .unwrap();
+    let resources = horizon_assets::resource_source::ResourceRoot::directory(root.path().into());
+    let render = Arc::new(assets.reload_for_server(&resources).unwrap());
+    let context = Arc::new(WorkerContext {
+        tables: Arc::new(
+            MeshTables::new(&assets, &render, &facts, FaceVisibility::empty(), None).unwrap(),
+        ),
+        light: Arc::new(LightTables::new(&facts)),
+        biomes: biomes().clone(),
+        assets: assets.clone(),
+        render,
+        hidden_states: Arc::from([]),
+        part_tables: Default::default(),
+    });
+    let full_key = (0, 0);
+    let proto_key = (1, 0);
+    let corrupt_key = (0, 1);
+    let absent_key = (3, 0);
+    let terrain = |(x, z)| NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Status", string("minecraft:terrain")),
+            ("xPos", Tag::Int(x)),
+            ("zPos", Tag::Int(z)),
+        ]),
+    };
+    let originals = [
+        (full_key, terrain(full_key)),
+        (proto_key, terrain(proto_key)),
+        (corrupt_key, terrain((2, 0))),
+    ];
+    let backend = Arc::new(MemoryBackend {
+        fail_chunk_read: Some(full_key),
+        fail_tag_read: Some(proto_key),
+        ..Default::default()
+    });
+    for (key, tag) in &originals {
+        backend.seed_tag("region", *key, tag.clone());
+        backend.chunk_tags.lock().unwrap().insert(*key, tag.clone());
+    }
+    let save = Arc::new(SaveDir::with_backend(
+        root.path().join("world"),
+        LevelShape::OVERWORLD,
+        backend.clone(),
+    ));
+    save.tables.set(Arc::new(tables())).ok().unwrap();
+    let inner = Arc::new(Generator::default());
+    let generator = Arc::new(Persistent {
+        inner: inner.clone(),
+        save: save.clone(),
+        registry: assets,
+        biomes: biomes().clone(),
+    });
+    let mut streaming = Streaming::new(generator, context, 1);
+    streaming.radius = 4;
+    let mut world = World::new(BlockStateId(0), 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !world.chunks.contains_key(&absent_key) && std::time::Instant::now() < deadline {
+        streaming.update(&mut world);
+        streaming.wait(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        world.chunks.contains_key(&absent_key),
+        "confirmed absence still generates"
+    );
+    for (key, _) in &originals {
+        streaming.load_full_chunk(&mut world, *key);
+    }
+    let generated = inner.0.lock().unwrap().clone();
+    let modified: Vec<_> = world
+        .modified
+        .iter()
+        .filter_map(|key| world.chunks.get(key).cloned())
+        .collect();
+    save.save_later(&modified, registry(), biomes()).unwrap();
+    save.flush().unwrap();
+    let records = backend.records.lock().unwrap();
+    assert!(
+        records["region"].contains_key(&absent_key),
+        "generated chunk is saved"
+    );
+    for (key, tag) in originals {
+        assert!(!generated.contains(&key), "regenerated {key:?}");
+        assert!(!world.chunks.contains_key(&key));
+        assert_eq!(records["region"][&key], tag);
     }
 }
 

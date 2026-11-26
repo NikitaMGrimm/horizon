@@ -10,7 +10,7 @@ use horizon_client_lib::{
 use std::{
     collections::HashMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Condvar, Mutex, OnceLock, Weak},
 };
 
@@ -66,14 +66,7 @@ impl Dimensions {
             };
         }
         validate_native_guard(world)?;
-        let root = match fs::canonicalize(root) {
-            Ok(root) => root,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir_all(root)?;
-                fs::canonicalize(root)?
-            }
-            Err(err) => return Err(err.into()),
-        };
+        let root = native_dimension_path(world, root)?;
         let store = root.join(STORE_DIR);
         let mut open = self.open.lock().unwrap();
         match fs::symlink_metadata(&store) {
@@ -111,6 +104,37 @@ impl Dimensions {
         open.insert(root, Arc::downgrade(&backend));
         Ok(Some(backend))
     }
+}
+
+fn native_dimension_path(world: &Path, root: &Path) -> Result<PathBuf> {
+    let relative = root.strip_prefix(world)?;
+    let world = fs::canonicalize(world)?;
+    let mut path = world.clone();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => {
+                path.push(name);
+                match fs::symlink_metadata(&path) {
+                    Ok(entry) if entry.is_dir() => (),
+                    Ok(_) => {
+                        return Err(format!(
+                            "{} is not a real native dimension directory",
+                            path.display()
+                        )
+                        .into());
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            Component::CurDir => (),
+            Component::ParentDir if path != world => {
+                path.pop();
+            }
+            _ => return Err(format!("{} is outside the native world", root.display()).into()),
+        }
+    }
+    Ok(path)
 }
 
 fn has_anvil(path: &Path) -> io::Result<bool> {

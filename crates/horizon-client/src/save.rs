@@ -3597,6 +3597,15 @@ impl SaveDir {
         else {
             return Ok(None);
         };
+        if self.backend.is_some() && (chunk.x, chunk.z) != (x, z) {
+            crate::chunk_io::report_load_failure(
+                &self.root,
+                x,
+                z,
+                &"invalid native chunk coordinates",
+            );
+            return Err(());
+        }
         load_light(&root.tag, &mut chunk, self.shape.sky_light);
         chunk.entities = horizon_world::chunk::legacy_entities(&root.tag);
         Ok(Some(chunk))
@@ -3684,6 +3693,30 @@ impl SaveDir {
         let root = self.read_record("region", x, z)?;
         let tables = self.tables.get().map(|t| &**t);
         decode_proto(&root, registry, biomes, tables, self.shape.column())
+    }
+
+    fn try_load_native_proto(
+        &self,
+        x: i32,
+        z: i32,
+        registry: &BlockRegistry,
+        biomes: &Biomes,
+    ) -> std::result::Result<Option<SavedProto>, ()> {
+        let Some(root) = self.try_read_record("region", x, z)? else {
+            return Ok(None);
+        };
+        let tables = self.tables.get().map(|t| &**t);
+        decode_proto(&root, registry, biomes, tables, self.shape.column())
+            .filter(|proto| (proto.column.x, proto.column.z) == (x, z))
+            .map(Some)
+            .ok_or_else(|| {
+                crate::chunk_io::report_load_failure(
+                    &self.root,
+                    x,
+                    z,
+                    &"invalid native proto chunk",
+                );
+            })
     }
     /// Queue proto chunks for the writer thread; loads see them meanwhile.
     pub fn save_protos(
@@ -3866,6 +3899,70 @@ pub fn level_dat_path(world: &Path) -> PathBuf {
 
 pub fn read_current_level_dat(world: &Path) -> Option<Tag> {
     read_dat(&level_dat_path(world))
+}
+
+/// Decide whether dedicated startup can write new-world settings.
+pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
+    let native = is_native_world(world);
+    let level_dat = world.join("level.dat");
+    let has_store = has_native_store(&world.join("dimensions"))?;
+    if native {
+        if let Some(issue) = level_dat_issue(world, false) {
+            return Err(format!(
+                "{}: invalid native world metadata: {issue:?}",
+                world.display()
+            )
+            .into());
+        }
+        if let Some(version) = incompatible_version(world) {
+            return Err(format!(
+                "{}: incompatible native world version {version:?}",
+                world.display()
+            )
+            .into());
+        }
+        if !has_store {
+            return Err(format!(
+                "{}: native world has no native dimension store",
+                world.display()
+            )
+            .into());
+        }
+    } else if has_store
+        || read_dat(&level_dat).as_ref().is_some_and(is_native_guard)
+        || [world.to_owned(), world.join("DIM-1"), world.join("DIM1")]
+            .iter()
+            .any(|root| fs::symlink_metadata(root.join(NATIVE_STORE)).is_ok())
+    {
+        return Err(format!("{}: native world metadata is missing", world.display()).into());
+    }
+    Ok(!native && !level_dat.exists())
+}
+
+fn has_native_store(path: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => (),
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let mut found = false;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if entry.file_name() == NATIVE_STORE {
+            if !kind.is_dir() {
+                return Err(std::io::Error::other(format!(
+                    "{} is not a native store directory",
+                    entry.path().display()
+                )));
+            }
+            found = true;
+        } else if kind.is_dir() {
+            found |= has_native_store(&entry.path())?;
+        }
+    }
+    Ok(found)
 }
 
 fn is_native_guard(root: &Tag) -> bool {
@@ -6069,15 +6166,31 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         })
     }
     fn load(&self, x: i32, z: i32) -> Option<Chunk> {
+        self.try_load(x, z).ok().flatten()
+    }
+    fn try_load(
+        &self,
+        x: i32,
+        z: i32,
+    ) -> std::result::Result<Option<Chunk>, crate::streaming::ChunkLoadFailed> {
         self.save
             .tables
             .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
-        let mut chunk = self.save.load(x, z, self.registry.registry, &self.biomes)?;
+        let mut chunk = match self
+            .save
+            .try_load(x, z, self.registry.registry, &self.biomes)
+        {
+            Ok(Some(chunk)) => chunk,
+            Err(()) if self.save.backend.is_some() => {
+                return Err(crate::streaming::ChunkLoadFailed);
+            }
+            _ => return Ok(None),
+        };
         for s in &mut chunk.sections {
             Arc::make_mut(s).compact();
         }
         chunk.entities.extend(self.save.load_entities(x, z));
-        Some(chunk)
+        Ok(Some(chunk))
     }
     fn lod_surface(&self, worker: &mut G::Worker, x: i32, z: i32) -> Option<crate::lod::Surface> {
         // Resident/visited summaries override this procedural fallback in the LOD cache.
@@ -6104,6 +6217,25 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             self.inner.restore_proto(&mut proto, saved);
         }
         proto
+    }
+    fn try_proto(
+        &self,
+        worker: &mut G::Worker,
+        x: i32,
+        z: i32,
+    ) -> std::result::Result<crate::streaming::Proto, crate::streaming::ChunkLoadFailed> {
+        if self.save.backend.is_none() {
+            return Ok(self.proto(worker, x, z));
+        }
+        let saved = self
+            .save
+            .try_load_native_proto(x, z, self.registry.registry, &self.biomes)
+            .map_err(|()| crate::streaming::ChunkLoadFailed)?;
+        let mut proto = self.inner.proto(worker, x, z);
+        if let Some(saved) = saved {
+            self.inner.restore_proto(&mut proto, saved);
+        }
+        Ok(proto)
     }
     fn is_decorated(&self, proto: &crate::streaming::Proto) -> bool {
         self.inner.is_decorated(proto)

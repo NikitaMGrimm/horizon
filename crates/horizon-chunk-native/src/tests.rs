@@ -193,6 +193,27 @@ fn factory_refuses_unguarded_or_mixed_native_worlds() {
 }
 
 #[test]
+#[cfg(unix)]
+fn native_factory_rejects_symlinked_dimension_components() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path().join("world");
+    let other_world = directory.path().join("other");
+    let local = world.join("local");
+    save::Level::default().write_new_native(&world).unwrap();
+    fs::create_dir(&other_world).unwrap();
+    fs::create_dir(&local).unwrap();
+    symlink(&other_world, world.join("linked_parent")).unwrap();
+    symlink(&local, world.join("linked_leaf")).unwrap();
+    let factory = factory();
+    assert!(factory(&world, &world.join("linked_parent/new"), SHAPE).is_err());
+    assert!(factory(&world, &world.join("linked_leaf"), SHAPE).is_err());
+    assert!(!other_world.join("new").exists());
+    assert!(!local.join(STORE_DIR).exists());
+}
+
+#[test]
 fn canonical_paths_share_one_backend_and_reopen_after_drop() {
     let directory = tempfile::tempdir().unwrap();
     let world = directory.path();
