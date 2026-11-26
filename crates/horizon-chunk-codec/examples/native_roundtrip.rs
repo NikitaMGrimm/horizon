@@ -59,9 +59,9 @@ fn main() -> Result<()> {
     };
     let codecs = [Codec::None, Codec::Lz4, Codec::default()];
     let engines = [
-        ChunkCodec::new(context(), codecs[0])?,
-        ChunkCodec::new(context(), codecs[1])?,
-        ChunkCodec::new(context(), codecs[2])?,
+        ChunkCodec::new(codecs[0]),
+        ChunkCodec::new(codecs[1]),
+        ChunkCodec::new(codecs[2]),
     ];
     let mut counts = codecs.map(|_| Counts::default());
     let mut regions = fs::read_dir(dimension.join("region"))?
@@ -118,7 +118,7 @@ fn main() -> Result<()> {
 }
 
 fn compare(
-    codec: &ChunkCodec<'_>,
+    codec: &ChunkCodec,
     compressor: Codec,
     context: &BackendContext<'_>,
     source: &ChunkRecord,
@@ -136,7 +136,7 @@ fn compare(
     };
     let (record, expected) = match original {
         Some(chunk) if (chunk.x, chunk.z) == (pos.x, pos.z) => {
-            (codec.encode_chunk(chunk, None)?, export(chunk))
+            (codec.encode_chunk(chunk, None, context)?, export(chunk))
         }
         Some(_) => return Err("chunk coordinates do not match region slot".into()),
         None => {
@@ -148,7 +148,7 @@ fn compare(
             (encode_tag(&tag, compressor)?, tag)
         }
     };
-    let actual = match codec.decode_chunk(&record)? {
+    let actual = match codec.decode_chunk(&record, context)? {
         BackendChunk::Chunk(chunk) if original.is_some() => export(&chunk),
         BackendChunk::Tag(tag) if original.is_none() => tag,
         _ => return Err("record type changed".into()),

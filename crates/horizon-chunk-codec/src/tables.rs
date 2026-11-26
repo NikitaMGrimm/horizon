@@ -4,8 +4,69 @@ use horizon_world::{
     fluid::{FluidKind, mod_fluids},
     registry::{BlockRegistry, BlockStateId},
 };
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, sync::Weak};
 use xxhash_rust::xxh3::xxh3_64;
+
+type CountedHash = (usize, u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TableHashes {
+    pub blocks: CountedHash,
+    pub biomes: CountedHash,
+    pub fluids: CountedHash,
+}
+
+#[derive(Default)]
+pub(crate) struct TableCache {
+    blocks: Option<(Weak<dyn Send + Sync>, CountedHash)>,
+    biome_names: Vec<String>,
+    biome_hash: u64,
+    fluid_names: Vec<&'static str>,
+    fluid_hash: u64,
+}
+
+impl TableCache {
+    pub(crate) fn get(
+        &mut self,
+        registry: &BlockRegistry,
+        biomes: &Biomes,
+    ) -> io::Result<TableHashes> {
+        let identity = registry.state_table_identity();
+        let blocks = match &self.blocks {
+            Some((previous, hash)) if Weak::ptr_eq(previous, &identity) => *hash,
+            _ => {
+                let hash = blocks(registry);
+                self.blocks = Some((identity, hash));
+                hash
+            }
+        };
+        if self.biome_names.is_empty()
+            || self.biome_names.len() != biomes.list.len()
+            || biomes
+                .list
+                .iter()
+                .zip(&self.biome_names)
+                .enumerate()
+                .any(|(id, (biome, name))| {
+                    &biome.name != name || usize::from(biomes.id(name)) != id
+                })
+        {
+            let names = biome_names(biomes)?;
+            self.biome_hash = hash_names(&names);
+            self.biome_names = names.into_iter().map(str::to_owned).collect();
+        }
+        let names = fluid_names();
+        if self.fluid_names != names {
+            self.fluid_hash = hash_names(&names);
+            self.fluid_names = names;
+        }
+        Ok(TableHashes {
+            blocks,
+            biomes: (self.biome_names.len(), self.biome_hash),
+            fluids: (self.fluid_names.len(), self.fluid_hash),
+        })
+    }
+}
 
 /// Unseeded XXH3-64 of the prototype RegistryMap body. First come the state
 /// count and interned string count, then the strings (UTF-8 byte length and
@@ -55,7 +116,7 @@ pub(crate) fn blocks(registry: &BlockRegistry) -> (usize, u64) {
     (block_count, xxh3_64(&body))
 }
 
-pub(crate) fn biomes(biomes: &Biomes) -> io::Result<(usize, u64)> {
+fn biome_names(biomes: &Biomes) -> io::Result<Vec<&str>> {
     let mut names = biomes.registry_order();
     names.sort_unstable_by_key(|name| biomes.id(name));
     if names.is_empty()
@@ -66,11 +127,11 @@ pub(crate) fn biomes(biomes: &Biomes) -> io::Result<(usize, u64)> {
     {
         return Err(invalid("invalid biome ID table"));
     }
-    Ok((names.len(), hash_names(names)))
+    Ok(names)
 }
 
-pub(crate) fn fluids() -> (usize, u64) {
-    let names: Vec<_> = FluidKind::ALL
+fn fluid_names() -> Vec<&'static str> {
+    FluidKind::ALL
         .into_iter()
         .map(FluidKind::name)
         .chain(
@@ -78,11 +139,10 @@ pub(crate) fn fluids() -> (usize, u64) {
                 .into_iter()
                 .flat_map(|(_, fluid)| [fluid.id.as_str(), fluid.flowing_id.as_str()]),
         )
-        .collect();
-    (names.len(), hash_names(names))
+        .collect()
 }
 
-fn hash_names(names: Vec<&str>) -> u64 {
+fn hash_names(names: &[&str]) -> u64 {
     let mut body = Vec::new();
     put_varint(&mut body, names.len() as u32);
     for name in names {
