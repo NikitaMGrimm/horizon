@@ -413,7 +413,7 @@ fn batches_reclaim_space_without_an_explicit_maintenance_call() {
     let mut random = Rng::new(29);
     let large = NamedTag {
         name: "".into(),
-        tag: Tag::ByteArray((0..65_536).map(|_| random.next_u64() as i8).collect()),
+        tag: Tag::ByteArray((0..65_536).map(|_| random.next_u64() as u8).collect()),
     };
     let records: Vec<_> = (0..8)
         .map(|x| ((x, 0), BackendRecord::Tag(&large)))
