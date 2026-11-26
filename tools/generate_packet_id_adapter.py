@@ -84,7 +84,7 @@ def main():
         for direction in ["clientbound", "serverbound"]:
             o, n = ids(old, state, direction), ids(new, state, direction)
             # Clientbound: indexed by the old server's id. Serverbound: indexed by Horizon's id.
-            values = table(o, n, forward) if direction == "clientbound" else table(n, o, backward)
+            values = table(o, n, forward) if direction == "clientbound" else table(n, o)
             assert all(v is None or v < 256 for v in values)
             lines.append("#[rustfmt::skip]")
             lines.extend(rust_table(f"{state.upper()}_{direction.upper()}", values))
