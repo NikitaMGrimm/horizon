@@ -67,6 +67,11 @@ pub fn clientbound(
     let Some(ids) = session.version.ids() else {
         return Ok(Some((id, None)));
     };
+    // An older server's login is decoded by the client in its own layout (`net.rs`): the RSA
+    // exchange, the compression packet and the login finished never reach the pinned 26.4 readers.
+    if state == State::Login {
+        return Ok(Some((id, None)));
+    }
     use packet_ids::play::clientbound as cb;
     let normalized_text = if session.version.at_most(ServerVersion::V1_20_2) {
         v1_20_2::text::clientbound(session, state, id, payload)?
@@ -207,19 +212,7 @@ pub fn clientbound(
             before = Some(next);
         }
     }
-    let mut with_options;
-    let payload = if state == State::Login
-        && id == packet_ids::login::clientbound::LOGIN_FINISHED
-        && session.version != ServerVersion::Current
-    {
-        // 26.4's login finished carries the ConnectionOptionsPacket flags after the profile and
-        // session id; no older server sends them, and none asks for anything but no options.
-        with_options = before.as_deref().unwrap_or(payload).to_vec();
-        with_options.push(0);
-        with_options.as_slice()
-    } else {
-        before.as_deref().unwrap_or(payload)
-    };
+    let payload = before.as_deref().unwrap_or(payload);
     let out = match (state, id) {
         (State::Configuration, packet_ids::configuration::clientbound::UPDATE_TAGS) => {
             let mut p = configuration::Clientbound::decode(id, payload)?;
