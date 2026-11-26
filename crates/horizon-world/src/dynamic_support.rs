@@ -59,7 +59,7 @@ impl DynamicSupport {
         };
         let kind = match state.name.as_str() {
             "minecraft:bamboo" => Kind::Bamboo,
-            "minecraft:pointed_dripstone" | "minecraft:sulfur_spike" => {
+            "minecraft:pointed_dripstone" | "minecraft:sulfur_spike" | "minecraft:icicle" => {
                 let down = match property("vertical_direction")? {
                     "down" => true,
                     "up" => false,
