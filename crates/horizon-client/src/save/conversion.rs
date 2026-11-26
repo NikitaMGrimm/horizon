@@ -1,7 +1,7 @@
 use super::{
     ATTACHMENTS_KEY, BIOME_STRATEGY, BackendContext, BlockState, Chunk, HashSet, NamedTag,
-    PalettedContainer, Result, Tag, block_strategy, decode_saved_full, encode_rest, fluid_id,
-    number,
+    PalettedContainer, Result, Tag, block_strategy, decode_rest, decode_saved_full, encode_rest,
+    fluid_id, number,
 };
 use horizon_core::paletted::Strategy;
 use std::collections::HashMap;
@@ -212,6 +212,16 @@ fn check_ticks(
         }
     }
     Ok(())
+}
+
+/// Decode stored native rest NBT, checking block entities against the original tags.
+pub fn decode_rest_strict(
+    root: &NamedTag,
+    chunk: &mut Chunk,
+    context: &BackendContext<'_>,
+) -> Result<()> {
+    decode_rest(root, chunk, context.registry, context.tables);
+    check_block_entities(&root.tag, chunk, context)
 }
 
 fn check_block_entities(tag: &Tag, chunk: &Chunk, context: &BackendContext<'_>) -> Result<()> {

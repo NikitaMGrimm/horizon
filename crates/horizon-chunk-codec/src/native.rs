@@ -182,11 +182,32 @@ impl ChunkCodec {
             .map(|decoded| decoded.chunk)
     }
 
+    /// Decode for conversion, refusing block entities that change under this save context.
+    pub fn decode_with_delta_strict(
+        &self,
+        base: &[u8],
+        delta: Option<&[u8]>,
+        context: &BackendContext<'_>,
+    ) -> io::Result<Box<Chunk>> {
+        self.decode_native_inner(base, delta, context, true)
+            .map(|decoded| decoded.chunk)
+    }
+
     pub(crate) fn decode_native(
         &self,
         base: &[u8],
         delta: Option<&[u8]>,
         context: &BackendContext<'_>,
+    ) -> io::Result<Decoded> {
+        self.decode_native_inner(base, delta, context, false)
+    }
+
+    fn decode_native_inner(
+        &self,
+        base: &[u8],
+        delta: Option<&[u8]>,
+        context: &BackendContext<'_>,
+        strict: bool,
     ) -> io::Result<Decoded> {
         let base = native_payload(base)?;
         let (header, sections, tail) = Header::split(&base)?;
@@ -234,7 +255,12 @@ impl ChunkCodec {
         {
             return Err(invalid("native rest NBT disagrees with the chunk position"));
         }
-        save::decode_rest(&rest, &mut chunk, context.registry, context.tables);
+        if strict {
+            save::decode_rest_strict(&rest, &mut chunk, context)
+                .map_err(|error| invalid(error.to_string()))?;
+        } else {
+            save::decode_rest(&rest, &mut chunk, context.registry, context.tables);
+        }
         if let Some(extras) = chunk.saved.as_mut().and_then(Arc::get_mut) {
             extras.block_ticks = block_ticks;
             extras.fluid_ticks = fluid_ticks;

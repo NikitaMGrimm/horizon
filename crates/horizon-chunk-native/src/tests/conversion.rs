@@ -38,21 +38,23 @@ const POI: (i32, i32) = (-33, 4);
 fn tables() -> BackendContext<'static> {
     static TABLES: OnceLock<SaveTables> = OnceLock::new();
     let mut context = context();
-    context.tables = Some(TABLES.get_or_init(|| {
-        SaveTables::new(&Assets {
-            registry: context.registry,
-            properties: Properties::for_tests(&[
-                (true, false, false, false),
-                (false, false, true, true),
-                (false, false, true, true),
-                (false, false, true, true),
-                (false, false, true, true),
-            ]),
-            material_states: [BlockStateId(0); 6],
-            blocks_fluid_flow: Default::default(),
-        })
-    }));
+    context.tables = Some(TABLES.get_or_init(|| save_tables(context.registry)));
     context
+}
+
+fn save_tables(registry: &'static BlockRegistry) -> SaveTables {
+    SaveTables::new(&Assets {
+        registry,
+        properties: Properties::for_tests(&[
+            (true, false, false, false),
+            (false, false, true, true),
+            (false, false, true, true),
+            (false, false, true, true),
+            (false, false, true, true),
+        ]),
+        material_states: [BlockStateId(0); 6],
+        blocks_fluid_flow: Default::default(),
+    })
 }
 
 fn write(root: &Path, name: &str, pos: (i32, i32), tag: &NamedTag) {
@@ -635,6 +637,83 @@ fn trial_spawner_keeps_named_poison_skeleton_configs() {
     );
 }
 
+fn refuses_unresolved_block_entity(id: &str, entity: Tag, context: &BackendContext<'_>) {
+    let directory = tempfile::tempdir().unwrap();
+    let anvil = directory.path().join("anvil");
+    entity_chunk(&anvil, &[id], vec![entity.clone()], false);
+    let native = directory.path().join("native");
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &native.join(STORE_DIR),
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    let mut full = chunk(TARGET, 1);
+    let state = context.registry.default_state(id).unwrap();
+    full.set(0, SHAPE.min_y, 0, state.0);
+    Arc::make_mut(full.saved.as_mut().unwrap())
+        .block_entities
+        .push(entity.clone());
+    backend
+        .write(
+            "region",
+            &[(TARGET, BackendRecord::Chunk(&full, tables(), None))],
+        )
+        .unwrap();
+    let raw = backend
+        .read_tag("region", TARGET.0, TARGET.1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        raw.tag.get("block_entities"),
+        Some(&Tag::List(vec![entity]))
+    );
+    drop(backend);
+
+    for (root, into) in [(&anvil, Format::Native), (&native, Format::Anvil)] {
+        let result = convert_dimension(root, into, context, Options::default(), |_| {});
+        assert!(
+            matches!(&result, Err(error) if error.to_string().contains(&format!("block entity {id}"))),
+            "conversion to {into:?} should refuse {id}: {result:?}"
+        );
+    }
+    assert!(anvil.join(FULL_FILE).is_file());
+    assert!(native.join(STORE_DIR).is_dir());
+    assert!(!anvil.join(STORE_DIR).exists());
+    assert!(!native.join("region").exists());
+}
+
+#[test]
+fn refuses_trial_spawner_with_missing_config_in_both_directions() {
+    let id = "minecraft:trial_spawner";
+    let entity = block_entity_at(
+        id,
+        0,
+        [("normal_config", Tag::String("test:missing_config".into()))],
+    );
+    refuses_unresolved_block_entity(id, entity, &tables());
+}
+
+#[test]
+fn refuses_chest_lock_with_missing_item_tag_in_both_directions() {
+    let id = "minecraft:chest";
+    let context = context();
+    let save_tables = save_tables(context.registry);
+    save_tables.install_component_item_tags(&["minecraft:logs".into()]);
+    let context = BackendContext {
+        tables: Some(&save_tables),
+        ..context
+    };
+    let components = Tag::compound([(
+        "minecraft:lock",
+        Tag::compound([("items", Tag::String("#test:keys".into()))]),
+    )]);
+    let mut entity = block_entity_at(id, 0, [("Items", Tag::List(vec![]))]);
+    *entity.get_mut("components").unwrap() = components;
+    refuses_unresolved_block_entity(id, entity, &context);
+}
+
 #[test]
 fn obsolete_full_chunk_carving_mask_does_not_block_conversion() {
     let directory = tempfile::tempdir().unwrap();
@@ -713,6 +792,22 @@ fn nested_dimension_uses_the_actual_world_lock() {
     );
     assert!(!root.join("session.lock").exists());
     run(&root, Format::Native);
+}
+
+#[test]
+fn world_lock_is_used_during_the_level_dat_rotation() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let root = world.join("dimensions/minecraft/overworld");
+    fixture(&root);
+    let _lock = SessionLock::acquire(world).unwrap();
+    let old = world.join("level.dat_old");
+    fs::File::create(&old).unwrap();
+    failure(&root, Format::Native, "already open");
+    fs::remove_file(&old).unwrap();
+    failure(&root, Format::Native, "already open");
+    assert!(!root.join("session.lock").exists());
+    assert!(!root.join(STORE_DIR).exists());
 }
 
 #[test]

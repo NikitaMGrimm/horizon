@@ -310,10 +310,13 @@ fn world_context(root: &Path) -> Result<Option<(&Path, Option<String>)>> {
     if world_files(root) || root.ends_with("DIM-1") || root.ends_with("DIM1") {
         return Err("legacy dimension layout; open the world in Horizon once to migrate its layout before converting".into());
     }
-    let mut matches = root.ancestors().skip(1).filter(|world| world_files(world));
-    let nearest = matches.next();
+    let mut nearest = None;
     let mut location = None;
-    for world in nearest.into_iter().chain(matches) {
+    for world in root.ancestors().skip(1) {
+        let has_metadata = world_files(world);
+        if has_metadata && nearest.is_none() {
+            nearest = Some(world);
+        }
         let Ok(relative) = root.strip_prefix(world.join("dimensions")) else {
             continue;
         };
@@ -327,8 +330,17 @@ fn world_context(root: &Path) -> Result<Option<(&Path, Option<String>)>> {
             "{namespace}:{}",
             path.replace(std::path::MAIN_SEPARATOR, "/")
         );
-        if save::dimension_dir(world, &id) == root && location.replace((world, Some(id))).is_some()
-        {
+        if save::dimension_dir(world, &id) != root {
+            continue;
+        }
+        if !has_metadata {
+            match fs::symlink_metadata(world.join("session.lock")) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if location.replace((world, Some(id))).is_some() {
             return Err("ambiguous dimension path: more than one owning world".into());
         }
     }
@@ -611,10 +623,17 @@ impl Reader<'_> {
             Input::Native(backend) if self.folder == Folder::Chunk => {
                 let (base, delta) = backend.pair(pos.x, pos.z)?.ok_or("missing native base")?;
                 if is_native_record(&base) {
-                    let chunk =
+                    let chunk = if source {
+                        backend.decoder.decode_with_delta_strict(
+                            &base,
+                            delta.as_deref(),
+                            context,
+                        )?
+                    } else {
                         backend
                             .decoder
-                            .decode_with_delta(&base, delta.as_deref(), context)?;
+                            .decode_with_delta(&base, delta.as_deref(), context)?
+                    };
                     if (chunk.x, chunk.z) != (pos.x, pos.z) {
                         return Err("chunk coordinates disagree with the native key".into());
                     }

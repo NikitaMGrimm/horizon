@@ -20,7 +20,7 @@ pub mod biome_regions;
 pub mod block_entity_encode;
 mod block_entity_order;
 mod conversion;
-pub use conversion::decode_saved_full_strict;
+pub use conversion::{decode_rest_strict, decode_saved_full_strict};
 mod far_regions;
 pub mod level_mods;
 mod respawn;
