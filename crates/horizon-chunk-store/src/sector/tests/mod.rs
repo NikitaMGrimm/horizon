@@ -1380,7 +1380,7 @@ mod open_limit {
     impl Vfs for CountingVfs {
         fn open(&self, path: &Path, create: bool) -> io::Result<Arc<dyn VFile>> {
             let file = self.inner.open(path, create)?;
-            if path.extension().is_none_or(|e| e != "sr") {
+            if path.extension().is_none_or(|e| e != "sr" && e != "pending") {
                 return Ok(file);
             }
             let now = self.handles.open.fetch_add(1, Relaxed) + 1;
