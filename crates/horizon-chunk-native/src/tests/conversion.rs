@@ -1351,3 +1351,73 @@ fn staging_corruption_and_latched_output_stop_native_conversion_without_publishi
             .is_err()
     );
 }
+
+fn leave_switch_journal(root: &Path, into: Format) {
+    let mut step = 0usize;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = convert::convert_inner(
+            root,
+            into,
+            &tables(),
+            Options::default(),
+            |_| {},
+            |_| Ok(()),
+            || {
+                step += 1;
+                if step == 2 {
+                    panic!("stop after publishing switch journal");
+                }
+            },
+        );
+    }));
+    assert!(result.is_err());
+    let journal = match into {
+        Format::Native => ".chunk-convert-to-native",
+        Format::Anvil => ".chunk-convert-to-anvil",
+    };
+    assert!(root.join(journal).is_dir());
+}
+
+#[test]
+fn latched_native_world_skips_switch_recovery_on_dimension_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let overworld = world.join("dimensions/minecraft/overworld");
+    let extra = world.join("dimensions/pack/extra");
+    let pending = world.join("dimensions/pack/pending");
+    fixture(&overworld);
+    fixture(&extra);
+    fixture(&pending);
+    drop(SessionLock::acquire(world).unwrap());
+    run(&overworld, Format::Native);
+    run(&extra, Format::Native);
+    leave_switch_journal(&pending, Format::Native);
+    save::Level::default().write_new_native(world).unwrap();
+
+    let open = factory();
+    let overworld_backend = open(world, &overworld, SHAPE).unwrap().unwrap();
+    overworld_backend.fail_read("region", TARGET.0, TARGET.1, &"injected read error");
+
+    let disabled_pending = open(world, &pending, SHAPE).unwrap().unwrap();
+    assert!(disabled_pending.storage_failure().is_some());
+    assert!(pending.join(".chunk-convert-to-native").is_dir());
+    assert!(!pending.join(STORE_DIR).exists());
+
+    // Keep the latch alive through a DisabledDimension after dropping the live backend.
+    let disabled_extra = open(world, &extra, SHAPE).unwrap().unwrap();
+    assert!(disabled_extra.storage_failure().is_some());
+    drop(overworld_backend);
+    drop(disabled_pending);
+
+    let still_disabled = open(world, &pending, SHAPE).unwrap().unwrap();
+    assert!(still_disabled.storage_failure().is_some());
+    assert!(pending.join(".chunk-convert-to-native").is_dir());
+    assert!(!pending.join(STORE_DIR).exists());
+
+    drop(still_disabled);
+    drop(disabled_extra);
+    let recovered = open(world, &pending, SHAPE).unwrap().unwrap();
+    assert!(recovered.storage_failure().is_none());
+    assert!(!pending.join(".chunk-convert-to-native").exists());
+    assert!(pending.join(STORE_DIR).is_dir());
+}

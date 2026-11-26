@@ -229,6 +229,16 @@ impl Dimensions {
             }
             open = self.closed.wait(open).unwrap();
         }
+        open.worlds.retain(|_, health| health.strong_count() > 0);
+        let health = open
+            .worlds
+            .get(&canonical_world)
+            .and_then(Weak::upgrade)
+            .unwrap_or_default();
+        let _opening = health.publishing.lock().unwrap();
+        if health.failure.get().is_some() {
+            return Ok(Some(Arc::new(DisabledDimension(health.clone()))));
+        }
         convert::recover_switch(&root)?;
         match fs::symlink_metadata(&store) {
             Ok(entry) if entry.is_dir() => (),
@@ -246,16 +256,6 @@ impl Dimensions {
                 )
                 .into());
             }
-        }
-        open.worlds.retain(|_, health| health.strong_count() > 0);
-        let health = open
-            .worlds
-            .get(&canonical_world)
-            .and_then(Weak::upgrade)
-            .unwrap_or_default();
-        let _opening = health.publishing.lock().unwrap();
-        if health.failure.get().is_some() {
-            return Ok(Some(Arc::new(DisabledDimension(health.clone()))));
         }
         let mut backend = NativeBackend::open(
             Arc::new(RealVfs::new(SyncMode::Full)),
