@@ -267,7 +267,7 @@ fn replacements_remove_delta_and_route_native_deleted_and_proto_reads() {
 
     let mut replacement = chunk(TARGET, 3);
     write_chunk(&backend, &replacement).unwrap();
-    assert!(!backend.store.contains_key(part(TARGET)).unwrap());
+    assert!(backend.store.contains_key(part(TARGET)).unwrap());
     assert_eq!(
         read(&backend, TARGET),
         Export::Native(bytes(&export(&replacement)))
@@ -290,10 +290,14 @@ fn replacements_remove_delta_and_route_native_deleted_and_proto_reads() {
     change(&mut replacement, 4);
     write_chunk(&backend, &replacement).unwrap();
     assert!(backend.store.contains_key(part(TARGET)).unwrap());
+    assert_eq!(
+        read(&backend, TARGET),
+        Export::Native(bytes(&export(&replacement)))
+    );
     backend
         .write("region", &[(TARGET, BackendRecord::Delete)])
         .unwrap();
-    assert!(!backend.store.contains_key(part(TARGET)).unwrap());
+    assert!(backend.store.contains_key(part(TARGET)).unwrap());
     assert_eq!(read(&backend, TARGET), Export::Missing);
     assert_eq!(read_tag_at(&backend, TARGET), None);
 
@@ -302,9 +306,13 @@ fn replacements_remove_delta_and_route_native_deleted_and_proto_reads() {
     backend
         .write("region", &[(TARGET, BackendRecord::Tag(&tag))])
         .unwrap();
-    assert!(!backend.store.contains_key(part(TARGET)).unwrap());
+    assert!(backend.store.contains_key(part(TARGET)).unwrap());
     assert_eq!(read(&backend, TARGET), Export::Tag(bytes(&tag)));
     assert_eq!(read_tag_at(&backend, TARGET), Some(bytes(&tag)));
+    backend
+        .write("poi", &[(ANCHOR, BackendRecord::Tag(&tag))])
+        .unwrap();
+    assert!(!backend.store.contains_key(part(TARGET)).unwrap());
 }
 
 #[test]
@@ -327,11 +335,12 @@ fn region_listing_uses_one_index_and_only_lists_base_records() {
 }
 
 #[test]
-fn unrelated_load_finishes_during_sync_while_same_position_waits() {
+fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
     let probe = Arc::new(Probe::default());
     let backend = open(probe.clone());
     let mut target = pair_with_delta(&backend, TARGET, 1);
-    let anchor = chunk(ANCHOR, 2);
+    let anchor_position = (0, 0);
+    let anchor = chunk(anchor_position, 2);
     write_chunk(&backend, &anchor).unwrap();
     change(&mut target, 3);
     let (at_sync, syncing) = mpsc::channel();
@@ -345,16 +354,21 @@ fn unrelated_load_finishes_during_sync_while_same_position_waits() {
         syncing.recv_timeout(Duration::from_secs(10)).unwrap();
         let (same_tx, same) = mpsc::channel();
         let (other_tx, other) = mpsc::channel();
+        let (list_tx, list) = mpsc::channel();
         let (start_tx, start) = mpsc::channel();
         let reference = &backend;
         scope.spawn(move || {
             start_tx.send(()).unwrap();
             same_tx.send(read(reference, TARGET)).unwrap();
         });
-        scope.spawn(move || other_tx.send(read(reference, ANCHOR)).unwrap());
+        scope.spawn(move || other_tx.send(read(reference, anchor_position)).unwrap());
+        scope.spawn(move || {
+            let _ = list_tx.send(reference.region_chunks(0, 0).unwrap());
+        });
         let started = start.recv_timeout(Duration::from_secs(5));
         let begin = Instant::now();
         let other = other.recv_timeout(Duration::from_secs(2));
+        let listed = list.recv_timeout(Duration::from_secs(2));
         let elapsed = begin.elapsed();
         let same_blocked = matches!(
             same.recv_timeout(Duration::from_millis(50)),
@@ -364,6 +378,7 @@ fn unrelated_load_finishes_during_sync_while_same_position_waits() {
         write.join().unwrap();
         started.unwrap();
         assert_eq!(other.unwrap(), Export::Native(bytes(&export(&anchor))));
+        assert_eq!(listed.unwrap(), [anchor_position]);
         assert!(same_blocked, "same-position load escaped before durability");
         assert_eq!(
             same.recv().unwrap(),
@@ -489,8 +504,8 @@ fn block_entity_cache_does_not_reuse_a_tag_from_another_level_store() {
 #[test]
 fn power_cut_between_replacement_and_cleanup_leaves_only_an_ignored_part() {
     for variant in 0..3 {
-        let probe = Arc::new(Probe::default());
-        let backend = open(probe.clone());
+        let vfs = Arc::new(SimVfs::new());
+        let backend = open(vfs.clone());
         pair_with_delta(&backend, TARGET, 1);
         let replacement = chunk(TARGET, 3);
         let tag = proto(replacement.clone());
@@ -513,16 +528,17 @@ fn power_cut_between_replacement_and_cleanup_leaves_only_an_ignored_part() {
                 Some(bytes(&tag)),
             ),
         };
-        let vfs = Arc::clone(&probe.sim);
-        probe.on_next_sync(move || vfs.lose_power_after(0));
-        assert!(backend.write("region", &[(TARGET, record)]).is_err());
-        let recovered = open(Arc::new(
-            probe.sim.crash(Crash::LoseAll, &mut Rng::new(variant)),
-        ));
+        backend.write("region", &[(TARGET, record)]).unwrap();
+        vfs.lose_power_after(0);
+        drop(backend);
+        let recovered = open(Arc::new(vfs.crash(Crash::LoseAll, &mut Rng::new(variant))));
         assert!(recovered.store.contains_key(part(TARGET)).unwrap());
         assert_eq!(read(&recovered, TARGET), expected);
         assert_eq!(read_tag_at(&recovered, TARGET), rest);
         write_chunk(&recovered, &replacement).unwrap();
+        recovered
+            .write("poi", &[(ANCHOR, BackendRecord::Tag(&tag))])
+            .unwrap();
         assert!(!recovered.store.contains_key(part(TARGET)).unwrap());
     }
 }
@@ -531,11 +547,26 @@ fn power_cut_between_replacement_and_cleanup_leaves_only_an_ignored_part() {
 fn seeded_power_cuts_preserve_acknowledged_records_and_never_mix_versions() {
     const OFFSETS: u64 = 32;
     const SEEDS: u64 = 4 * 3 * OFFSETS;
+    const CLEANUP: Position = (0, 0);
+    const HOLE: Position = (1, 0);
+    const RELOCATED: Position = (2, 0);
+    const INSERTED: Position = (3, 0);
     let anchor = chunk(ANCHOR, 73);
     let anchor_export = Export::Native(bytes(&export(&anchor)));
     let removed = chunk(DELETED, 45);
     let replacement = chunk(TARGET, 91);
     let proto = proto(replacement.clone());
+    let mut payload = Rng::new(92);
+    let large = NamedTag {
+        name: "".into(),
+        tag: Tag::ByteArray((0..16_384).map(|_| payload.next_u64() as u8).collect()),
+    };
+    let large_export = Export::Tag(bytes(&large));
+    let inserted = NamedTag {
+        name: "".into(),
+        tag: Tag::ByteArray((0..16_384).map(|_| payload.next_u64() as u8).collect()),
+    };
+    let inserted_export = Export::Tag(bytes(&inserted));
     let mut acknowledged = [0; 4];
     let mut interrupted = [0; 4];
     for seed in 0..SEEDS {
@@ -543,8 +574,9 @@ fn seeded_power_cuts_preserve_acknowledged_records_and_never_mix_versions() {
         let mode = [Crash::LoseAll, Crash::KeepAll, Crash::Random][(seed / 4 % 3) as usize];
         let offset = seed / 12;
         let mut random = Rng::new(seed);
-        let vfs = Arc::new(SimVfs::new());
-        let backend = open(vfs.clone());
+        let probe = Arc::new(Probe::default());
+        let vfs = &probe.sim;
+        let backend = open(probe.clone());
         write_chunk(&backend, &anchor).unwrap();
         write_chunk(&backend, &removed).unwrap();
         backend
@@ -565,8 +597,47 @@ fn seeded_power_cuts_preserve_acknowledged_records_and_never_mix_versions() {
             2 => (BackendRecord::Delete, Export::Missing),
             _ => (BackendRecord::Tag(&proto), Export::Tag(bytes(&proto))),
         };
+        pair_with_delta(&backend, CLEANUP, random.next_u64());
+        backend
+            .write(
+                "region",
+                &[
+                    (HOLE, BackendRecord::Tag(&large)),
+                    (RELOCATED, BackendRecord::Tag(&large)),
+                ],
+            )
+            .unwrap();
+        let syncs = probe.syncs.load(Ordering::Relaxed);
+        let relocations = probe.relocations.load(Ordering::Relaxed);
+        backend
+            .write(
+                "region",
+                &[
+                    (CLEANUP, BackendRecord::Delete),
+                    (HOLE, BackendRecord::Delete),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            probe.syncs.load(Ordering::Relaxed),
+            syncs + 1,
+            "seed {seed}"
+        );
+        assert!(
+            probe.relocations.load(Ordering::Relaxed) > relocations,
+            "seed {seed}"
+        );
+        assert!(
+            backend.store.contains_key(part(CLEANUP)).unwrap(),
+            "seed {seed}"
+        );
         vfs.lose_power_after(offset);
-        let success = backend.write("region", &[(TARGET, record)]).is_ok();
+        let success = backend
+            .write(
+                "region",
+                &[(TARGET, record), (INSERTED, BackendRecord::Tag(&inserted))],
+            )
+            .is_ok();
         if success {
             acknowledged[case] += 1;
         } else {
@@ -578,6 +649,14 @@ fn seeded_power_cuts_preserve_acknowledged_records_and_never_mix_versions() {
         let replay = open(Arc::new(vfs.crash(mode, &mut random)));
         assert_eq!(read(&replay, ANCHOR), anchor_export, "seed {seed}");
         assert_eq!(read(&replay, DELETED), Export::Missing, "seed {seed}");
+        assert_eq!(read(&replay, CLEANUP), Export::Missing, "seed {seed}");
+        assert_eq!(read(&replay, HOLE), Export::Missing, "seed {seed}");
+        assert_eq!(read(&replay, RELOCATED), large_export, "seed {seed}");
+        let added = read(&replay, INSERTED);
+        assert!(
+            added == inserted_export || (!success && added == Export::Missing),
+            "lost or corrupted the inserted record for seed {seed}"
+        );
         let loaded = read(&replay, TARGET);
         assert!(
             loaded == next || (!success && loaded == prior),

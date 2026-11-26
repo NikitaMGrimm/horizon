@@ -1,5 +1,5 @@
 use super::*;
-use horizon_chunk_store::vfs::VFile;
+use horizon_chunk_store::vfs::{VFile, WriteClass};
 use std::{path::PathBuf, sync::atomic::AtomicUsize};
 
 type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
@@ -8,6 +8,8 @@ type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 pub(super) struct Probe {
     pub(super) sim: Arc<SimVfs>,
     pub(super) lists: AtomicUsize,
+    pub(super) syncs: Arc<AtomicUsize>,
+    pub(super) relocations: Arc<AtomicUsize>,
     after_sync: Hook,
 }
 
@@ -20,6 +22,8 @@ impl Probe {
 struct File {
     inner: Arc<dyn VFile>,
     after_sync: Hook,
+    syncs: Arc<AtomicUsize>,
+    relocations: Arc<AtomicUsize>,
 }
 
 impl VFile for File {
@@ -29,6 +33,19 @@ impl VFile for File {
     fn write_at(&self, bytes: &[u8], offset: u64) -> io::Result<()> {
         self.inner.write_at(bytes, offset)
     }
+    fn write_classified(
+        &self,
+        bytes: &[u8],
+        offset: u64,
+        class: WriteClass,
+        padding: usize,
+    ) -> io::Result<()> {
+        self.inner.write_classified(bytes, offset, class, padding)?;
+        if matches!(class, WriteClass::SectorRelocation) {
+            self.relocations.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
     fn len(&self) -> io::Result<u64> {
         self.inner.len()
     }
@@ -37,6 +54,7 @@ impl VFile for File {
     }
     fn sync(&self) -> io::Result<()> {
         self.inner.sync()?;
+        self.syncs.fetch_add(1, Ordering::Relaxed);
         let hook = self.after_sync.lock().unwrap().take();
         if let Some(hook) = hook {
             hook();
@@ -52,6 +70,8 @@ impl Vfs for Probe {
             Ok(Arc::new(File {
                 inner,
                 after_sync: Arc::clone(&self.after_sync),
+                syncs: Arc::clone(&self.syncs),
+                relocations: Arc::clone(&self.relocations),
             }))
         } else {
             Ok(inner)

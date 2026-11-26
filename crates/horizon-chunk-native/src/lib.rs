@@ -20,7 +20,7 @@ use horizon_core::nbt::NamedTag;
 use horizon_threads::sizing::{self, Pool};
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
     sync::{
@@ -60,7 +60,7 @@ struct NativeBackend {
     decoder: Arc<ChunkCodec>,
     tracker: Mutex<DeltaCodec>,
     positions: gate::Positions,
-    writer: Mutex<()>,
+    writer: Mutex<BTreeSet<Key>>,
     failed: AtomicBool,
     encoders: &'static ThreadPool,
     lease: Option<factory::Lease>,
@@ -177,25 +177,31 @@ impl NativeBackend {
         }
     }
 
-    fn publish(&self, writes: &[Write<'_>]) -> io::Result<()> {
-        let mut cleanup = Vec::new();
-        for (key, _) in writes {
+    fn publish(
+        &self,
+        pending_cleanup: &mut BTreeSet<Key>,
+        mut writes: Vec<Write<'_>>,
+    ) -> io::Result<()> {
+        let mut cleanup_after_sync = BTreeSet::new();
+        for (key, _) in &writes {
             if key.kind == KIND_CHUNK {
                 let part = Key::new(KIND_PART, key.x, key.z);
-                if self.store.contains_key(part)? {
-                    cleanup.push((part, None));
+                if pending_cleanup.remove(&part) || self.store.contains_key(part)? {
+                    cleanup_after_sync.insert(part);
                 }
+            } else if key.kind == KIND_PART {
+                pending_cleanup.remove(key);
             }
         }
-        self.store.write(writes)?;
+        writes.extend(
+            std::mem::take(pending_cleanup)
+                .into_iter()
+                .map(|key| (key, None)),
+        );
+        self.store.write(&writes)?;
         self.store.sync()?;
-        if !cleanup.is_empty() {
-            self.store.write(&cleanup)?;
-            self.store.sync()?;
-        }
-        if self.store.maintain(MAINTENANCE_BYTES)? != 0 {
-            self.store.sync()?;
-        }
+        *pending_cleanup = cleanup_after_sync;
+        self.store.maintain(MAINTENANCE_BYTES)?;
         Ok(())
     }
 }
@@ -257,7 +263,7 @@ impl Backend for NativeBackend {
 
     fn write(&self, folder: &str, records: &[RecordAt<'_>]) -> Result<()> {
         let kind = kind(folder)?;
-        let _writer = self.writer.lock().unwrap();
+        let mut pending_cleanup = self.writer.lock().unwrap();
         self.check_failure()?;
         if records.is_empty() {
             return Ok(());
@@ -293,7 +299,7 @@ impl Backend for NativeBackend {
             .zip(&staged)
             .map(|(&(x, z), record)| record.write(Key::new(kind, x, z)))
             .collect();
-        if let Err(err) = self.publish(&writes) {
+        if let Err(err) = self.publish(&mut pending_cleanup, writes) {
             let mut tracker = self.tracker.lock().unwrap();
             self.failed.store(true, Ordering::Release);
             tracker.clear();
@@ -313,14 +319,10 @@ impl Backend for NativeBackend {
     }
 
     fn region_chunks(&self, rx: i32, rz: i32) -> Result<Vec<Position>> {
-        let _writer = self.writer.lock().unwrap();
         self.check_failure()?;
-        Ok(self
-            .store
-            .keys_in_region(KIND_CHUNK, rx, rz)?
-            .into_iter()
-            .map(|key| (key.x, key.z))
-            .collect())
+        let keys = self.store.keys_in_region(KIND_CHUNK, rx, rz)?;
+        self.check_failure()?;
+        Ok(keys.into_iter().map(|key| (key.x, key.z)).collect())
     }
 }
 
