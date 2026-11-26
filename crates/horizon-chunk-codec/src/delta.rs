@@ -1,7 +1,7 @@
-use crate::{ChunkCodec, Codec, native};
+use crate::{ChunkCodec, Codec, NATIVE_LZ4, NATIVE_NONE, NATIVE_ZSTD, native, read_tag};
 use horizon_client_lib::{
     chunk::{Chunk, Section},
-    save::BackendContext,
+    save::{BackendChunk, BackendContext},
 };
 use horizon_world::worldgen::blending::BlendingData;
 use std::{
@@ -36,6 +36,39 @@ struct Baseline {
     sections: Vec<Weak<Section>>,
     mask: Vec<u8>,
     pending: Option<u64>,
+}
+
+/// A decoded record whose baseline can be installed after parallel decoding.
+#[must_use]
+pub struct DurableLoad {
+    chunk: BackendChunk,
+    baseline: Option<Baseline>,
+}
+
+impl DurableLoad {
+    /// Decode a pair known to be durable. Serialize the pair read, decode and any
+    /// subsequent installation with writes to the position.
+    pub fn decode(codec: &ChunkCodec<'_>, base: &[u8], delta: Option<&[u8]>) -> io::Result<Self> {
+        if !matches!(
+            base.first(),
+            Some(&NATIVE_NONE | &NATIVE_LZ4 | &NATIVE_ZSTD)
+        ) {
+            return Ok(Self {
+                chunk: BackendChunk::Tag(read_tag(base)?),
+                baseline: None,
+            });
+        }
+        let (chunk, stamp, mask) = codec.decode_native(base, delta)?;
+        let baseline = Baseline::new(&chunk, stamp, base.len(), mask);
+        Ok(Self {
+            chunk: BackendChunk::Chunk(chunk),
+            baseline: Some(baseline),
+        })
+    }
+
+    pub fn into_chunk(self) -> BackendChunk {
+        self.chunk
+    }
 }
 
 impl Baseline {
@@ -174,13 +207,25 @@ impl<'a> DeltaCodec<'a> {
     /// For reads that might include an unsynced base, use `ChunkCodec::decode_with_delta` instead.
     pub fn decode_durable(&mut self, base: &[u8], delta: Option<&[u8]>) -> io::Result<Box<Chunk>> {
         let (chunk, stamp, mask) = self.codec.decode_native(base, delta)?;
-        let position = (chunk.x, chunk.z);
+        let baseline = Baseline::new(&chunk, stamp, base.len(), mask);
+        self.install_baseline((chunk.x, chunk.z), baseline);
+        Ok(chunk)
+    }
+
+    /// Install a load from this dimension and codec context while still excluding writes.
+    pub fn finish_load(&mut self, load: DurableLoad) -> BackendChunk {
+        if let (BackendChunk::Chunk(chunk), Some(baseline)) = (&load.chunk, load.baseline) {
+            self.install_baseline((chunk.x, chunk.z), baseline);
+        }
+        load.chunk
+    }
+
+    fn install_baseline(&mut self, position: (i32, i32), baseline: Baseline) {
         match self.entries.get_mut(&position) {
             Some(entry) if entry.pending.is_some() => entry.stamp = 0,
             None if self.evicted_pending => {}
-            _ => self.track(position, Baseline::new(&chunk, stamp, base.len(), mask)),
+            _ => self.track(position, baseline),
         }
-        Ok(chunk)
     }
 
     /// Drop tracking on unload or after a failed write or sync.

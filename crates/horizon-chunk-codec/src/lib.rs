@@ -9,7 +9,7 @@ mod delta;
 mod native;
 mod tables;
 
-pub use delta::{DeltaCodec, PreparedSave, SaveRecord};
+pub use delta::{DeltaCodec, DurableLoad, PreparedSave, SaveRecord};
 pub use native::ChunkCodec;
 
 const NATIVE_NONE: u8 = 0x40;
