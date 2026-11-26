@@ -167,6 +167,8 @@ impl FluidKind {
         Self::FlowingLava,
         Self::Lava,
     ];
+    /// 26.4's registry: flowing water and lava are levels of water and lava, not entries.
+    pub const REGISTRY: [Self; 3] = [Self::Empty, Self::Water, Self::Lava];
     pub fn name(self) -> &'static str {
         match self {
             Self::Empty => "minecraft:empty",
@@ -299,13 +301,27 @@ impl FluidState {
         let mut state = Self {
             kind,
             amount: if flowing { 1 } else { 8 },
-            falling: true,
+            falling: false,
         };
         if let Some(properties) = value
             .get("properties")
             .and_then(serde_json::Value::as_object)
         {
-            if let Some(value) = properties
+            // 26.4 names the source/flowing split source; older states used alling.
+            if let Some(source) = properties
+                .get("source")
+                .and_then(serde_json::Value::as_str)
+                .map(|v| v == "true")
+            {
+                if !source {
+                    state.kind = match state.kind {
+                        FluidKind::Water => FluidKind::FlowingWater,
+                        FluidKind::Lava => FluidKind::FlowingLava,
+                        FluidKind::Mod(fluid) => FluidKind::ModFlowing(fluid),
+                        other => other,
+                    };
+                }
+            } else if let Some(value) = properties
                 .get("falling")
                 .and_then(serde_json::Value::as_str)
             {
@@ -315,12 +331,11 @@ impl FluidState {
                     _ => {}
                 }
             }
-            if flowing
-                && let Some(value) = properties
-                    .get("level")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(crate::registry::java_integer)
-                    .filter(|v| (1..=8).contains(v))
+            if let Some(value) = properties
+                .get("level")
+                .and_then(serde_json::Value::as_str)
+                .and_then(crate::registry::java_integer)
+                .filter(|v| (1..=8).contains(v))
             {
                 state.amount = value as u8;
             }
@@ -328,12 +343,17 @@ impl FluidState {
         Ok(state)
     }
     pub fn to_json(self) -> io::Result<String> {
-        let mut value = serde_json::json!({"id": self.kind.name()});
+        // 26.4 keeps water and lava as one registry entry each; source/level say whether it flows.
+        let id = match self.kind {
+            FluidKind::FlowingWater => "minecraft:water",
+            FluidKind::FlowingLava => "minecraft:lava",
+            FluidKind::ModFlowing(fluid) => fluid.get().id.as_str(),
+            _ => self.kind.name(),
+        };
+        let mut value = serde_json::json!({"id": id});
         if self.kind != FluidKind::Empty {
-            let mut properties = serde_json::json!({"falling": self.falling.to_string()});
-            if !self.is_source() {
-                properties["level"] = self.amount.to_string().into();
-            }
+            let mut properties = serde_json::json!({"source": self.is_source().to_string()});
+            properties["level"] = self.amount.to_string().into();
             value["properties"] = properties;
         }
         serde_json::to_string(&value).map_err(|e| invalid(e.to_string()))

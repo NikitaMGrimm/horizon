@@ -78,6 +78,8 @@ pub fn load(root: &Path, properties: &MovementProperties<'_>) -> Result<BlockLan
                 base_block: d["base"].as_str().ok_or("missing farmland base")?.into(),
             },
             "TurtleEggBlock" => FallDefinition::TurtleEgg,
+            // 26.4: icicles break on landing; the drop itself is the default fall.
+            "IcicleBlock" => FallDefinition::Default,
             _ => return Err("unsupported landing family".into()),
         };
         definitions.insert(

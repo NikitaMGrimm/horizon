@@ -729,7 +729,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
     if fluids
         .iter()
         .copied()
-        .ne(FluidKind::ALL.iter().map(|k| k.name()))
+        .ne(FluidKind::REGISTRY.iter().map(|k| k.name()))
     {
         return Err(fail("fluid registry order differs from Horizon's"));
     }
