@@ -354,7 +354,6 @@ impl SectorStore {
                     rk.0,
                     rk.1,
                     file,
-                    self.options.unit_shift,
                     self.committed.load(SeqCst),
                     &abandoned,
                     !ready,
@@ -368,7 +367,7 @@ impl SectorStore {
                 if region.info.needs_repair && ready {
                     self.repair.lock().unwrap().push((rk, region.clone()));
                 }
-                (!region.is_empty_file()).then_some(region)
+                Some(region)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),

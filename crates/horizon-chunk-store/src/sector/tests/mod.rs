@@ -90,6 +90,58 @@ fn published_region_without_roots_is_not_empty() {
 }
 
 #[test]
+fn truncated_to_zero_published_region_is_corrupt() {
+    for clean_close in [true, false] {
+        let disk = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let options = SectorOptions::default();
+        let key = Key::chunk(0, 0);
+        let store = SectorStore::open(disk.clone(), root, options).unwrap();
+        store.write(&[(key, Some(b"durable payload"))]).unwrap();
+        store.sync().unwrap();
+        if clean_close {
+            store.close().unwrap();
+            drop(store);
+        } else {
+            std::mem::forget(store);
+        }
+
+        let path = root.join("r.0.0.sr");
+        let file = disk.open(&path, false).unwrap();
+        file.set_len(0).unwrap();
+        file.sync().unwrap();
+
+        if clean_close {
+            let store = SectorStore::open(disk.clone(), root, options).unwrap();
+            assert_eq!(
+                store.read(key).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                store.keys_in_region(KIND_CHUNK, 0, 0).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                store
+                    .write(&[(key, Some(b"replacement"))])
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        } else {
+            assert_eq!(
+                SectorStore::open(disk.clone(), root, options)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        assert_eq!(disk.open(&path, false).unwrap().len().unwrap(), 0);
+    }
+}
+
+#[test]
 fn interrupted_first_flush_leaves_only_an_unpublished_region() {
     let disk = Arc::new(SimVfs::new());
     let root = Path::new("/w");

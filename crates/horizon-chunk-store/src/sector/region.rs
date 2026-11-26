@@ -259,10 +259,6 @@ impl Region {
         )
     }
 
-    pub(super) fn is_empty_file(&self) -> bool {
-        self.limit.load(Relaxed) == 0
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn build(
         rx: i32,
@@ -349,7 +345,6 @@ impl Region {
         rx: i32,
         rz: i32,
         file: Arc<dyn VFile>,
-        default_shift: u32,
         committed: u64,
         abandoned: &std::collections::BTreeSet<u64>,
         recovering: bool,
@@ -375,9 +370,6 @@ impl Region {
         }
         let (h_slot, h) = match (slots[0], slots[1]) {
             (None, None) => {
-                if file_len == 0 {
-                    return Ok(Self::empty(rx, rz, file, default_shift));
-                }
                 return Err(corrupt(format!("region {rx},{rz}: no valid root")));
             }
             (Some(a), Some(b)) => {
