@@ -892,9 +892,14 @@ impl SectorStore {
             }
             let mut moved_here = 0;
             let mut nothing_to_move = false;
+            // One pass from the tail, not a rescan per move. A move fills a hole, and the
+            // extent it leaves is usually held until the next flush, so a record that found
+            // no hole finds none later in the pass. When a record written since the last
+            // flush moves, its old extent is freed at once; a later pass can use that hole.
+            let mut extents = region.extents_from_tail().into_iter();
             while moved < budget_bytes {
                 // The highest record that a hole below it can take.
-                let candidate = region.extents_from_tail().into_iter().find_map(|e| {
+                let candidate = extents.by_ref().find_map(|e| {
                     let to = w.alloc().lowest_hole_below(e.1, e.0)?;
                     Some((e, to))
                 });
