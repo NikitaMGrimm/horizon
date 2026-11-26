@@ -164,56 +164,67 @@ fn read_tag_at(backend: &dyn Backend, (x, z): Position) -> Option<Vec<u8>> {
 }
 
 #[test]
-fn factory_selects_native_only_for_empty_or_existing_native_dimensions() {
+fn factory_refuses_unguarded_or_mixed_native_worlds() {
     let directory = tempfile::tempdir().unwrap();
-    let anvil = factory(NewWorlds::Anvil);
-    let native = factory(NewWorlds::Native);
-    let dimension = directory.path().join("new");
-    assert!(anvil(&dimension, SHAPE).unwrap().is_none());
-    assert!(!dimension.exists());
-    assert!(native(&dimension, SHAPE).unwrap().is_some());
-    assert!(anvil(&dimension, SHAPE).unwrap().is_some());
+    let world = directory.path();
+    let factory = factory();
+    let orphan = world.join("orphan");
+    fs::create_dir_all(orphan.join(STORE_DIR)).unwrap();
+    assert!(factory(world, &orphan, SHAPE).is_err());
+    save::Level::default().write_new_native(world).unwrap();
     for folder in ["region", "entities", "poi"] {
-        let dimension = directory.path().join(folder);
+        let dimension = world.join(folder);
         let records = dimension.join(folder);
         fs::create_dir_all(&records).unwrap();
         fs::write(records.join("r.0.0.mca"), []).unwrap();
-        assert!(native(&dimension, SHAPE).unwrap().is_none());
+        assert!(factory(world, &dimension, SHAPE).is_err());
         assert!(!dimension.join(STORE_DIR).exists());
         fs::create_dir(dimension.join(STORE_DIR)).unwrap();
-        assert!(native(&dimension, SHAPE).is_err());
-        assert!(anvil(&dimension, SHAPE).is_err());
+        assert!(factory(world, &dimension, SHAPE).is_err());
     }
-    let dimension = directory.path().join("invalid");
+    let dimension = world.join("invalid");
     fs::create_dir(&dimension).unwrap();
     fs::write(dimension.join(STORE_DIR), []).unwrap();
-    assert!(anvil(&dimension, SHAPE).is_err());
+    assert!(factory(world, &dimension, SHAPE).is_err());
+    fs::rename(world.join("level.dat"), world.join("missing-guard")).unwrap();
+    let dimension = world.join("unguarded");
+    assert!(factory(world, &dimension, SHAPE).is_err());
+    assert!(!dimension.exists());
 }
 
 #[test]
 fn canonical_paths_share_one_backend_and_reopen_after_drop() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("dimension");
-    let native = factory(NewWorlds::Native);
-    let existing = factory(NewWorlds::Anvil);
-    let first = native(&root, SHAPE).unwrap().unwrap();
-    let second = existing(&root.join("../dimension"), SHAPE)
+    let world = directory.path();
+    let root = world.join("dimension");
+    save::Level::default().write_new_native(world).unwrap();
+    let native = factory();
+    let existing = factory();
+    let first = native(world, &root, SHAPE).unwrap().unwrap();
+    let second = existing(world, &root.join("../dimension"), SHAPE)
         .unwrap()
         .unwrap();
     assert!(Arc::ptr_eq(&first, &second));
-    assert!(existing(&root, LevelShape::NETHER).is_err());
+    assert!(existing(world, &root, LevelShape::NETHER).is_err());
     let weak = Arc::downgrade(&first);
     drop(first);
     drop(second);
     assert!(weak.upgrade().is_none());
-    assert!(existing(&root, SHAPE).unwrap().is_some());
+    assert!(existing(world, &root, SHAPE).unwrap().is_some());
 }
 
 #[test]
-fn savedir_round_trip_and_simultaneous_open() {
-    assert!(install(NewWorlds::Native));
+fn native_world_savedir_round_trip_and_simultaneous_open() {
+    install_once();
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("dimension");
+    let world = directory.path().join("native");
+    let dimension = "minecraft:overworld";
+    let root = save::dimension_dir(&world, dimension);
+    let mut level = save::Level {
+        name: "Before".into(),
+        ..Default::default()
+    };
+    let guard;
     let expected = Arc::new(chunk(TARGET, 1));
     let mut second = chunk(ANCHOR, 2);
     change(&mut second, 23);
@@ -227,8 +238,11 @@ fn savedir_round_trip_and_simultaneous_open() {
         assert_eq!(bytes(&export(&actual)), bytes(&export(expected)));
     };
     {
-        let first = SaveDir::new(root.clone(), SHAPE);
-        let other = SaveDir::new(root.join("."), SHAPE);
+        let _lock = save::SessionLock::acquire(&world).unwrap();
+        save::prepare_world_storage(&world, &mut level, true, true).unwrap();
+        guard = fs::read(world.join("level.dat")).unwrap();
+        let first = SaveDir::for_world(&world, dimension, SHAPE).unwrap();
+        let other = SaveDir::for_world(&world, dimension, SHAPE).unwrap();
         first
             .save_later(&[Arc::clone(&expected)], context.registry, &biomes)
             .unwrap();
@@ -239,12 +253,66 @@ fn savedir_round_trip_and_simultaneous_open() {
             .unwrap();
         other.flush().unwrap();
         load(&first, &second);
+        level.name = "After".into();
+        level.write_without_player(&world).unwrap();
     }
     assert!(root.join(STORE_DIR).is_dir());
     assert!(!root.join("region").exists());
-    let reopened = SaveDir::new(root, SHAPE);
+    let _lock = save::SessionLock::acquire(&world).unwrap();
+    let mut level = save::Level::read(&world).unwrap();
+    assert_eq!(level.name, "After");
+    save::prepare_world_storage(&world, &mut level, false, false).unwrap();
+    let reopened = SaveDir::for_world(&world, dimension, SHAPE).unwrap();
     load(&reopened, &expected);
     load(&reopened, &second);
+    assert_eq!(fs::read(world.join("level.dat")).unwrap(), guard);
+    assert!(!world.join("level.dat_old").exists());
+}
+
+fn install_once() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| assert!(install()));
+}
+
+#[test]
+fn native_world_new_dimension_follows_marker_with_switch_off() {
+    install_once();
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let mut level = save::Level::default();
+    save::prepare_world_storage(world, &mut level, true, true).unwrap();
+    save::prepare_world_storage(world, &mut level, false, false).unwrap();
+    let custom = SaveDir::for_world(world, "pack:nested/level", SHAPE).unwrap();
+    assert_eq!(custom.root, world.join("dimensions/pack/nested/level"));
+    assert!(custom.root.join(STORE_DIR).is_dir());
+}
+
+#[test]
+fn anvil_world_new_dimension_ignores_the_switch() {
+    install_once();
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let mut level = save::Level::default();
+    save::prepare_world_storage(world, &mut level, true, false).unwrap();
+    assert!(!world.join("level.dat").exists());
+    level.write(world).unwrap();
+    save::prepare_world_storage(world, &mut level, false, true).unwrap();
+    let nether = SaveDir::for_world(world, "minecraft:the_nether", LevelShape::NETHER).unwrap();
+    assert!(!nether.root.join(STORE_DIR).exists());
+    assert!(!world.join(save::NATIVE_LEVEL).exists());
+}
+
+#[test]
+fn native_world_creation_refuses_an_existing_chunk_without_metadata() {
+    install_once();
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let dimension = save::dimension_dir(world, "minecraft:the_nether");
+    fs::create_dir_all(dimension.join("entities")).unwrap();
+    fs::write(dimension.join("entities/r.0.0.mca"), []).unwrap();
+    let result = save::prepare_world_storage(world, &mut save::Level::default(), true, true);
+    assert!(result.is_err());
+    assert!(!world.join("level.dat").exists());
 }
 
 #[test]

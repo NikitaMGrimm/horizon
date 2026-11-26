@@ -27,6 +27,8 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     source, dest = Path(sys.argv[1]), Path(sys.argv[2])
+    if (source / 'level.horizon.dat').exists():
+        sys.exit(f'{source} uses native Horizon chunk storage; vanilla cannot upgrade it')
     if not (source / 'level.dat').is_file():
         sys.exit(f'{source} is not a world (no level.dat)')
     if dest.exists():

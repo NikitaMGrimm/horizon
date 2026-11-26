@@ -1264,7 +1264,7 @@ impl Game<'_> {
         // Main's WorldLoader: a new world's dimensions come from
         // server.properties before the server starts.
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
-        let new_world = !world_dir.join("level.dat").exists();
+        let new_world = !horizon_client::save::level_dat_path(&world_dir).exists();
         if new_world {
             self.write_world_gen(&world_dir, &props, bonus_chest)?;
         } else {

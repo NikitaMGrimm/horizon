@@ -439,6 +439,13 @@ seeking backwards. With settling enabled, replay exports advance through recorde
 loading intervals without writing frames. The output resumes at the next consecutive frame index
 once the destination has settled.
 
+### Experimental world storage
+
+`HORIZON_NATIVE_CHUNKS=1` makes **new** local worlds use Horizon's experimental native chunk
+storage, including worlds created by the dedicated game. This is a developer switch, not for
+player saves. The default is Anvil. Existing worlds keep their format in every dimension,
+regardless of the switch. Native worlds are not playable in vanilla and cannot be uploaded to Realms.
+
 ### Repeatable screenshots
 
 `HORIZON_STILL=1` (a dev switch, off by default) makes a frozen scene draw the same frame in every

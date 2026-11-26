@@ -74,7 +74,11 @@ fn recover_info(dir: &Path, old: bool, issue: Option<&crate::save::DatIssue>) ->
     if old && issue == Some(&DatIssue::Missing) {
         return None;
     }
-    let file = dir.join(if old { "level.dat_old" } else { "level.dat" });
+    let file = if old {
+        dir.join("level.dat_old")
+    } else {
+        crate::save::level_dat_path(dir)
+    };
     let date = match std::fs::metadata(file).and_then(|m| m.modified()) {
         Ok(time) => {
             let date: chrono::DateTime<chrono::Local> = time.into();
@@ -629,12 +633,16 @@ fn read_world(path: &Path, folder: String) -> Option<WorldEntry> {
             .filter(|m| m.is_file())
     };
     // getFileModificationTime: level.dat's, else level.dat_old's.
-    let file = file("level.dat").or_else(|| file("level.dat_old"))?;
+    let file = if crate::save::is_native_world(path) {
+        file(crate::save::NATIVE_LEVEL).or_else(|| file("level.dat"))?
+    } else {
+        file("level.dat").or_else(|| file("level.dat_old"))?
+    };
     let modified = file.modified().unwrap_or(std::time::UNIX_EPOCH);
     // readLevelSummary reads level.dat alone; when it fails the world is
     // still listed, as a CorruptedLevelSummary named after its folder.
     let level = Level::read_summary(path);
-    let root = crate::save::read_dat(&path.join("level.dat"));
+    let root = crate::save::read_current_level_dat(path);
     let (Some(level), Some(root)) = (level, root) else {
         return Some(WorldEntry::corrupted(folder, modified));
     };
@@ -1711,6 +1719,11 @@ impl Title {
     /// older DataVersion is what converts it whole.
     fn begin_optimize(&mut self, world: WorldEntry, erase_cache: bool) {
         let dir = self.saves.join(&world.folder);
+        if let Err(error) = horizon_world::world_storage::require_anvil(&dir, "optimize world") {
+            eprintln!("{error}");
+            self.set_mode(Mode::Main);
+            return;
+        }
         // `getUnfixedDataTagWithFallback`: level.dat_old stands in for a level.dat that does not read.
         crate::save::fall_back_to_level_dat_old(&dir);
         if crate::save::needs_file_fixes(&dir)

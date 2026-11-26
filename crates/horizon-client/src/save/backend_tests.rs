@@ -509,7 +509,8 @@ fn a_store_that_could_not_be_opened_fails_instead_of_falling_back() {
     let root = tempfile::tempdir().unwrap();
     let mut chunk = Chunk::empty(0, 0);
     chunk.set(1, 70, 2, 1);
-    let anvil = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let dimension = "minecraft:overworld";
+    let anvil = SaveDir::new(dimension_dir(root.path(), dimension), LevelShape::OVERWORLD);
     let record = Record::Tag(Arc::new(encode(&chunk, registry(), biomes())));
     super::write_region_records(
         &anvil.root,
@@ -519,21 +520,11 @@ fn a_store_that_could_not_be_opened_fails_instead_of_falling_back() {
         &[((0, 0), &record)],
     )
     .unwrap();
-    let backend = chosen_backend(root.path(), Err("damaged index".into()));
-    let save =
-        SaveDir::with_optional_backend(root.path().to_path_buf(), LevelShape::OVERWORLD, backend);
-    assert!(save.try_load(0, 0, registry(), biomes()).is_err());
-    assert!(save.read_record_raw("region", 0, 0).is_none());
-    assert!(
-        super::write_region_records(
-            &save.root,
-            &save.regions,
-            "region",
-            save.backend.as_deref(),
-            &[((0, 0), &Record::Delete)],
-        )
-        .is_err()
-    );
+    let factory: BackendFactory = Box::new(|_, _, _| Err("damaged index".into()));
+    assert!(matches!(
+        SaveDir::for_world_with_factory(root.path(), dimension, LevelShape::OVERWORLD, Some(&factory)),
+        Err(error) if error.to_string() == "damaged index"
+    ));
     // The region file is still there and untouched.
     assert_eq!(
         anvil

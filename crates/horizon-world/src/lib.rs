@@ -147,6 +147,7 @@ pub mod view_direction;
 pub mod water_splash;
 pub mod world_movement;
 pub mod world_ray;
+pub mod world_storage;
 pub mod worldgen;
 
 pub const DATA_VERSION: i32 = horizon_core::version::DATA_VERSION;

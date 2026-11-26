@@ -490,6 +490,9 @@ fn stage(path: &Path, staged: &Path, gone: &Bits) -> io::Result<()> {
 
 /// Finish or roll back interrupted pruning before any server start, even with mode now off.
 pub fn recover(world: &Path) -> Result<(), String> {
+    if horizon_platform::world::world_storage::is_native(world) {
+        return Ok(());
+    }
     let folders = recovery_folders(world).map_err(|e| {
         format!(
             "Cannot discover pending chunk-prune recovery in {}: {e}; the world was not opened",
@@ -548,6 +551,8 @@ pub fn run(
     delete: bool,
     threads: usize,
 ) -> Result<Outcome, String> {
+    horizon_platform::world::world_storage::require_anvil(world, "prune world")
+        .map_err(|error| error.to_string())?;
     if delete {
         recover(world)?;
     }
@@ -896,6 +901,21 @@ pub(crate) mod tests {
             spawn_radius: radius,
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn native_world_is_refused_by_prune_and_dry_run() {
+        let world = temp("native");
+        let marker = world.join(horizon_platform::world::world_storage::NATIVE_LEVEL);
+        fs::write(&marker, b"native").unwrap();
+        for delete in [false, true] {
+            let Err(error) = run(&world, &settings(0), delete, 1) else {
+                panic!("prune accepted a native world");
+            };
+            assert!(error.contains("native Horizon chunk storage"));
+        }
+        assert_eq!(fs::read(&marker).unwrap(), b"native");
+        fs::remove_dir_all(&world).unwrap();
     }
 
     #[test]

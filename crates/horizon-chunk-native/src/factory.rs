@@ -2,7 +2,10 @@ use crate::NativeBackend;
 use horizon_chunk_store::vfs::{RealVfs, SyncMode};
 use horizon_client_lib::{
     Result,
-    save::{Backend, BackendFactory, LevelShape, set_backend_factory},
+    save::{
+        Backend, BackendFactory, LevelShape, is_native_world, set_backend_factory,
+        validate_native_guard,
+    },
 };
 use std::{
     collections::HashMap,
@@ -11,27 +14,19 @@ use std::{
     sync::{Arc, Condvar, Mutex, OnceLock, Weak},
 };
 
-/// Dimension-local sector store directory. Its presence opts the dimension in on reopen.
-pub const STORE_DIR: &str = "chunks.horizon";
-
-/// Storage to use when a dimension has no existing native store or Anvil files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NewWorlds {
-    Anvil,
-    Native,
-}
+pub use horizon_client_lib::save::NATIVE_STORE as STORE_DIR;
 
 /// Register native storage selection before constructing a SaveDir. Returns false if a factory
 /// is already installed.
-pub fn install(new_worlds: NewWorlds) -> bool {
-    set_backend_factory(factory(new_worlds))
+pub fn install() -> bool {
+    set_backend_factory(factory())
 }
 
 /// Build a SaveDir factory with the given policy. Factories share one registry of open folders.
-pub fn factory(new_worlds: NewWorlds) -> BackendFactory {
+pub fn factory() -> BackendFactory {
     static DIMENSIONS: OnceLock<Arc<Dimensions>> = OnceLock::new();
     let dimensions = DIMENSIONS.get_or_init(Arc::default);
-    Box::new(move |root, shape| dimensions.choose(root, shape, new_worlds))
+    Box::new(move |world, root, shape| dimensions.choose(world, root, shape))
 }
 
 #[derive(Default)]
@@ -55,16 +50,25 @@ impl Drop for Lease {
 impl Dimensions {
     fn choose(
         self: &Arc<Self>,
+        world: &Path,
         root: &Path,
         shape: LevelShape,
-        new_worlds: NewWorlds,
     ) -> Result<Option<Arc<dyn Backend>>> {
+        if !is_native_world(world) {
+            return match fs::symlink_metadata(root.join(STORE_DIR)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.into()),
+                Ok(_) => Err(format!(
+                    "{} has a native store but no native world metadata",
+                    root.display()
+                )
+                .into()),
+            };
+        }
+        validate_native_guard(world)?;
         let root = match fs::canonicalize(root) {
             Ok(root) => root,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if new_worlds == NewWorlds::Anvil {
-                    return Ok(None);
-                }
                 fs::create_dir_all(root)?;
                 fs::canonicalize(root)?
             }
@@ -72,27 +76,21 @@ impl Dimensions {
         };
         let store = root.join(STORE_DIR);
         let mut open = self.open.lock().unwrap();
-        let native = match fs::symlink_metadata(&store) {
-            Ok(entry) if entry.is_dir() => true,
+        match fs::symlink_metadata(&store) {
+            Ok(entry) if entry.is_dir() => (),
             Ok(_) => {
                 return Err(format!("{} is not a native store directory", store.display()).into());
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
             Err(err) => return Err(err.into()),
-        };
-        if !native && new_worlds == NewWorlds::Anvil {
-            return Ok(None);
         }
         for folder in ["region", "entities", "poi"] {
             if has_anvil(&root.join(folder))? {
-                if native {
-                    return Err(format!(
-                        "{} contains both native and Anvil records",
-                        root.display()
-                    )
-                    .into());
-                }
-                return Ok(None);
+                return Err(format!(
+                    "{} contains Anvil records in a native world",
+                    root.display()
+                )
+                .into());
             }
         }
         while let Some(entry) = open.get(&root) {

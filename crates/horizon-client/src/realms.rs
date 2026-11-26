@@ -4547,6 +4547,7 @@ impl Screen {
             };
             let world_dir = saves.join(&world.folder);
             spawn(move || {
+                upload::check_world(&world_dir)?;
                 // `RealmsUploadScreen.init`'s tasks: `RealmCreationTask` (initializeRealm) runs
                 // first, then the slot switch, then the upload itself.
                 if let Some((name, description)) = creation.as_ref() {

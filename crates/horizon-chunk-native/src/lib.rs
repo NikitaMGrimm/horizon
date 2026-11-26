@@ -29,7 +29,7 @@ use std::{
     },
 };
 
-pub use factory::{NewWorlds, STORE_DIR, factory, install};
+pub use factory::{STORE_DIR, factory, install};
 
 type Position = (i32, i32);
 type RecordAt<'a> = (Position, BackendRecord<'a>);

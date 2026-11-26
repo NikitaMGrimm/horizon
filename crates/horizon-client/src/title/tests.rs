@@ -3132,3 +3132,24 @@ fn create_world_reads_the_seed_as_java_does() {
         assert_eq!(seed, Some(expected), "{typed:?}");
     }
 }
+
+#[test]
+fn native_world_list_and_rename_use_real_metadata() {
+    let saves = tempfile::tempdir().unwrap();
+    let world = saves.path().join("native");
+    let mut level = crate::save::Level {
+        name: "Native save".into(),
+        ..Default::default()
+    };
+    level.write_new_native(&world).unwrap();
+    let guard = std::fs::read(world.join("level.dat")).unwrap();
+    let worlds = super::list_worlds(saves.path());
+    assert_eq!(worlds.len(), 1);
+    assert_eq!(worlds[0].name, "Native save");
+    assert!(!worlds[0].corrupted);
+    assert!(worlds[0].can_play());
+    super::world_management::rename(saves.path(), "native", "Renamed").unwrap();
+    assert_eq!(super::list_worlds(saves.path())[0].name, "Renamed");
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), guard);
+    assert!(!world.join("level.dat_old").exists());
+}

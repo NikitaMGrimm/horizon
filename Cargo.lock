@@ -2395,6 +2395,7 @@ dependencies = [
 name = "horizon-mod-host"
 version = "0.1.0"
 dependencies = [
+ "horizon-chunk-native",
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",

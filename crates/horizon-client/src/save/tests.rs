@@ -1,5 +1,53 @@
 use crate::mobs::spawner::SpawnDataExt;
 
+#[test]
+fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    let path = world.path();
+    let obstruction = path.join("level.horizon.dat_new");
+    fs::create_dir(&obstruction).unwrap();
+    assert!(Level::default().write_new_native(path).is_err());
+    assert!(!path.join(NATIVE_LEVEL).exists());
+    let guard = path.join("level.dat");
+    assert!(fs::read(&guard).unwrap().starts_with(&[0x1f, 0x8b]));
+    let placeholder = read_dat(&guard).unwrap();
+    let data = placeholder.get("Data").unwrap();
+    assert_eq!(data.get("version"), Some(&Tag::Int(0)));
+    assert_eq!(
+        data.get("DataVersion"),
+        Some(&Tag::Int(horizon_core::version::DATA_VERSION))
+    );
+    assert_eq!(
+        incompatible_version(path).as_deref(),
+        Some("Horizon native chunk storage")
+    );
+    assert!(Level::read(path).is_none());
+    assert!(Level::default().write(path).is_err());
+    assert!(!path.join("level.dat_old").exists());
+}
+
+#[test]
+fn native_world_missing_guard_or_old_candidate_refuses_recovery() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    let path = world.path();
+    let mut level = Level::default();
+    level.write_new_native(path).unwrap();
+    let guard = fs::read(path.join("level.dat")).unwrap();
+    assert!(level_data_needs_recovery(path).is_none());
+    fs::copy(path.join(NATIVE_LEVEL), path.join("level.dat_old")).unwrap();
+    assert!(level_data_needs_recovery(path).is_some());
+    assert!(!fall_back_to_level_dat_old(path));
+    assert!(!restore_level_data_from_old(path));
+    assert_eq!(fs::read(path.join("level.dat")).unwrap(), guard);
+    fs::remove_file(path.join("level.dat_old")).unwrap();
+    fs::remove_file(path.join("level.dat")).unwrap();
+    assert!(level_data_needs_recovery(path).is_some());
+    assert!(level.write(path).is_err());
+    assert!(!path.join("level.dat").exists());
+}
+
 /// A bare file name lives in the working directory: syncing its folder syncs `.`, not the
 /// empty path, so a durable write there that renamed its file into place also succeeds.
 #[test]

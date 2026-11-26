@@ -1,10 +1,17 @@
 # Native SaveDir backend
 
-`install` registers the factory; nothing registers it yet. `NewWorlds::Anvil` opens only
-dimensions that already have `chunks.horizon/`. `NewWorlds::Native` also creates that
-directory when none of the three Anvil folders contains `.mca` files. A mixed dimension
-is an error. The factory keys open stores by canonical dimension path. It waits for the
-store to finish closing before releasing the entry. This is process-local; callers still
+The mod host called by `horizon-game` registers `install` for both the client and the
+dedicated game, including the SDK executable. The factory gets
+the world root and dimension folder separately. The world's `level.horizon.dat` opts all its
+dimensions in; the factory requires the `level.dat` guard and refuses Anvil records in a
+native dimension or a native store without its world metadata. `HORIZON_NATIVE_CHUNKS=1`
+only affects newly created worlds. The guard is gzip NBT: `Data.version` is the int `0`,
+`Data.DataVersion` is the game's data version, and `Data.Version` has the strings
+`Series: "horizon:native"` and `Name: "Horizon native chunk storage"`. Vanilla refuses the
+storage version; pre-switch Horizon refuses the foreign series. There is no `level.dat_old`.
+
+The factory keys open stores by canonical dimension path. It waits for the store to finish
+closing before releasing the entry. This is process-local; callers still
 need the world's usual cross-process session lock.
 
 One writer serializes batches per dimension. Pair reads, including installation of their

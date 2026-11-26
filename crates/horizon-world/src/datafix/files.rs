@@ -671,6 +671,7 @@ fn fix_world_files_deferred(
     base: &Path,
     progress: &UpgradeProgress,
 ) -> io::Result<(i32, Option<Tag>)> {
+    crate::world_storage::require_anvil(base, "upgrade world files")?;
     let root = read_dat(&base.join("level.dat"))?.ok_or_else(|| invalid("missing level.dat"))?;
     let mut data = root
         .get("Data")
@@ -822,7 +823,12 @@ fn adopt_one(from: &Path, root: &Path, file: &str) -> io::Result<()> {
 /// other from the saved data file, brought to the current version. `None` when there are none.
 pub fn current_world_gen_settings(base: &Path) -> io::Result<Option<Tag>> {
     const V: i32 = 4772;
-    let Some(root) = read_dat(&base.join("level.dat"))? else {
+    let level = if crate::world_storage::is_native(base) {
+        crate::world_storage::NATIVE_LEVEL
+    } else {
+        "level.dat"
+    };
+    let Some(root) = read_dat(&base.join(level))? else {
         return Ok(None);
     };
     let loaded = root.get("Data").map_or(-1, |data| data_version(data, -1));
@@ -1383,6 +1389,7 @@ pub fn upgrade_world_data_with(
     progress: &UpgradeProgress,
     cancelable: bool,
 ) -> io::Result<()> {
+    crate::world_storage::require_anvil(base, "upgrade world data")?;
     let generators = generators(base)?;
     let dimensions: Vec<(String, PathBuf)> = subdirectories(&base.join("dimensions"))
         .into_iter()
@@ -1460,6 +1467,7 @@ pub fn upgrade_world_data_with(
 /// files into the 26.x layout: the harness checks the fixes of a range of
 /// versions on their own (the vanilla oracle does the same given a target).
 pub fn upgrade_band(base: &Path, target: i32) -> io::Result<()> {
+    crate::world_storage::require_anvil(base, "upgrade world")?;
     if target >= 1493 {
         fix_1493(base)?;
     }
@@ -1555,6 +1563,28 @@ pub fn upgrade_world_with(base: &Path, progress: &UpgradeProgress) -> io::Result
 #[cfg(test)]
 mod upgrade_tests {
     use super::*;
+
+    #[test]
+    fn native_world_upgraders_refuse_before_writing() {
+        let base =
+            std::env::temp_dir().join(format!("horizon-native-upgrade-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let level = Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(4899))]))]);
+        let guard = base.join("level.dat");
+        write_dat(&guard, &level).unwrap();
+        fs::write(base.join(crate::world_storage::NATIVE_LEVEL), b"native").unwrap();
+        let bytes = fs::read(&guard).unwrap();
+        for error in [
+            fix_world_files(&base).unwrap_err(),
+            upgrade_world(&base).unwrap_err(),
+            upgrade_world_data(&base).unwrap_err(),
+            upgrade_band(&base, horizon_core::version::DATA_VERSION).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("native Horizon chunk storage"));
+        }
+        assert_eq!(fs::read(&guard).unwrap(), bytes);
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     fn level_version(base: &Path) -> i32 {
         let root = read_dat(&base.join("level.dat")).unwrap().unwrap();

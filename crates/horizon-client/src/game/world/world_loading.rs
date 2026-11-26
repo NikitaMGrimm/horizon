@@ -149,6 +149,9 @@ impl WorldRequest {
                 horizon_client::save::DatIssue::Missing => "level.dat is missing".to_owned(),
                 horizon_client::save::DatIssue::Unreadable(why) => why,
             };
+            if horizon_client::save::is_native_world(&save_root) {
+                return Err(format!("Failed to load native world \"{folder}\": {why}. Restore a whole-world backup.").into());
+            }
             return Err(format!(
                 "Failed to load world \"{folder}\": its level data does not read ({why}). \
                  Open it from the world list to try restoring level.dat_old."
@@ -321,6 +324,12 @@ impl WorldRequest {
             &level.enabled_features,
             &pack.additional_data,
         );
+        horizon_client::save::prepare_world_storage(
+            &save_root,
+            &mut level,
+            created,
+            std::env::var("HORIZON_NATIVE_CHUNKS").is_ok_and(|value| value == "1"),
+        )?;
         let (mut streaming, save, locator) = make_streaming(
             res,
             pack,
@@ -363,7 +372,7 @@ impl WorldRequest {
         }
 
         // Persist new metadata on the worker too, before publishing the world.
-        if !save_root.join("level.dat").exists() {
+        if !horizon_client::save::level_dat_path(&save_root).exists() {
             level.write(&save_root)?;
         }
         Ok(PreparedWorld {
@@ -1126,10 +1135,7 @@ pub(super) fn make_streaming(
     runtime: Option<&super::runtime_levels::Generate>,
     same_world: Option<&SaveDir>,
 ) -> Result<(Streaming, Arc<SaveDir>, Option<Arc<VanillaTerrain>>)> {
-    let mut save = SaveDir::new(
-        horizon_client::save::dimension_dir(world_root, dim.id()),
-        shape,
-    );
+    let mut save = SaveDir::for_world(world_root, dim.id(), shape)?;
     save.enable_trusted_fluid_load();
     if let Some(tables) = same_world.and_then(|open| open.tables.get()) {
         let _ = save.tables.set(Arc::clone(tables));

@@ -84,6 +84,7 @@ pub fn upload_world(
     world_dir: &Path,
     progress: &UploadProgress,
 ) -> Result<(), UploadError> {
+    check_world(world_dir)?;
     let info = request_upload_info(client, realm_id, progress)?;
     let archive = pack_world(world_dir, progress)?;
     progress.set_total(archive.bytes());
@@ -161,6 +162,7 @@ impl Drop for Archive {
 
 /// `RealmsUploadWorldPacker.pack`: the folder as a gzip'd tar, `world/` at its root.
 pub fn pack_world(world: &Path, progress: &UploadProgress) -> Result<Archive, UploadError> {
+    check_world(world)?;
     let path = temp_archive_path();
     match write_archive(world, &path, progress) {
         Ok(len) => {
@@ -175,6 +177,11 @@ pub fn pack_world(world: &Path, progress: &UploadProgress) -> Result<Archive, Up
             Err(e)
         }
     }
+}
+
+pub(super) fn check_world(world: &Path) -> Result<(), UploadError> {
+    horizon_world::world_storage::require_anvil(world, "upload to Realms")
+        .map_err(|error| UploadError::Failed(error.to_string()))
 }
 
 fn temp_archive_path() -> PathBuf {
@@ -500,4 +507,16 @@ mod tests {
         write_octal(&mut field, 600);
         assert_eq!(&field[..11], b"00000001130");
     }
+}
+#[test]
+fn native_world_is_refused_before_realms_packing() {
+    let world = tempfile::tempdir().unwrap();
+    crate::save::Level::default()
+        .write_new_native(world.path())
+        .unwrap();
+    let progress = UploadProgress::default();
+    assert!(
+        matches!(pack_world(world.path(), &progress), Err(UploadError::Failed(message)) if message.contains("native Horizon chunk storage"))
+    );
+    assert!(!progress.started());
 }

@@ -597,6 +597,7 @@ fn remesh(
     leaf_culling: LeafCullingMode,
     keys: &[[i32; 3]],
 ) -> Result<FxHashMap<[i32; 3], SectionMesh>, Box<dyn std::error::Error>> {
+    horizon_world::world_storage::require_anvil(save, "remesh from a saved world")?;
     let facts = BlockFacts::load(root, assets.registry)?;
     let visibility = models::load_visibility(root, assets.registry)?;
     let tables = MeshTables::new(assets, render, &facts, visibility, None)?;
