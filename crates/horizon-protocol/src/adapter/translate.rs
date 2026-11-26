@@ -259,7 +259,7 @@ pub fn clientbound(
             body
         }
         (State::Play, cb::LEVEL_CHUNK_WITH_LIGHT) => chunk(session, ids, payload)?,
-        (State::Play, cb::LIGHT_UPDATE) => light_update(payload)?,
+        (State::Play, cb::LIGHT_UPDATE) => light_update(session, payload)?,
         (State::Play, cb::UPDATE_ADVANCEMENTS) => {
             let _legacy = session.legacy_item_context();
             advancements(ids, payload)?
@@ -871,7 +871,11 @@ pub(super) fn chunk(session: &Session, ids: &'static Ids, payload: &[u8]) -> Res
         }
         None => false,
     });
-    let light = light(&mut r)?;
+    let light = if session.version.at_most(ServerVersion::V26_2) {
+        light(&mut r)?
+    } else {
+        crate::chunk::LightData::read(&mut r)?
+    };
     let (old_bits, new_bits) = ids.state_bits();
     let mut sections = Reader::new(&buffer);
     let mut out = Vec::new();
@@ -921,11 +925,15 @@ fn light(r: &mut Reader) -> Result<crate::chunk::LightData> {
     })
 }
 
-pub(super) fn light_update(payload: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn light_update(session: &Session, payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let x = r.varint()?;
     let z = r.varint()?;
-    let light = light(&mut r)?;
+    let light = if session.version.at_most(ServerVersion::V26_2) {
+        light(&mut r)?
+    } else {
+        crate::chunk::LightData::read(&mut r)?
+    };
     let mut w = Writer::new();
     play::LightUpdate::write(&play::LightUpdate { x, z, light }, &mut w);
     Ok(w.data)
