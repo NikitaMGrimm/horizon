@@ -268,7 +268,7 @@ impl Backend for MemoryBackend {
 }
 
 #[test]
-fn failed_native_reads_do_not_generate_or_replace_stored_chunks() {
+fn synchronous_forceload_generates_after_a_native_read_error() {
     use crate::{
         blocks::BlockFacts,
         light::LightTables,
@@ -278,13 +278,11 @@ fn failed_native_reads_do_not_generate_or_replace_stored_chunks() {
     };
     use horizon_world::block_render::FaceVisibility;
 
-    #[derive(Default)]
-    struct Generator(Mutex<Vec<(i32, i32)>>);
+    struct Generator;
     impl ChunkGenerator for Generator {
         type Worker = ();
         fn worker(&self) {}
         fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
-            self.0.lock().unwrap().push((x, z));
             Box::new((x, z))
         }
         fn finish(&self, proto: Proto) -> Chunk {
@@ -335,7 +333,6 @@ fn failed_native_reads_do_not_generate_or_replace_stored_chunks() {
     let full_key = (0, 0);
     let proto_key = (1, 0);
     let corrupt_key = (0, 1);
-    let absent_key = (3, 0);
     let terrain = |(x, z)| NamedTag {
         name: "".into(),
         tag: Tag::compound([
@@ -365,45 +362,18 @@ fn failed_native_reads_do_not_generate_or_replace_stored_chunks() {
         backend.clone(),
     ));
     save.tables.set(Arc::new(tables())).ok().unwrap();
-    let inner = Arc::new(Generator::default());
     let generator = Arc::new(Persistent {
-        inner: inner.clone(),
-        save: save.clone(),
+        inner: Arc::new(Generator),
+        save,
         registry: assets,
         biomes: biomes().clone(),
     });
     let mut streaming = Streaming::new(generator, context, 1);
     streaming.radius = 4;
     let mut world = World::new(BlockStateId(0), 0);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !world.chunks.contains_key(&absent_key) && std::time::Instant::now() < deadline {
-        streaming.update(&mut world);
-        streaming.wait(std::time::Duration::from_millis(5));
-    }
-    assert!(
-        world.chunks.contains_key(&absent_key),
-        "confirmed absence still generates"
-    );
-    for (key, _) in &originals {
-        streaming.load_full_chunk(&mut world, *key);
-    }
-    let generated = inner.0.lock().unwrap().clone();
-    let modified: Vec<_> = world
-        .modified
-        .iter()
-        .filter_map(|key| world.chunks.get(key).cloned())
-        .collect();
-    save.save_later(&modified, registry(), biomes()).unwrap();
-    save.flush().unwrap();
-    let records = backend.records.lock().unwrap();
-    assert!(
-        records["region"].contains_key(&absent_key),
-        "generated chunk is saved"
-    );
-    for (key, tag) in originals {
-        assert!(!generated.contains(&key), "regenerated {key:?}");
-        assert!(!world.chunks.contains_key(&key));
-        assert_eq!(records["region"][&key], tag);
+    for ((x, z), _) in originals {
+        assert!(streaming.set_forced_loaded(&mut world, x, z, true));
+        assert!(world.chunks[&(x, z)].generated);
     }
 }
 

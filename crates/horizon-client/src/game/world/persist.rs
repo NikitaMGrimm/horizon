@@ -2202,7 +2202,9 @@ impl Game<'_> {
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
-        if let Err(e) = self.save.save_entities_later(chunks) {
+        if let Err(e) = self.save.save_entities_later(chunks)
+            && !e.is::<horizon_client::save::StorageFailed>()
+        {
             log::warn!("Horizon: failed to save entities: {e}");
         }
         for (chunk, count) in counts {

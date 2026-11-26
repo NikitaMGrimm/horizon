@@ -1,12 +1,13 @@
-use crate::NativeBackend;
+use crate::{NativeBackend, Position, RecordAt, WorldHealth};
 use horizon_chunk_store::vfs::{RealVfs, SyncMode};
 use horizon_client_lib::{
     Result,
     save::{
-        Backend, BackendFactory, LevelShape, is_native_world, set_backend_factory,
-        validate_native_guard,
+        Backend, BackendChunk, BackendContext, BackendFactory, LevelShape, is_native_world,
+        set_backend_factory, validate_native_guard,
     },
 };
+use horizon_core::nbt::NamedTag;
 use std::{
     collections::HashMap,
     fs, io,
@@ -31,18 +32,63 @@ pub fn factory() -> BackendFactory {
 
 #[derive(Default)]
 struct Dimensions {
-    open: Mutex<HashMap<PathBuf, Weak<NativeBackend>>>,
+    open: Mutex<OpenStores>,
     closed: Condvar,
+}
+
+#[derive(Default)]
+struct OpenStores {
+    dimensions: HashMap<PathBuf, Weak<NativeBackend>>,
+    worlds: HashMap<PathBuf, Weak<WorldHealth>>,
+}
+
+struct DisabledDimension(Arc<WorldHealth>);
+
+impl DisabledDimension {
+    fn stopped<T>(&self) -> Result<T> {
+        Err(self.storage_failure().unwrap().to_owned().into())
+    }
+}
+
+impl Backend for DisabledDimension {
+    fn storage_failure(&self) -> Option<&str> {
+        self.0.failure.get().map(String::as_str)
+    }
+
+    fn load_chunk(&self, _: i32, _: i32, _: &BackendContext<'_>) -> Result<Option<BackendChunk>> {
+        self.stopped()
+    }
+
+    fn read_tag(&self, _: &str, _: i32, _: i32) -> Result<Option<NamedTag>> {
+        self.stopped()
+    }
+
+    fn write(&self, _: &str, _: &[RecordAt<'_>]) -> Result<()> {
+        self.stopped()
+    }
+
+    fn region_chunks(&self, _: i32, _: i32) -> Result<Vec<Position>> {
+        self.stopped()
+    }
 }
 
 pub(super) struct Lease {
     dimensions: Arc<Dimensions>,
+    world: PathBuf,
     root: PathBuf,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.dimensions.open.lock().unwrap().remove(&self.root);
+        let mut open = self.dimensions.open.lock().unwrap();
+        open.dimensions.remove(&self.root);
+        if open
+            .worlds
+            .get(&self.world)
+            .is_some_and(|world| world.strong_count() == 0)
+        {
+            open.worlds.remove(&self.world);
+        }
         self.dimensions.closed.notify_all();
     }
 }
@@ -66,7 +112,8 @@ impl Dimensions {
             };
         }
         validate_native_guard(world)?;
-        let root = native_dimension_path(world, root)?;
+        let canonical_world = fs::canonicalize(world)?;
+        let root = native_dimension_path(world, &canonical_world, root)?;
         let store = root.join(STORE_DIR);
         let mut open = self.open.lock().unwrap();
         match fs::symlink_metadata(&store) {
@@ -86,7 +133,7 @@ impl Dimensions {
                 .into());
             }
         }
-        while let Some(entry) = open.get(&root) {
+        while let Some(entry) = open.dimensions.get(&root) {
             if let Some(backend) = entry.upgrade() {
                 drop(open);
                 backend.check_shape(shape)?;
@@ -94,22 +141,38 @@ impl Dimensions {
             }
             open = self.closed.wait(open).unwrap();
         }
-        let mut backend =
-            NativeBackend::open(Arc::new(RealVfs::new(SyncMode::Full)), &store, shape)?;
+        open.worlds.retain(|_, health| health.strong_count() > 0);
+        let health = open
+            .worlds
+            .get(&canonical_world)
+            .and_then(Weak::upgrade)
+            .unwrap_or_default();
+        let _opening = health.publishing.lock().unwrap();
+        if health.failure.get().is_some() {
+            return Ok(Some(Arc::new(DisabledDimension(health.clone()))));
+        }
+        let mut backend = NativeBackend::open(
+            Arc::new(RealVfs::new(SyncMode::Full)),
+            &store,
+            shape,
+            health.clone(),
+        )?;
+        open.worlds
+            .insert(canonical_world.clone(), Arc::downgrade(&health));
         backend.lease = Some(Lease {
             dimensions: Arc::clone(self),
+            world: canonical_world,
             root: root.clone(),
         });
         let backend = Arc::new(backend);
-        open.insert(root, Arc::downgrade(&backend));
+        open.dimensions.insert(root, Arc::downgrade(&backend));
         Ok(Some(backend))
     }
 }
 
-fn native_dimension_path(world: &Path, root: &Path) -> Result<PathBuf> {
+fn native_dimension_path(world: &Path, canonical_world: &Path, root: &Path) -> Result<PathBuf> {
     let relative = root.strip_prefix(world)?;
-    let world = fs::canonicalize(world)?;
-    let mut path = world.clone();
+    let mut path = canonical_world.to_path_buf();
     for component in relative.components() {
         match component {
             Component::Normal(name) => {
@@ -128,7 +191,7 @@ fn native_dimension_path(world: &Path, root: &Path) -> Result<PathBuf> {
                 }
             }
             Component::CurDir => (),
-            Component::ParentDir if path != world => {
+            Component::ParentDir if path != canonical_world => {
                 path.pop();
             }
             _ => return Err(format!("{} is outside the native world", root.display()).into()),

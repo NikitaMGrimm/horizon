@@ -274,6 +274,7 @@ impl Game<'_> {
                 self.save
                     .save_later(&modified, self.pack.assets.registry, world_biomes!(self))
             })
+            && !e.is::<horizon_client::save::StorageFailed>()
         {
             log::warn!("Horizon: failed to save unloaded chunks: {e}");
         }

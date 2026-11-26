@@ -2761,11 +2761,28 @@ pub enum BackendChunk {
     Tag(NamedTag),
 }
 
+#[derive(Debug)]
+pub struct StorageFailed(String);
+
+impl std::fmt::Display for StorageFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StorageFailed {}
+
 /// Replace the region-file storage for a dimension (`region`, `entities`, and `poi`).
 /// `SaveDir` still owns its write queue, writer thread, pending records, POI merge, and
 /// NBT data fixes. `carrier_store`, `horizon-server prune`, the world upgrader, and
 /// `intern_saved_fluids` still assume region files; PR 5 will route those paths.
 pub trait Backend: Send + Sync {
+    /// The permanent storage failure for this open world, if any.
+    fn storage_failure(&self) -> Option<&str> {
+        None
+    }
+    /// A saved record was read but could not be interpreted by SaveDir.
+    fn fail_read(&self, _folder: &str, _x: i32, _z: i32, _error: &dyn std::fmt::Display) {}
     /// The saved chunk in native or complete NBT form, or `None` if absent.
     fn load_chunk(
         &self,
@@ -2881,7 +2898,14 @@ fn resolve_poi(
             .transpose()
         })
         .unwrap_or_else(|e| {
-            log::warn!("Horizon: could not read the poi record of chunk {x} {z}: {e}");
+            if let Some(backend) = backend
+                && backend.storage_failure().is_none()
+            {
+                backend.fail_read("poi", x, z, &e);
+            }
+            if backend.and_then(Backend::storage_failure).is_none() {
+                log::warn!("Horizon: could not read the poi record of chunk {x} {z}: {e}");
+            }
             None
         });
     let tag = match (encode_poi(chunk, tables, professions.as_deref()), old) {
@@ -3217,6 +3241,26 @@ impl SaveDir {
         Self::with_optional_backend(root, shape, Some(backend))
     }
 
+    pub fn storage_failure(&self) -> Option<&str> {
+        self.backend.as_deref().and_then(Backend::storage_failure)
+    }
+
+    pub fn check_storage(&self) -> Result<()> {
+        self.storage_failure()
+            .map_or(Ok(()), |error| Err(StorageFailed(error.to_owned()).into()))
+    }
+
+    fn report_read_failure(&self, folder: &str, x: i32, z: i32, error: &dyn std::fmt::Display) {
+        if let Some(backend) = &self.backend
+            && backend.storage_failure().is_none()
+        {
+            backend.fail_read(folder, x, z, error);
+        }
+        if self.storage_failure().is_none() {
+            crate::chunk_io::report_load_failure(&self.root, x, z, error);
+        }
+    }
+
     fn with_optional_backend(
         root: PathBuf,
         shape: LevelShape,
@@ -3499,7 +3543,7 @@ impl SaveDir {
         self.try_read_record_raw(folder, x, z).ok().flatten()
     }
     /// `read_record_raw`, telling a record that isn't there (`Ok(None)`) from a read that failed
-    /// (`Err`, already reported): the second may succeed on a later read.
+    /// (`Err`, already reported): the second may succeed on a later Anvil read.
     fn try_read_record_raw(
         &self,
         folder: &str,
@@ -3527,7 +3571,7 @@ impl SaveDir {
                 }
             })
             .map_err(|e| {
-                crate::chunk_io::report_load_failure(&self.root, x, z, &e);
+                self.report_read_failure(folder, x, z, &e);
             })
     }
     fn intern_record_fluids(&self, folder: &str, root: &NamedTag) {
@@ -3548,7 +3592,7 @@ impl SaveDir {
         match self.upgrade_record(Folder::of(folder), &mut record) {
             Ok(()) => Ok(Some(record)),
             Err(e) => {
-                crate::chunk_io::report_load_failure(&self.root, x, z, &e);
+                self.report_read_failure(folder, x, z, &e);
                 Err(())
             }
         }
@@ -3568,7 +3612,7 @@ impl SaveDir {
         self.try_load(x, z, registry, biomes).ok().flatten()
     }
     /// `load`, telling a chunk that isn't saved as a full chunk (`Ok(None)`) from a read that
-    /// failed (`Err`): a later read may succeed.
+    /// failed (`Err`): a later Anvil read may succeed.
     fn try_load(
         &self,
         x: i32,
@@ -3579,9 +3623,8 @@ impl SaveDir {
         let root = if let Some(backend) = &self.backend {
             match self
                 .backend_chunk(backend.as_ref(), x, z, registry, biomes, false)
-                .map_err(|e| {
-                    crate::chunk_io::report_load_failure(&self.root, x, z, &e);
-                })? {
+                .map_err(|e| self.report_read_failure("region", x, z, &e))?
+            {
                 Some(BackendChunk::Chunk(chunk)) => return Ok(Some(*chunk)),
                 Some(BackendChunk::Tag(root)) => root,
                 None => return Ok(None),
@@ -3598,12 +3641,7 @@ impl SaveDir {
             return Ok(None);
         };
         if self.backend.is_some() && (chunk.x, chunk.z) != (x, z) {
-            crate::chunk_io::report_load_failure(
-                &self.root,
-                x,
-                z,
-                &"invalid native chunk coordinates",
-            );
+            self.report_read_failure("region", x, z, &"invalid native chunk coordinates");
             return Err(());
         }
         load_light(&root.tag, &mut chunk, self.shape.sky_light);
@@ -3655,6 +3693,7 @@ impl SaveDir {
         match &self.backend {
             Some(backend) => self
                 .backend_chunk(backend.as_ref(), x, z, registry, biomes, true)
+                .inspect_err(|e| self.report_read_failure("region", x, z, e))
                 .ok()?,
             None => self.far_record(x, z).map(BackendChunk::Tag),
         }
@@ -3692,31 +3731,16 @@ impl SaveDir {
     ) -> Option<SavedProto> {
         let root = self.read_record("region", x, z)?;
         let tables = self.tables.get().map(|t| &**t);
-        decode_proto(&root, registry, biomes, tables, self.shape.column())
-    }
-
-    fn try_load_native_proto(
-        &self,
-        x: i32,
-        z: i32,
-        registry: &BlockRegistry,
-        biomes: &Biomes,
-    ) -> std::result::Result<Option<SavedProto>, ()> {
-        let Some(root) = self.try_read_record("region", x, z)? else {
-            return Ok(None);
-        };
-        let tables = self.tables.get().map(|t| &**t);
-        decode_proto(&root, registry, biomes, tables, self.shape.column())
-            .filter(|proto| (proto.column.x, proto.column.z) == (x, z))
-            .map(Some)
-            .ok_or_else(|| {
-                crate::chunk_io::report_load_failure(
-                    &self.root,
-                    x,
-                    z,
-                    &"invalid native proto chunk",
-                );
-            })
+        let proto = decode_proto(&root, registry, biomes, tables, self.shape.column());
+        if self.backend.is_some()
+            && proto
+                .as_ref()
+                .is_some_and(|saved| (saved.column.x, saved.column.z) != (x, z))
+        {
+            self.report_read_failure("region", x, z, &"invalid native proto coordinates");
+            return None;
+        }
+        proto
     }
     /// Queue proto chunks for the writer thread; loads see them meanwhile.
     pub fn save_protos(
@@ -3747,13 +3771,15 @@ impl SaveDir {
     }
     /// Entities saved for a chunk in `entities/` (an old chunk's own list: [`Self::load`]).
     pub fn load_entities(&self, x: i32, z: i32) -> Vec<Tag> {
-        let mut out = Vec::new();
-        if let Some(root) = self.read_record("entities", x, z)
-            && let Some(Tag::List(list)) = root.tag.get("Entities")
-        {
-            out.extend(list.iter().cloned());
+        if let Some(root) = self.read_record("entities", x, z) {
+            if let Some(Tag::List(list)) = root.tag.get("Entities") {
+                return list.clone();
+            }
+            if self.backend.is_some() {
+                self.report_read_failure("entities", x, z, &"invalid saved entity list");
+            }
         }
-        out
+        Vec::new()
     }
     /// Write `chunks` into their region files and wait until they are on disk.
     pub fn save(
@@ -6135,10 +6161,16 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         let save = self.save.clone();
         self.inner.set_saved_starts(Arc::new(move |pos| {
             let root = save.raw_chunk(pos.x, pos.z)?;
-            match root.tag.get("structures")?.get("starts")? {
-                Tag::Compound(starts) => Some(starts.clone()),
-                _ => None,
+            let structures = root.tag.get("structures")?;
+            if matches!(structures, Tag::Compound(_))
+                && let Tag::Compound(starts) = structures.get("starts")?
+            {
+                return Some(starts.clone());
             }
+            if save.backend.is_some() {
+                save.report_read_failure("region", pos.x, pos.z, &"invalid saved structure starts");
+            }
+            None
         }));
         self.inner.worker()
     }
@@ -6166,31 +6198,15 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         })
     }
     fn load(&self, x: i32, z: i32) -> Option<Chunk> {
-        self.try_load(x, z).ok().flatten()
-    }
-    fn try_load(
-        &self,
-        x: i32,
-        z: i32,
-    ) -> std::result::Result<Option<Chunk>, crate::streaming::ChunkLoadFailed> {
         self.save
             .tables
             .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
-        let mut chunk = match self
-            .save
-            .try_load(x, z, self.registry.registry, &self.biomes)
-        {
-            Ok(Some(chunk)) => chunk,
-            Err(()) if self.save.backend.is_some() => {
-                return Err(crate::streaming::ChunkLoadFailed);
-            }
-            _ => return Ok(None),
-        };
+        let mut chunk = self.save.load(x, z, self.registry.registry, &self.biomes)?;
         for s in &mut chunk.sections {
             Arc::make_mut(s).compact();
         }
         chunk.entities.extend(self.save.load_entities(x, z));
-        Ok(Some(chunk))
+        Some(chunk)
     }
     fn lod_surface(&self, worker: &mut G::Worker, x: i32, z: i32) -> Option<crate::lod::Surface> {
         // Resident/visited summaries override this procedural fallback in the LOD cache.
@@ -6217,25 +6233,6 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             self.inner.restore_proto(&mut proto, saved);
         }
         proto
-    }
-    fn try_proto(
-        &self,
-        worker: &mut G::Worker,
-        x: i32,
-        z: i32,
-    ) -> std::result::Result<crate::streaming::Proto, crate::streaming::ChunkLoadFailed> {
-        if self.save.backend.is_none() {
-            return Ok(self.proto(worker, x, z));
-        }
-        let saved = self
-            .save
-            .try_load_native_proto(x, z, self.registry.registry, &self.biomes)
-            .map_err(|()| crate::streaming::ChunkLoadFailed)?;
-        let mut proto = self.inner.proto(worker, x, z);
-        if let Some(saved) = saved {
-            self.inner.restore_proto(&mut proto, saved);
-        }
-        Ok(proto)
     }
     fn is_decorated(&self, proto: &crate::streaming::Proto) -> bool {
         self.inner.is_decorated(proto)
@@ -6275,6 +6272,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         if let Err(e) = self
             .save
             .save_protos(saved, self.registry.registry, &self.biomes)
+            && !e.is::<StorageFailed>()
         {
             log::warn!("Horizon: failed to save proto chunks: {e}");
         }
@@ -6289,7 +6287,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             .save
             .save_later(&[Arc::new(chunk)], self.registry.registry, &self.biomes)
             .and_then(|_| self.save.save_entities_later(vec![(key, entities)]));
-        if let Err(e) = saved {
+        if let Err(e) = saved
+            && !e.is::<StorageFailed>()
+        {
             log::warn!("Horizon: failed to save chunk {} {}: {e}", key.0, key.1);
         }
     }

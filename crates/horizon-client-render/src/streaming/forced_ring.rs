@@ -115,7 +115,6 @@ mod tests {
             ranges: ranges(&forced),
             world: &world,
             generating: &generating,
-            load_failed: &FxHashSet::default(),
             protos: &protos,
             finishing: &finishing,
             decorates: true,

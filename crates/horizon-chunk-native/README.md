@@ -30,10 +30,12 @@ an interruption between commits, a native base ignores the old stamp; deletion a
 reads ignore the part key entirely. Cleanup rides on the next batch's sync. If that batch
 writes a new delta at the same position, the delta wins; if it replaces the base again,
 cleanup waits. After a reopen, the next base write to that position queues cleanup again.
-Only a durable write can seed the tracker. A store write, sync or maintenance error clears
-the tracker and stops all further backend operations until the last SaveDir closes and
-the store is reopened. An encode failure writes nothing, forgets the batch's reservations
-and allows a later write.
+Only a durable write can seed the tracker. An encode failure writes nothing, forgets the
+batch's reservations and allows a later write.
+
+A native read error is not an absent record: like a store write, sync or maintenance error,
+it disables storage for every dimension until the world is closed and reopened. Streaming can
+still generate chunks in memory, but neither it nor a save can publish replacement records.
 
 Each successful batch runs a maintenance pass with a 1 MiB relocation budget, plus at
 most one record beyond that budget. Pending relocations sync with the next batch or on

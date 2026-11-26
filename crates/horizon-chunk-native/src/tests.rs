@@ -1,19 +1,31 @@
 use super::*;
 use horizon_assets::resource_source::ResourceRoot;
-use horizon_chunk_store::sim::{Crash, FaultPlan, Op, Rng, SimVfs};
+use horizon_chunk_store::{
+    sim::{Crash, FaultPlan, Op, Rng, SimVfs},
+    vfs::{RealVfs, SyncMode},
+};
 use horizon_client_lib::{
+    assets::{Assets, Properties},
     biome::Biomes,
     block_entities::BlockEntities,
     chunk::{Chunk, SavedProto, set_block_states},
     containers::BlockEntity,
     items::ItemStack,
-    save::{self, SaveDir},
+    save::{self, Persistent, SaveDir},
+    streaming::{ChunkGenerator, Proto},
 };
-use horizon_core::nbt::{Limits, Tag, write_named};
-use horizon_world::registry::BlockRegistry;
+use horizon_core::{
+    nbt::{Limits, Tag, write_named},
+    position::ChunkPos,
+};
+use horizon_world::{
+    DATA_VERSION,
+    registry::{BlockRegistry, BlockStateId},
+    worldgen::generator::SavedStructureStarts,
+};
 use std::{
     fs,
-    sync::mpsc,
+    sync::{atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -30,9 +42,9 @@ fn root() -> &'static Path {
     Path::new("world/chunks.horizon")
 }
 
-fn context() -> BackendContext<'static> {
+fn fixture_tables() -> &'static (BlockRegistry, Arc<Biomes>) {
     static TABLES: OnceLock<(BlockRegistry, Arc<Biomes>)> = OnceLock::new();
-    let (registry, biomes) = TABLES.get_or_init(|| {
+    TABLES.get_or_init(|| {
         let facts = br#"{"states":[
             ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
             ["minecraft:stone",false,false,"",{"id":"minecraft:stone"}],
@@ -49,7 +61,11 @@ fn context() -> BackendContext<'static> {
             registry,
             Arc::new(Biomes::load_for_server(&resources).unwrap()),
         )
-    });
+    })
+}
+
+fn context() -> BackendContext<'static> {
+    let (registry, biomes) = fixture_tables();
     BackendContext {
         registry,
         biomes,
@@ -80,7 +96,7 @@ fn change(chunk: &mut Chunk, time: i64) {
 }
 
 fn open(vfs: Arc<dyn Vfs>) -> NativeBackend {
-    NativeBackend::open(vfs, root(), SHAPE).unwrap()
+    NativeBackend::open(vfs, root(), SHAPE, Arc::default()).unwrap()
 }
 
 fn write_chunk(backend: &dyn Backend, chunk: &Chunk) -> Result<()> {
@@ -251,7 +267,7 @@ fn native_world_savedir_round_trip_and_simultaneous_open() {
     change(&mut second, 23);
     let second = Arc::new(second);
     let context = context();
-    let biomes = Arc::new(context.biomes.clone());
+    let biomes = fixture_tables().1.clone();
     let load = |directory: &SaveDir, expected: &Chunk| {
         let actual = directory
             .load(expected.x, expected.z, context.registry, &biomes)
@@ -514,6 +530,279 @@ fn write_and_sync_faults_latch_and_reopen_on_the_durable_base() {
     }
 }
 
+#[derive(Default)]
+struct StartsProbe(OnceLock<Arc<SavedStructureStarts>>);
+
+impl ChunkGenerator for StartsProbe {
+    type Worker = ();
+
+    fn worker(&self) {}
+
+    fn set_saved_starts(&self, source: Arc<SavedStructureStarts>) {
+        self.0.set(source).ok().unwrap();
+    }
+
+    fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+        Box::new((x, z))
+    }
+
+    fn finish(&self, proto: Proto) -> Chunk {
+        let (x, z) = *proto.downcast::<Position>().unwrap();
+        Chunk::with_layout(x, z, SHAPE.column())
+    }
+}
+
+fn assert_read_failure_preserves_autosave_records(
+    trigger: impl FnOnce(&SaveDir, &StartsProbe),
+    operation: &str,
+) {
+    let vfs = Arc::new(SimVfs::new());
+    let backend = Arc::new(open(vfs.clone()));
+    let save = Arc::new(SaveDir::with_backend(
+        "world".into(),
+        SHAPE,
+        backend.clone(),
+    ));
+    let context = context();
+    let biomes = Arc::new(context.biomes.clone());
+    let inner = Arc::new(StartsProbe::default());
+    let generator = Persistent {
+        inner: inner.clone(),
+        save: save.clone(),
+        registry: Arc::new(Assets {
+            registry: context.registry,
+            properties: Properties::for_tests(&[
+                (true, false, false, false),
+                (false, false, true, true),
+                (false, false, true, true),
+            ]),
+            material_states: [BlockStateId(0); 6],
+            blocks_fluid_flow: Default::default(),
+        }),
+        biomes: biomes.clone(),
+    };
+    generator.worker();
+    let mut target = pair_with_delta(&backend, TARGET, 1);
+    Arc::make_mut(target.saved.as_mut().unwrap()).root.insert(
+        "structures".into(),
+        Tag::compound([(
+            "starts",
+            Tag::compound([(
+                "minecraft:village",
+                Tag::compound([("references", Tag::Int(1))]),
+            )]),
+        )]),
+    );
+    write_chunk(backend.as_ref(), &target).unwrap();
+    let anchor = chunk(ANCHOR, 3);
+    write_chunk(backend.as_ref(), &anchor).unwrap();
+    let mob = Tag::compound([("id", Tag::String("minecraft:pig".into()))]);
+    save.save_entities(vec![(TARGET, vec![mob.clone()])])
+        .unwrap();
+    let poi = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([("DataVersion", Tag::Int(DATA_VERSION))]),
+    };
+    backend
+        .write("poi", &[(TARGET, BackendRecord::Tag(&poi))])
+        .unwrap();
+    let starts = inner.0.get().unwrap();
+    assert!(
+        starts(ChunkPos::new(TARGET.0, TARGET.1))
+            .unwrap()
+            .contains_key(&"minecraft:village".into())
+    );
+    assert_eq!(save.load_entities(TARGET.0, TARGET.1), [mob]);
+    assert!(save.load(30, 30, context.registry, &biomes).is_none());
+    assert!(
+        save.storage_failure().is_none(),
+        "a missing record must not latch"
+    );
+    let keys = [
+        Key::chunk(TARGET.0, TARGET.1),
+        part(TARGET),
+        Key::chunk(ANCHOR.0, ANCHOR.1),
+        Key::new(KIND_ENTITIES, TARGET.0, TARGET.1),
+        Key::new(KIND_POI, TARGET.0, TARGET.1),
+    ];
+    let records = |backend: &NativeBackend| keys.map(|key| backend.store.read(key).unwrap());
+    let originals = records(&backend);
+    assert!(originals.iter().all(Option::is_some));
+
+    let replacements = [Arc::new(chunk(TARGET, 8)), Arc::new(chunk(ANCHOR, 9))];
+    let queue_autosave = || {
+        (
+            save.save_later(&replacements, context.registry, &biomes),
+            save.save_entities_later(vec![(TARGET, Vec::new())]),
+        )
+    };
+    let writer = backend.writer.lock().unwrap();
+    save.save_later(&replacements[1..], context.registry, &biomes)
+        .unwrap();
+    vfs.set_faults(FaultPlan {
+        ops: Op::Read.bit(),
+        nth: 1,
+        repeat: 1,
+        ..FaultPlan::NONE
+    });
+    trigger(&save, &inner);
+    assert_eq!(vfs.faults_injected(), 1);
+    vfs.set_faults(FaultPlan::NONE);
+    drop(writer);
+    let flushed = save.flush();
+    assert!(
+        records(&backend) == originals,
+        "{operation} let autosave replace a record"
+    );
+    assert!(flushed.is_err());
+    let failure = save.storage_failure().unwrap();
+    assert!(failure.contains(operation), "{failure}");
+    for folder in ["region", "entities", "poi"] {
+        assert!(
+            backend
+                .write(folder, &[(TARGET, BackendRecord::Delete)])
+                .is_err()
+        );
+    }
+    assert_eq!(save.storage_failure(), Some(failure));
+
+    let (chunks, entities) = queue_autosave();
+    assert!(chunks.unwrap_err().is::<save::StorageFailed>());
+    assert!(entities.unwrap_err().is::<save::StorageFailed>());
+    drop(generator);
+    drop(inner);
+    drop(save);
+    drop(backend);
+    let reopened = open(vfs);
+    assert_eq!(records(&reopened), originals);
+    assert!(reopened.storage_failure().is_none());
+    write_chunk(&reopened, &replacements[0]).unwrap();
+}
+
+#[test]
+fn native_table_mismatch_stops_writes() {
+    let backend = open(Arc::new(SimVfs::new()));
+    write_chunk(&backend, &chunk(TARGET, 1)).unwrap();
+    let (registry, _) = BlockRegistry::from_facts_json_bytes(
+        br#"{
+        "states":[["minecraft:air",true,false,"",{"id":"minecraft:air"}]],
+        "defaults":{"minecraft:air":0}
+    }"#,
+    )
+    .unwrap();
+    let context = BackendContext {
+        registry: &registry,
+        ..context()
+    };
+    assert!(backend.load_chunk(TARGET.0, TARGET.1, &context).is_err());
+    assert!(
+        backend
+            .storage_failure()
+            .unwrap()
+            .contains("block state table mismatch")
+    );
+    assert!(
+        backend
+            .write("region", &[(TARGET, BackendRecord::Delete)])
+            .is_err()
+    );
+}
+
+#[test]
+fn failed_entity_read_cannot_delete_the_record_during_autosave_or_close() {
+    assert_read_failure_preserves_autosave_records(
+        |save, _| {
+            assert!(save.load_entities(TARGET.0, TARGET.1).is_empty());
+        },
+        "read entities",
+    );
+}
+
+#[test]
+fn failed_structure_start_read_cannot_save_fallback_terrain_during_autosave_or_close() {
+    assert_read_failure_preserves_autosave_records(
+        |_, probe| {
+            assert!(probe.0.get().unwrap()(ChunkPos::new(TARGET.0, TARGET.1)).is_none());
+        },
+        "read region",
+    );
+}
+
+#[test]
+fn failed_chunk_read_cannot_save_regenerated_terrain_during_autosave_or_close() {
+    assert_read_failure_preserves_autosave_records(
+        |save, _| {
+            let ctx = context();
+            assert!(
+                save.load(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                    .is_none()
+            );
+        },
+        "load chunk",
+    );
+}
+
+#[test]
+fn corrupt_record_checksum_latches_all_dimensions_until_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    save::Level::default().write_new_native(world).unwrap();
+    let native = factory();
+    let open_dim = |dim, shape| {
+        native(world, &save::dimension_dir(world, dim), shape)
+            .unwrap()
+            .unwrap()
+    };
+    let overworld = save::dimension_dir(world, "minecraft:overworld");
+    let key = Key::new(KIND_ENTITIES, TARGET.0, TARGET.1);
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::Int(5),
+    };
+    let mut bytes = encode_tag(&tag, Codec::None).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    {
+        let store = SectorStore::open(
+            Arc::new(RealVfs::new(SyncMode::Full)),
+            &overworld.join(STORE_DIR),
+            SectorOptions::default(),
+        )
+        .unwrap();
+        store.write(&[(key, Some(&bytes))]).unwrap();
+        store.sync().unwrap();
+    }
+    let overworld = open_dim("minecraft:overworld", SHAPE);
+    let nether = open_dim("minecraft:the_nether", LevelShape::NETHER);
+    assert!(overworld.read_tag("entities", TARGET.0, TARGET.1).is_err());
+    assert!(overworld.storage_failure().unwrap().contains("checksum"));
+    assert_eq!(nether.storage_failure(), overworld.storage_failure());
+    assert!(
+        nether
+            .write("entities", &[(TARGET, BackendRecord::Tag(&tag))])
+            .is_err()
+    );
+    let end = open_dim("minecraft:the_end", SHAPE);
+    assert_eq!(end.storage_failure(), overworld.storage_failure());
+    assert!(
+        !save::dimension_dir(world, "minecraft:the_end")
+            .join(STORE_DIR)
+            .exists()
+    );
+    drop(overworld);
+    drop(nether);
+    assert!(
+        open_dim("minecraft:overworld", SHAPE)
+            .storage_failure()
+            .is_some()
+    );
+    drop(end);
+    let reopened = open_dim("minecraft:the_nether", LevelShape::NETHER);
+    assert!(reopened.storage_failure().is_none());
+    reopened
+        .write("entities", &[(TARGET, BackendRecord::Tag(&tag))])
+        .unwrap();
+}
+
 #[test]
 fn batches_reclaim_space_without_an_explicit_maintenance_call() {
     let vfs = Arc::new(SimVfs::new());
@@ -646,15 +935,21 @@ fn seeded_power_cuts_preserve_acknowledged_records_and_never_mix_versions() {
     let replacement = chunk(TARGET, 91);
     let proto = proto(replacement.clone());
     let mut payload = Rng::new(92);
-    let large = NamedTag {
+    let mut large_record = |(x, z)| NamedTag {
         name: "".into(),
-        tag: Tag::ByteArray((0..16_384).map(|_| payload.next_u64() as u8).collect()),
+        tag: Tag::compound([
+            ("xPos", Tag::Int(x)),
+            ("zPos", Tag::Int(z)),
+            (
+                "payload",
+                Tag::ByteArray((0..16_384).map(|_| payload.next_u64() as u8).collect()),
+            ),
+        ]),
     };
+    let hole = large_record(HOLE);
+    let large = large_record(RELOCATED);
     let large_export = Export::Tag(bytes(&large));
-    let inserted = NamedTag {
-        name: "".into(),
-        tag: Tag::ByteArray((0..16_384).map(|_| payload.next_u64() as u8).collect()),
-    };
+    let inserted = large_record(INSERTED);
     let inserted_export = Export::Tag(bytes(&inserted));
     let mut acknowledged = [0; 4];
     let mut interrupted = [0; 4];
@@ -691,7 +986,7 @@ fn seeded_power_cuts_preserve_acknowledged_records_and_never_mix_versions() {
             .write(
                 "region",
                 &[
-                    (HOLE, BackendRecord::Tag(&large)),
+                    (HOLE, BackendRecord::Tag(&hole)),
                     (RELOCATED, BackendRecord::Tag(&large)),
                 ],
             )

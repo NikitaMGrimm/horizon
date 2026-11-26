@@ -42,6 +42,7 @@ impl SaveDir {
         records: Vec<((i32, i32), Record)>,
         wait: bool,
     ) -> Result<()> {
+        self.check_storage()?;
         if !records.is_empty() {
             let mut batch = Vec::with_capacity(records.len());
             {
@@ -144,12 +145,18 @@ impl SaveDir {
                     write_region_records(&root, cache, folder, backend.as_deref(), &records);
                 if let Err(e) = &result {
                     let message = format!("failed to write {folder} files: {e}");
-                    log::warn!("Horizon: {message}");
-                    *outstanding.error.lock().unwrap() = Some(message);
-                    // `reportChunkSaveFailure` for each chunk of the batch.
-                    for (k, _, _) in &batch {
-                        crate::chunk_io::report_save_failure(&root, k.0, k.1, e);
+                    if backend
+                        .as_deref()
+                        .and_then(Backend::storage_failure)
+                        .is_none()
+                    {
+                        log::warn!("Horizon: {message}");
+                        // `reportChunkSaveFailure` for each chunk of the batch.
+                        for (k, _, _) in &batch {
+                            crate::chunk_io::report_save_failure(&root, k.0, k.1, e);
+                        }
                     }
+                    *outstanding.error.lock().unwrap() = Some(message);
                 }
                 // Keep failed snapshots readable; never report them as durable.
                 if result.is_ok()
@@ -221,6 +228,7 @@ impl SaveDir {
         Ok(*count == 0)
     }
     fn write_result(&self) -> Result<()> {
+        self.check_storage()?;
         match &*self
             .outstanding
             .error

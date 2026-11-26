@@ -90,10 +90,6 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     fn load(&self, _x: i32, _z: i32) -> Option<Chunk> {
         None
     }
-    /// A failed read is not a missing chunk: streaming must not generate over it.
-    fn try_load(&self, x: i32, z: i32) -> Result<Option<Chunk>, ChunkLoadFailed> {
-        Ok(self.load(x, z))
-    }
     /// What a loaded chunk needs from the generator before the game uses it,
     /// on the worker that loaded it.
     fn prepare_loaded(&self, _worker: &mut Self::Worker, _chunk: &Chunk) {}
@@ -109,14 +105,6 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     /// chunks saved them, and a start is read back from there when it is needed.
     fn forget_kept_starts(&self) {}
     fn proto(&self, worker: &mut Self::Worker, x: i32, z: i32) -> Proto;
-    fn try_proto(
-        &self,
-        worker: &mut Self::Worker,
-        x: i32,
-        z: i32,
-    ) -> Result<Proto, ChunkLoadFailed> {
-        Ok(self.proto(worker, x, z))
-    }
     fn decorates(&self) -> bool {
         false
     }
@@ -325,13 +313,8 @@ pub struct FinalWrites {
     blocks: Vec<([i32; 3], u32)>,
     block_entities: Vec<((i32, i32, i32), crate::chunk::block_entity::BlockEntity)>,
 }
-/// The generator reported a storage read failure.
-#[derive(Debug)]
-pub struct ChunkLoadFailed;
-
 pub enum Done {
     Generated(Chunk),
-    LoadFailed(i32, i32),
     /// A proto chunk, and whether it was decorated (loaded so from the save).
     Proto(i32, i32, Proto, bool),
     /// A decorated region, the region indices of its final chunks and what
@@ -897,7 +880,6 @@ pub struct Streaming {
     /// The centre and radius the sweep was last reset for.
     scan_area: ((i32, i32), i32),
     generating: FxHashSet<(i32, i32)>,
-    load_failed: FxHashSet<(i32, i32)>,
     generation_scan: GenerationScan,
     /// Proto chunks: `None` while checked out to a decoration or save job.
     protos: FxHashMap<(i32, i32), Option<Proto>>,
@@ -1130,7 +1112,6 @@ struct GenerationInputs<'a> {
     ranges: Ranges<'a>,
     world: &'a World,
     generating: &'a FxHashSet<(i32, i32)>,
-    load_failed: &'a FxHashSet<(i32, i32)>,
     protos: &'a FxHashMap<(i32, i32), Option<Proto>>,
     finishing: &'a FxHashSet<(i32, i32)>,
     decorates: bool,
@@ -1155,7 +1136,6 @@ impl GenerationScan {
         let missing = |&(_, x, z): &(i64, i32, i32)| {
             !input.world.chunks.contains_key(&(x, z))
                 && !input.generating.contains(&(x, z))
-                && !input.load_failed.contains(&(x, z))
                 && !input.protos.contains_key(&(x, z))
                 && !input.finishing.contains(&(x, z))
         };
@@ -1202,7 +1182,12 @@ impl GenerationScan {
                     x1 = x1.max(next_x1);
                 }
                 for x in x0..=x1 {
-                    if !input.ranges.requested(x, z, input.decorates) || !missing(&(0, x, z)) {
+                    if !input.ranges.requested(x, z, input.decorates)
+                        || input.world.chunks.contains_key(&(x, z))
+                        || input.generating.contains(&(x, z))
+                        || input.protos.contains_key(&(x, z))
+                        || input.finishing.contains(&(x, z))
+                    {
                         continue;
                     }
                     wanted.push((input.ranges.priority(x, z), x, z));
@@ -1220,7 +1205,11 @@ impl GenerationScan {
                 for dz in -reach..=reach {
                     for dx in -reach..=reach {
                         let (x, z) = (fx + dx, fz + dz);
-                        if !missing(&(0, x, z)) {
+                        if input.world.chunks.contains_key(&(x, z))
+                            || input.generating.contains(&(x, z))
+                            || input.protos.contains_key(&(x, z))
+                            || input.finishing.contains(&(x, z))
+                        {
                             continue;
                         }
                         wanted.push((input.ranges.priority(x, z), x, z));
@@ -1394,19 +1383,16 @@ impl<G: ChunkGenerator> Jobs<G> {
             mesh_scratch,
         } = local;
         let done = match job {
-            Job::Generate(x, z) => match generator.try_load(x, z) {
-                Ok(Some(chunk)) => {
+            Job::Generate(x, z) => match generator.load(x, z) {
+                Some(chunk) => {
                     generator.prepare_loaded(&mut *worker, &chunk);
                     Done::Generated(chunk)
                 }
-                Ok(None) => match generator.try_proto(&mut *worker, x, z) {
-                    Ok(proto) => {
-                        let decorated = generator.is_decorated(&proto);
-                        Done::Proto(x, z, proto, decorated)
-                    }
-                    Err(ChunkLoadFailed) => Done::LoadFailed(x, z),
-                },
-                Err(ChunkLoadFailed) => Done::LoadFailed(x, z),
+                None => {
+                    let proto = generator.proto(&mut *worker, x, z);
+                    let decorated = generator.is_decorated(&proto);
+                    Done::Proto(x, z, proto, decorated)
+                }
             },
             Job::Decorate(x, z, mut region, finals) => {
                 // The final chunks' proto chunks, made here: a
@@ -1562,7 +1548,6 @@ impl Streaming {
             scan_age: 0,
             scan_area: ((i32::MIN, i32::MIN), i32::MIN),
             generating: Default::default(),
-            load_failed: Default::default(),
             generation_scan: GenerationScan::default(),
             protos: Default::default(),
             light_views: Default::default(),
@@ -2217,10 +2202,6 @@ impl Streaming {
             .or_else(|| resume.received.pop_front())
         {
             match done {
-                Done::LoadFailed(x, z) => {
-                    self.generating.remove(&(x, z));
-                    self.load_failed.insert((x, z));
-                }
                 Done::Proto(x, z, proto, decorated) => {
                     self.generation_scan.exhausted = false;
                     self.generating.remove(&(x, z));
@@ -2798,7 +2779,6 @@ impl Streaming {
             },
             world,
             generating: &self.generating,
-            load_failed: &self.load_failed,
             protos: &self.protos,
             finishing: &self.finishing,
             decorates: self.decorates,
@@ -3142,16 +3122,6 @@ impl Streaming {
     /// Pump Horizon's generation and disk reads for a requested column.
     fn wait_for_full_chunk(&mut self, world: &mut World, key: (i32, i32)) {
         while !world.chunks.contains_key(&key) {
-            let (_, reach) = Ranges::margins(self.decorates);
-            if self.load_failed.contains(&key)
-                || self.protos.contains_key(&key)
-                    && (-reach..=reach).any(|dz| {
-                        (-reach..=reach)
-                            .any(|dx| self.load_failed.contains(&(key.0 + dx, key.1 + dz)))
-                    })
-            {
-                return;
-            }
             assert!(!self.paused, "chunk load before streaming started");
             assert!(
                 !self
@@ -5658,7 +5628,6 @@ mod tests {
         extra: Vec<((i32, i32), i32)>,
         forced: HashSet<(i32, i32)>,
         generating: FxHashSet<(i32, i32)>,
-        load_failed: FxHashSet<(i32, i32)>,
         protos: FxHashMap<(i32, i32), Option<Proto>>,
         finishing: FxHashSet<(i32, i32)>,
         decorates: bool,
@@ -5673,7 +5642,6 @@ mod tests {
                 extra: Vec::new(),
                 forced: HashSet::new(),
                 generating: Default::default(),
-                load_failed: Default::default(),
                 protos: Default::default(),
                 finishing: Default::default(),
                 decorates,
@@ -5693,7 +5661,6 @@ mod tests {
                 },
                 world: &self.world,
                 generating: &self.generating,
-                load_failed: &self.load_failed,
                 protos: &self.protos,
                 finishing: &self.finishing,
                 decorates: self.decorates,

@@ -1469,7 +1469,7 @@ impl Game<'_> {
     /// into the level (`/data`) and both its files (`playerdata::save_owner`),
     /// anyone else into their own file.
     pub(super) fn save_guest(&mut self, guest: &mut horizon_client::lan::guest::Guest) {
-        if !guest.participates_in_player_simulation() {
+        if !guest.participates_in_player_simulation() || self.save.storage_failure().is_some() {
             return;
         }
         // A proxy released this record to another server, which now owns saving it.

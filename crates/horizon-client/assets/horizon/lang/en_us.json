@@ -1,4 +1,6 @@
 {
+  "horizon.storage.failed": "World storage failed",
+  "horizon.storage.reopen": "World saves are disabled until you reopen the world.",
   "horizon.no_resources.title": "No prepared game files",
   "horizon.no_resources.prepare": "Prepare them with horizon-prepare --prepare, or pass --resources <folder>.",
   "horizon.no_resources.looked_in": "No prepared game files in %s",

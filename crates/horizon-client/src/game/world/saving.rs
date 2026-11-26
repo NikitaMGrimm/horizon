@@ -144,6 +144,7 @@ impl Game<'_> {
         all: bool,
         reply: std::sync::mpsc::Sender<String>,
     ) -> Result<()> {
+        self.save.check_storage()?;
         if self.pending_save.is_some() {
             return Err("a world save is already in progress".into());
         }
@@ -173,7 +174,10 @@ impl Game<'_> {
         let Some(mut save) = self.pending_save.take() else {
             return Ok(false);
         };
-        let result = (|| -> Result<bool> {
+        let mut result = (|| -> Result<bool> {
+            if !matches!(save.stage, Stage::Server | Stage::Quit) {
+                self.save.check_storage()?;
+            }
             match &mut save.stage {
                 Stage::Quit => Ok(true),
                 Stage::Server => {
@@ -268,6 +272,14 @@ impl Game<'_> {
                 }
             }
         })();
+        if let Err(error) = &result
+            && save.close
+            && !matches!(save.stage, Stage::Server | Stage::Quit)
+            && error.is::<horizon_client::save::StorageFailed>()
+        {
+            self.save.flush().ok();
+            result = Ok(true);
+        }
         match result {
             Ok(true) => {
                 if let Some(reply) = save.reply.take() {
