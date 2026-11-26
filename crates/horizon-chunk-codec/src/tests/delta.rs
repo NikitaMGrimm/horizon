@@ -37,6 +37,26 @@ fn assert_export(expected: &Chunk, actual: &Chunk) {
 }
 
 #[test]
+fn repeated_full_and_delta_saves_keep_revised_block_entity_nbt() {
+    let mut chunk = dense_chunk();
+    let entities = std::mem::take(&mut chunk.block_entities);
+    chunk.set_revised_block_entities(entities, [Some(1)]);
+    let writer = ChunkCodec::new(context(), Codec::None).unwrap();
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let base = save_base(&mut tracker, &chunk);
+    for _ in 0..3 {
+        let full_record = writer.encode_chunk(&chunk, None).unwrap();
+        assert_export(&chunk, &full(&writer, &full_record));
+        let delta = tracker.encode(&chunk, None).unwrap();
+        let decoded = writer
+            .decode_with_delta(&base, Some(take_delta(&delta)))
+            .unwrap();
+        assert_export(&chunk, &decoded);
+        tracker.confirm_durable(delta);
+    }
+}
+
+#[test]
 fn delta_round_trip_replaces_blocks_biomes_light_and_rest() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let reader = ChunkCodec::new(context(), Codec::default()).unwrap();
