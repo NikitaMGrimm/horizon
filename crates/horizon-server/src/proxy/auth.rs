@@ -3,7 +3,8 @@
 //! lan/conn.rs, without a connection to the account service's other endpoints).
 
 use super::wire::{
-    Connection, RsaPrivateKey, login, offline_uuid, random_bytes, server_hash, translated_json,
+    Connection, KeyExchange, KeySide, OPTION_ENCRYPTION, PROTOCOL_VERSION, Peer, SessionInfo,
+    SessionKeys, login, offline_uuid, public_key_from_der, random_bytes, translated_json,
 };
 use std::{
     sync::Mutex,
@@ -29,16 +30,16 @@ pub struct Profile {
 
 /// Online mode's key pair, made once.
 pub struct Keys {
-    key: RsaPrivateKey,
+    key: KeyExchange,
     public_der: Vec<u8>,
 }
 
 impl Keys {
     pub fn generate() -> Result<Self, String> {
-        let key = RsaPrivateKey::generate(1024)
-            .map_err(|e| format!("Failed to generate key pair: {e}"))?;
+        let key =
+            KeyExchange::generate().map_err(|e| format!("Failed to generate key pair: {e}"))?;
         Ok(Self {
-            public_der: key.public_der(),
+            public_der: key.public_key_der().to_vec(),
             key,
         })
     }
@@ -64,34 +65,68 @@ pub fn profile(
             properties: Vec::new(),
         }));
     };
-    let mut challenge = [0u8; 4];
-    random_bytes(&mut challenge).map_err(e)?;
+    let mut salt_bytes = [0u8; 8];
+    random_bytes(&mut salt_bytes).map_err(e)?;
+    let salt = i64::from_be_bytes(salt_bytes);
     c.send(
-        &login::Clientbound::Hello(login::Hello {
-            server_id: String::new(),
+        &login::Clientbound::Key(login::Key {
+            salt,
+            server_id: "server".into(),
             public_key: keys.public_der.clone(),
-            challenge: challenge.to_vec(),
             should_authenticate: true,
         })
         .encode(),
     )
     .map_err(e)?;
     let (id, payload) = c.recv().map_err(e)?;
-    let key = match login::Serverbound::decode(id, &payload).map_err(e)? {
-        login::Serverbound::Key(k) => k,
+    let (client_key_der, signature) = match login::Serverbound::decode(id, &payload).map_err(e)? {
+        login::Serverbound::Key(k) => (k.client_key, k.signature),
         _ => return Err("Unexpected packet during login".into()),
     };
-    if keys.key.decrypt(&key.challenge).ok().as_deref() != Some(&challenge[..]) {
+    let client_key = public_key_from_der(&client_key_der).map_err(|_| "Protocol error")?;
+    let shared = keys.key.agree(&client_key).map_err(|_| "Protocol error")?;
+    let session = SessionKeys::derive(
+        &shared,
+        SessionInfo {
+            protocol: PROTOCOL_VERSION,
+            salt,
+            authentication_requested: true,
+        },
+        Peer {
+            name: "server",
+            key_der: &keys.public_der,
+        },
+        Peer {
+            name,
+            key_der: &client_key_der,
+        },
+    )
+    .map_err(|_| "Protocol error")?;
+    let integrity = session.integrity_digest().map_err(|_| "Protocol error")?;
+    if integrity != signature {
         return Err("Protocol error".into());
     }
-    let secret: [u8; 16] = keys
-        .key
-        .decrypt(&key.key)
-        .ok()
-        .and_then(|s| s.try_into().ok())
-        .ok_or("Protocol error")?;
-    let digest = server_hash("", &secret, &keys.public_der);
-    c.enable_encryption(&secret);
+    c.send(
+        &login::Clientbound::ApplyOptions(login::ApplyOptions {
+            options: OPTION_ENCRYPTION,
+        })
+        .encode(),
+    )
+    .map_err(e)?;
+    let (id, payload) = c.recv().map_err(e)?;
+    match login::Serverbound::decode(id, &payload).map_err(e)? {
+        login::Serverbound::OptionsApplied(_) => {}
+        _ => return Err("Unexpected packet during login".into()),
+    }
+    let (inbound, outbound) = session.stream_keys(KeySide::A);
+    let (server_to_client, client_to_server) = session.iv_pair(&integrity);
+    c.enable_encryption_keys(
+        (&inbound, &client_to_server),
+        (&outbound, &server_to_client),
+    );
+    let digest = session
+        .authentication_digest()
+        .map_err(|_| "Protocol error")?;
     Ok(match has_joined(name, &digest) {
         Ok(Some(p)) => Ok(p),
         Ok(None) => Err(translated_json(

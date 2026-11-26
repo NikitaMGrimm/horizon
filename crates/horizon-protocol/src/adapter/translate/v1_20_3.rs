@@ -14,23 +14,16 @@ pub(super) fn clientbound(
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>> {
     if state == State::Login {
-        let mut r = Reader::new(payload);
-        match id {
-            packet_ids::login::clientbound::LOGIN_FINISHED => {
-                crate::packets::login::GameProfile::read(&mut r)?;
-            }
-            packet_ids::login::clientbound::HELLO => {
-                r.string(20)?;
-                r.byte_array(r.remaining())?;
-                r.byte_array(r.remaining())?;
-            }
-            _ => return Ok(None),
+        if id != packet_ids::login::clientbound::LOGIN_FINISHED {
+            return Ok(None);
         }
+        let mut r = Reader::new(payload);
+        crate::packets::login::GameProfile::read(&mut r)?;
         finish(&r)?;
+        // 1.20.5 added strictErrorHandling; 1.21.2 removed it again.
         let mut w = Writer::new();
         w.bytes(payload);
-        // Encryption requests always authenticated; profile success had no strict-error switch.
-        w.bool(id == packet_ids::login::clientbound::HELLO);
+        w.bool(false);
         return Ok(Some(w.data));
     }
     if state != State::Play {
@@ -816,12 +809,6 @@ mod tests {
                 login::LOGIN_FINISHED,
                 "000000000000000000000000000000010b486f72697a6f6e5769726500",
                 "000000000000000000000000000000010b486f72697a6f6e576972650000",
-            ),
-            (
-                State::Login,
-                login::HELLO,
-                "00020102020304",
-                "0002010202030401",
             ),
             (
                 State::Play,

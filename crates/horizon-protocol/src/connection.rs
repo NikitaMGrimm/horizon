@@ -335,14 +335,43 @@ impl Connection {
         self.reader.threshold = t;
         self.writer.threshold = t;
     }
+    /// Connection.setupInboundCompression: what arrives is read with `threshold` (negative disables).
+    pub fn set_compression_inbound(&mut self, threshold: i32) {
+        self.reader.threshold = usize::try_from(threshold).ok();
+    }
+    /// Connection.setupOutboundCompression: what is sent is written with `threshold`.
+    pub fn set_compression_outbound(&mut self, threshold: i32) {
+        self.writer.threshold = usize::try_from(threshold).ok();
+    }
     /// Connection.setEncryptionKey: both directions keyed with the shared secret.
     pub fn enable_encryption(&mut self, secret: &[u8; 16]) {
-        let mut decrypt = Cfb8::new(secret, secret);
+        self.enable_encryption_keys((secret, secret), (secret, secret));
+    }
+    /// Connection.setInboundEncryptionKey: only what arrives is decrypted from now on.
+    pub fn enable_inbound_encryption(&mut self, key: &[u8; 16], iv: &[u8; 16]) {
+        let mut decrypt = Cfb8::new(key, iv);
         // Bytes already read past the last packet were sent encrypted.
         let r = &mut self.reader;
         decrypt.decrypt(&mut r.buffer[r.start..r.end]);
         self.reader.decrypt = Some(decrypt);
-        self.writer.encrypt = Some(Cfb8::new(secret, secret));
+    }
+    /// Connection.setOutboundEncryptionKey: only what is sent is encrypted from now on.
+    pub fn enable_outbound_encryption(&mut self, key: &[u8; 16], iv: &[u8; 16]) {
+        self.writer.encrypt = Some(Cfb8::new(key, iv));
+    }
+    /// Connection.setEncryptionKey with 26.4's per-direction keys and IVs: `inbound` decrypts what
+    /// arrives, `outbound` encrypts what is sent, each as `(key, iv)`.
+    pub fn enable_encryption_keys(
+        &mut self,
+        inbound: (&[u8; 16], &[u8; 16]),
+        outbound: (&[u8; 16], &[u8; 16]),
+    ) {
+        let mut decrypt = Cfb8::new(inbound.0, inbound.1);
+        // Bytes already read past the last packet were sent encrypted.
+        let r = &mut self.reader;
+        decrypt.decrypt(&mut r.buffer[r.start..r.end]);
+        self.reader.decrypt = Some(decrypt);
+        self.writer.encrypt = Some(Cfb8::new(outbound.0, outbound.1));
     }
     pub fn send(&mut self, body: &[u8]) -> Result<()> {
         self.writer.send(body)

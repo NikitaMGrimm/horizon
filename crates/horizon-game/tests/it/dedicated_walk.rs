@@ -56,7 +56,7 @@ fn join(port: u16, name: &str) -> horizon_protocol::Result<Connection> {
     loop {
         let (id, payload) = c.recv()?;
         match login::Clientbound::decode(id, &payload)? {
-            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+            login::Clientbound::SetupCompression(_) => {}
             login::Clientbound::LoginFinished(_) => break,
             other => return Err(horizon_protocol::Error::new(format!("{other:?}"))),
         }

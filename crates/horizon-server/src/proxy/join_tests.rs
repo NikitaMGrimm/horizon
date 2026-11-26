@@ -162,6 +162,7 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
                 properties: vec![],
             },
             session: uuid,
+            options: 0,
         })
         .encode(),
     )?;
@@ -219,7 +220,7 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
     loop {
         let (id, payload) = c.recv().unwrap();
         match login::Clientbound::decode(id, &payload).unwrap() {
-            login::Clientbound::Compression(t) => c.set_compression(t.threshold),
+            login::Clientbound::SetupCompression(_) => {}
             login::Clientbound::LoginFinished(done) => {
                 assert_eq!(done.profile.name, name);
                 break;
@@ -442,7 +443,7 @@ impl Player {
         loop {
             let (id, payload) = c.recv().unwrap();
             match login::Clientbound::decode(id, &payload).unwrap() {
-                login::Clientbound::Compression(t) => c.set_compression(t.threshold),
+                login::Clientbound::SetupCompression(_) => {}
                 login::Clientbound::LoginFinished(_) => break,
                 other => panic!("{other:?}"),
             }

@@ -137,7 +137,7 @@ pub(super) fn peer(port: u16, name: &str, horizon: bool) -> Connection {
         assert!(Instant::now() < deadline, "login deadline: {name}");
         let (id, body) = c.recv().unwrap();
         match login::Clientbound::decode(id, &body).unwrap() {
-            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+            login::Clientbound::SetupCompression(_) => {}
             login::Clientbound::LoginFinished(_) => break,
             p => panic!("unexpected login packet {p:?}"),
         }

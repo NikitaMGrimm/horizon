@@ -11,7 +11,10 @@ use super::{
     auth::Profile,
     backend::{self, Backend, Identity},
     replay::{Phase, Replay, body},
-    wire::{Closer, ConnReader, ConnWriter, Connection, Writer, ids, login, translated},
+    wire::{
+        Closer, ConnReader, ConnWriter, Connection, OPTION_COMPRESSION, Writer, ids, login,
+        translated,
+    },
 };
 use std::{
     net::IpAddr,
@@ -216,14 +219,15 @@ fn finish_login(
     client: &mut Connection,
     who: &Profile,
 ) -> Result<(), super::wire::Error> {
-    if inner.compression >= 0 {
+    let compress = inner.compression >= 0;
+    if compress {
+        // The threshold is applied with the login finished packet's options.
         client.send(
-            &login::Clientbound::Compression(login::Compression {
+            &login::Clientbound::SetupCompression(login::SetupCompression {
                 threshold: inner.compression,
             })
             .encode(),
         )?;
-        client.set_compression(inner.compression);
     }
     client.send(
         &login::Clientbound::LoginFinished(login::LoginFinished {
@@ -233,12 +237,18 @@ fn finish_login(
                 properties: who.properties.clone(),
             },
             session: who.uuid,
+            options: if compress { OPTION_COMPRESSION } else { 0 },
         })
         .encode(),
     )?;
     let (id, payload) = client.recv()?;
     match login::Serverbound::decode(id, &payload)? {
-        login::Serverbound::LoginAcknowledged(_) => Ok(()),
+        login::Serverbound::LoginAcknowledged(_) => {
+            if compress {
+                client.set_compression(inner.compression);
+            }
+            Ok(())
+        }
         _ => Err(super::wire::Error::new("unexpected packet during login")),
     }
 }

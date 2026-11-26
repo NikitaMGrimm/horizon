@@ -247,7 +247,7 @@ pub(super) fn connect_peer(port: u16, name: &str) -> Connection {
         );
         let (id, body) = c.recv().unwrap();
         match login::Clientbound::decode(id, &body).unwrap() {
-            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+            login::Clientbound::SetupCompression(_) => {}
             login::Clientbound::LoginFinished(_) => break,
             p => panic!("unexpected login packet {p:?}"),
         }

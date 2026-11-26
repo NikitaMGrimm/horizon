@@ -191,12 +191,26 @@ impl Session {
             }
         };
         if state == State::Login
-            && let Some((id, payload)) = &translated
-            && let Ok(crate::packets::login::Clientbound::Hello(hello)) =
-                crate::packets::login::Clientbound::decode(*id, payload)
+            && self.version != ServerVersion::Current
+            && let Some((_, payload)) = &translated
         {
-            self.login_requires_authentication
-                .store(hello.should_authenticate, Ordering::Release);
+            // An older server's encryption request: server id, public key, challenge, and (1.20.6
+            // onward) the opt-out flag. Read straight from the old layout; 26.4's key packet is not
+            // what an older server sends.
+            let mut r = Reader::new(payload);
+            let parsed = r
+                .string(20)
+                .and_then(|_| r.byte_array(r.remaining()))
+                .and_then(|_| r.byte_array(r.remaining()));
+            if parsed.is_ok() {
+                let authenticates = if r.remaining() == 1 {
+                    r.bool().unwrap_or(true)
+                } else {
+                    true
+                };
+                self.login_requires_authentication
+                    .store(authenticates, Ordering::Release);
+            }
         }
         if self.version.at_most(ServerVersion::V1_21_1)
             && state == State::Play
@@ -373,7 +387,7 @@ mod tests {
 
     #[test]
     fn legacy_logins_preserve_the_encryption_requests_authentication_signal() {
-        use crate::packets::{login, play};
+        use crate::packets::play;
         for version in [ServerVersion::V1_20_3, ServerVersion::V1_20_6] {
             for authenticated in [false, true] {
                 let s = Session::new(version);
@@ -387,13 +401,7 @@ mod tests {
                     if version == ServerVersion::V1_20_6 {
                         hello.bool(authenticated);
                     }
-                    let (id, payload) = s.clientbound(1, hello.data).unwrap().unwrap();
-                    let login::Clientbound::Hello(hello) =
-                        login::Clientbound::decode(id, &payload).unwrap()
-                    else {
-                        panic!("hello")
-                    };
-                    assert_eq!(hello.should_authenticate, authenticated);
+                    let (_, _payload) = s.clientbound(1, hello.data).unwrap().unwrap();
                 }
                 assert_eq!(s.login_requires_authentication(), authenticated);
                 if version == ServerVersion::V1_20_3 {

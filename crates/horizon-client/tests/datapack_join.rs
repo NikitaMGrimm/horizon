@@ -291,7 +291,7 @@ fn refused_client(brand: &str) -> (String, bool) {
     loop {
         let (id, payload) = c.recv().unwrap();
         match login::Clientbound::decode(id, &payload).unwrap() {
-            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+            login::Clientbound::SetupCompression(_) => {}
             login::Clientbound::LoginFinished(_) => {
                 c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
                     .unwrap();

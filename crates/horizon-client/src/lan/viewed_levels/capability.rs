@@ -112,7 +112,7 @@ mod tests {
         loop {
             let (id, body) = c.recv().unwrap();
             match login::Clientbound::decode(id, &body).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+                login::Clientbound::SetupCompression(_) => {}
                 login::Clientbound::LoginFinished(_) => break,
                 other => panic!("unexpected login packet {other:?}"),
             }

@@ -249,12 +249,12 @@ impl Particle {
         }
         // `minecraft:particle_type` registry order as of 26.3.
         let data = match id {
-            1 | 2 | 36 | 121 | 125 => Some(ParticleData::State(ids::block_state(r.varint()?))),
+            1 | 2 | 37 | 121 | 125 => Some(ParticleData::State(ids::block_state(r.varint()?))),
             // 1.21.8 and older send `flash` without its colour: white, as the pinned version defaults it.
             particle_type::FLASH if ids::quirks().simple_spell_particles => {
                 Some(ParticleData::Color(-1))
             }
-            28 | 46 | 52 => Some(ParticleData::Color(r.i32()?)),
+            28 | 47 | 53 => Some(ParticleData::Color(r.i32()?)),
             21 => {
                 let color = if ids::quirks().components_before_1_21_2 {
                     legacy_rgb(r)?
@@ -293,9 +293,9 @@ impl Particle {
             particle_type::DRAGON_BREATH if ids::quirks().simple_spell_particles => {
                 Some(ParticleData::Scalar(1.0))
             }
-            particle_type::DRAGON_BREATH | 48 => Some(ParticleData::Scalar(r.f32()?)),
+            particle_type::DRAGON_BREATH | 49 => Some(ParticleData::Scalar(r.f32()?)),
             115 => Some(ParticleData::Delay(r.varint()?)),
-            59 => {
+            60 => {
                 let at = [r.f64()?, r.f64()?, r.f64()?];
                 let color = r.i32()?;
                 let duration = if ids::quirks().trail_without_duration {
@@ -305,8 +305,8 @@ impl Particle {
                 };
                 Some(ParticleData::Trail(at, color, duration))
             }
-            57 => Some(ParticleData::Item(Template::read(r)?)),
-            58 => {
+            58 => Some(ParticleData::Item(Template::read(r)?)),
+            59 => {
                 let kind = if ids::quirks().vibration_source_identifier {
                     match r.string(32767)?.as_str() {
                         "minecraft:block" => 0,

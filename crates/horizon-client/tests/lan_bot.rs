@@ -111,7 +111,7 @@ fn connect(port: u16, name: &str, known_pack: bool) -> Result<Bot, String> {
     loop {
         let (id, payload) = c.recv().map_err(e)?;
         match login::Clientbound::decode(id, &payload).map_err(e)? {
-            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+            login::Clientbound::SetupCompression(_) => {}
             login::Clientbound::LoginFinished(p) => {
                 assert_eq!(p.profile.name, name);
                 assert_eq!(p.profile.uuid, offline_uuid(name));
@@ -793,8 +793,11 @@ fn a_signed_in_hosts_lan_authenticates_guests_but_not_its_own_player() {
     let lan = Lan::start_with(sync, net).unwrap();
     let guest = Connection::connect("127.0.0.1", lan.port, Duration::from_secs(5)).unwrap();
     match first_login_packet(guest, lan.port, "Guest") {
-        login::Clientbound::Hello(h) => assert!(h.should_authenticate),
-        other => panic!("expected an encryption request, got {other:?}"),
+        login::Clientbound::Key(k) => {
+            assert!(k.should_authenticate);
+            assert_eq!(k.public_key.len(), 44);
+        }
+        other => panic!("expected a key request, got {other:?}"),
     }
     let owner = Connection::local(lan.connect_local().unwrap());
     match first_login_packet(owner, 0, "Host") {
@@ -1973,7 +1976,7 @@ fn join_with(
     loop {
         let (id, payload) = bot.recv()?;
         match login::Clientbound::decode(id, &payload).map_err(e)? {
-            login::Clientbound::Compression(p) => bot.c.set_compression(p.threshold),
+            login::Clientbound::SetupCompression(_) => {}
             login::Clientbound::LoginFinished(_) => break,
             login::Clientbound::Disconnect(d) => return Ok(Err(d.reason_json)),
             other => return Err(format!("unexpected login packet {other:?}")),

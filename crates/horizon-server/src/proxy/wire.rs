@@ -4,10 +4,12 @@ pub use horizon_platform::protocol::{
     Error, PROTOCOL_VERSION,
     buf::{Reader, Writer, write_varint},
     connection::{Closer, ConnReader, ConnWriter, Connection},
-    crypto::{offline_uuid, random_bytes, server_hash},
+    crypto::{
+        KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys,
+        Side as KeySide, offline_uuid, public_key_from_der, random_bytes, uuid_string,
+    },
     ids,
     packets::{Empty, handshake, login, status},
-    rsa::RsaPrivateKey,
 };
 
 /// A translatable component as JSON, for the login and the server list: the client shows it in its own
