@@ -321,6 +321,10 @@ impl Connection {
         self.reader.older_client = session.clone();
         self.writer.older_client = session;
     }
+    /// The older release this connection's client speaks to ([`Self::adapt`]), `None` for the pinned one.
+    pub fn older_server(&self) -> Option<crate::adapter::ServerVersion> {
+        self.reader.adapter.as_ref().map(|s| s.version)
+    }
     /// The older release this connection's client is on ([`Self::serve_older`]), `None` for the pinned one.
     pub fn older_client(&self) -> Option<crate::adapter::ServerVersion> {
         self.reader.older_client.as_ref().map(|s| s.version)
