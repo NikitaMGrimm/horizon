@@ -2893,6 +2893,13 @@ fn resolve_poi(
         .and_then(|old| {
             old.map(|mut old| {
                 upgrade_record(Folder::Poi, &mut old, || None)?;
+                if backend.is_some()
+                    && !matches!(old.tag.get("Sections"), Some(Tag::Compound(sections))
+                        if sections.values().all(|section| matches!(section, Tag::Compound(_))
+                            && matches!(section.get("Records"), None | Some(Tag::List(_)))))
+                {
+                    return Err("invalid saved POI sections".into());
+                }
                 Ok(old)
             })
             .transpose()
@@ -3606,7 +3613,25 @@ impl SaveDir {
             self.datafix_context
                 .get_or_init(|| DatafixContext::of(&self.root))
                 .as_ref()
-        })
+        })?;
+        if self.backend.is_some() && folder == Folder::Region {
+            ChunkStatus::from_nbt(
+                record
+                    .tag
+                    .get("Status")
+                    .ok_or("missing saved chunk status")?,
+            )?;
+            if !matches!(
+                record
+                    .tag
+                    .get("structures")
+                    .and_then(|tag| tag.get("starts")),
+                Some(Tag::Compound(_))
+            ) {
+                return Err("invalid saved structure starts".into());
+            }
+        }
+        Ok(())
     }
     pub fn load(&self, x: i32, z: i32, registry: &BlockRegistry, biomes: &Biomes) -> Option<Chunk> {
         self.try_load(x, z, registry, biomes).ok().flatten()
@@ -6161,16 +6186,10 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         let save = self.save.clone();
         self.inner.set_saved_starts(Arc::new(move |pos| {
             let root = save.raw_chunk(pos.x, pos.z)?;
-            let structures = root.tag.get("structures")?;
-            if matches!(structures, Tag::Compound(_))
-                && let Tag::Compound(starts) = structures.get("starts")?
-            {
-                return Some(starts.clone());
+            match root.tag.get("structures")?.get("starts")? {
+                Tag::Compound(starts) => Some(starts.clone()),
+                _ => None,
             }
-            if save.backend.is_some() {
-                save.report_read_failure("region", pos.x, pos.z, &"invalid saved structure starts");
-            }
-            None
         }));
         self.inner.worker()
     }

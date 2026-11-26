@@ -1,8 +1,9 @@
 use super::*;
 use horizon_assets::resource_source::ResourceRoot;
 use horizon_chunk_store::{
+    sector::format::HEADER_BYTES,
     sim::{Crash, FaultPlan, Op, Rng, SimVfs},
-    vfs::{RealVfs, SyncMode},
+    vfs::{RealVfs, SyncMode, read_exact_at},
 };
 use horizon_client_lib::{
     assets::{Assets, Properties},
@@ -552,6 +553,25 @@ impl ChunkGenerator for StartsProbe {
     }
 }
 
+fn persistent(save: Arc<SaveDir>) -> Persistent<StartsProbe> {
+    let context = context();
+    Persistent {
+        inner: Arc::default(),
+        save,
+        registry: Arc::new(Assets {
+            registry: context.registry,
+            properties: Properties::for_tests(&[
+                (true, false, false, false),
+                (false, false, true, true),
+                (false, false, true, true),
+            ]),
+            material_states: [BlockStateId(0); 6],
+            blocks_fluid_flow: Default::default(),
+        }),
+        biomes: fixture_tables().1.clone(),
+    }
+}
+
 fn assert_read_failure_preserves_autosave_records(
     trigger: impl FnOnce(&SaveDir, &StartsProbe),
     operation: &str,
@@ -564,23 +584,9 @@ fn assert_read_failure_preserves_autosave_records(
         backend.clone(),
     ));
     let context = context();
-    let biomes = Arc::new(context.biomes.clone());
-    let inner = Arc::new(StartsProbe::default());
-    let generator = Persistent {
-        inner: inner.clone(),
-        save: save.clone(),
-        registry: Arc::new(Assets {
-            registry: context.registry,
-            properties: Properties::for_tests(&[
-                (true, false, false, false),
-                (false, false, true, true),
-                (false, false, true, true),
-            ]),
-            material_states: [BlockStateId(0); 6],
-            blocks_fluid_flow: Default::default(),
-        }),
-        biomes: biomes.clone(),
-    };
+    let generator = persistent(save.clone());
+    let inner = generator.inner.clone();
+    let biomes = generator.biomes.clone();
     generator.worker();
     let mut target = pair_with_delta(&backend, TARGET, 1);
     Arc::make_mut(target.saved.as_mut().unwrap()).root.insert(
@@ -740,6 +746,161 @@ fn failed_chunk_read_cannot_save_regenerated_terrain_during_autosave_or_close() 
         },
         "load chunk",
     );
+}
+
+#[test]
+fn a_rootless_published_region_latches_on_chunk_load_and_listing() {
+    let vfs = Arc::new(SimVfs::new());
+    let backend = open(vfs.clone());
+    pair_with_delta(&backend, TARGET, 1);
+    drop(backend);
+    let (rx, rz) = Key::chunk(TARGET.0, TARGET.1).region();
+    let file = vfs
+        .open(&root().join(format!("r.{rx}.{rz}.sr")), false)
+        .unwrap();
+    file.write_at(&vec![0; HEADER_BYTES as usize], 0).unwrap();
+    file.sync().unwrap();
+    let mut damaged = vec![0; file.len().unwrap() as usize];
+    read_exact_at(&*file, &mut damaged, 0).unwrap();
+
+    for list in [false, true] {
+        let backend = open(vfs.clone());
+        if list {
+            assert!(backend.region_chunks(rx, rz).is_err());
+        } else {
+            assert!(backend.load_chunk(TARGET.0, TARGET.1, &context()).is_err());
+        }
+        assert!(backend.storage_failure().unwrap().contains("no valid root"));
+        assert!(write_chunk(&backend, &chunk(TARGET, 7)).is_err());
+    }
+    let mut after = vec![0; file.len().unwrap() as usize];
+    read_exact_at(&*file, &mut after, 0).unwrap();
+    assert_eq!(after, damaged);
+}
+
+#[test]
+fn an_unknown_terrain_status_latches_on_full_and_proto_reads() {
+    for load_proto in [false, true] {
+        let backend = Arc::new(open(Arc::new(SimVfs::new())));
+        let save = SaveDir::with_backend("world".into(), SHAPE, backend.clone());
+        let mut tag = proto(chunk(TARGET, 1));
+        let ctx = context();
+        let write = |tag| backend.write("region", &[(TARGET, BackendRecord::Tag(tag))]);
+        write(&tag).unwrap();
+        assert!(
+            save.load(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                .is_none()
+        );
+        assert!(
+            save.load_proto(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                .is_some()
+        );
+        assert!(save.storage_failure().is_none());
+
+        let Tag::Compound(root) = &mut tag.tag else {
+            unreachable!()
+        };
+        root.insert("Status".into(), Tag::String("minecraft:unknown".into()));
+        write(&tag).unwrap();
+        if load_proto {
+            assert!(
+                save.load_proto(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                    .is_none()
+            );
+        } else {
+            assert!(
+                save.load(TARGET.0, TARGET.1, ctx.registry, ctx.biomes)
+                    .is_none()
+            );
+        }
+        assert!(
+            save.storage_failure()
+                .unwrap()
+                .contains("unknown chunk status")
+        );
+        assert!(write_chunk(&backend, &chunk(TARGET, 7)).is_err());
+    }
+}
+
+#[test]
+fn missing_structure_starts_latch_before_generation_can_save() {
+    for missing_structures in [true, false] {
+        let backend = Arc::new(open(Arc::new(SimVfs::new())));
+        let save = Arc::new(SaveDir::with_backend(
+            "world".into(),
+            SHAPE,
+            backend.clone(),
+        ));
+        let generator = persistent(save.clone());
+        generator.worker();
+        let mut tag = export(&chunk(TARGET, 1));
+        let Tag::Compound(root) = &mut tag.tag else {
+            unreachable!()
+        };
+        if missing_structures {
+            root.remove(&"structures".into());
+        } else {
+            root.insert("structures".into(), Tag::Compound(Default::default()));
+        }
+        backend
+            .write("region", &[(TARGET, BackendRecord::Tag(&tag))])
+            .unwrap();
+        let starts = generator.inner.0.get().unwrap();
+        assert!(starts(ChunkPos::new(TARGET.0, TARGET.1)).is_none());
+        assert!(
+            save.storage_failure()
+                .unwrap()
+                .contains("invalid saved structure starts")
+        );
+        assert!(write_chunk(&backend, &chunk(ANCHOR, 7)).is_err());
+    }
+}
+
+#[test]
+fn malformed_poi_sections_cannot_be_replaced_by_a_save() {
+    for sections in [
+        None,
+        Some(Tag::Int(1)),
+        Some(Tag::compound([("0", Tag::Int(1))])),
+    ] {
+        let backend = Arc::new(open(Arc::new(SimVfs::new())));
+        let save = Arc::new(SaveDir::with_backend(
+            "world".into(),
+            SHAPE,
+            backend.clone(),
+        ));
+        let generator = persistent(save.clone());
+        assert!(generator.load(ANCHOR.0, ANCHOR.1).is_none());
+        assert!(save.storage_failure().is_none());
+        let mut fields = vec![("DataVersion", Tag::Int(DATA_VERSION))];
+        if let Some(sections) = sections {
+            fields.push(("Sections", sections));
+        }
+        let tag = NamedTag {
+            name: "".into(),
+            tag: Tag::compound(fields),
+        };
+        backend
+            .write("poi", &[(TARGET, BackendRecord::Tag(&tag))])
+            .unwrap();
+        let key = Key::new(KIND_POI, TARGET.0, TARGET.1);
+        let original = backend.store.read(key).unwrap().unwrap();
+
+        let ctx = context();
+        assert!(
+            save.save(&[Arc::new(chunk(TARGET, 7))], ctx.registry, ctx.biomes)
+                .is_err()
+        );
+        assert!(
+            save.storage_failure()
+                .unwrap()
+                .contains("invalid saved POI sections")
+        );
+        assert_eq!(
+            backend.store.read(key).unwrap().as_deref(),
+            Some(original.as_slice())
+        );
+    }
 }
 
 #[test]
