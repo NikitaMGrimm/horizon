@@ -1485,3 +1485,78 @@ fn anvil_factory_refuses_symlinked_journals_and_stores_without_mutating_targets(
         assert!(open(&world, &path, SHAPE).unwrap().is_none());
     }
 }
+
+#[test]
+fn anvil_factory_refuses_recovery_for_open_latched_or_newly_converting_world() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let overworld = world.join("dimensions/minecraft/overworld");
+    let extra = world.join("dimensions/pack/extra");
+    let pending = world.join("dimensions/pack/pending");
+    fixture(&overworld);
+    fixture(&extra);
+    fixture(&pending);
+    drop(SessionLock::acquire(world).unwrap());
+    run(&overworld, Format::Native);
+    run(&extra, Format::Native);
+    leave_switch_journal(&pending, Format::Native);
+    save::Level::default().write_new_native(world).unwrap();
+
+    let open = factory();
+    let overworld_backend = open(world, &overworld, SHAPE).unwrap().unwrap();
+    let level_backup = world.join("level.horizon.dat.saved");
+    fs::rename(world.join(save::NATIVE_LEVEL), &level_backup).unwrap();
+
+    // Another dimension of the world is still open.
+    let error = open(world, &pending, SHAPE).err().expect("refused");
+    assert!(error.to_string().contains("open"), "{error}");
+    assert!(pending.join(".chunk-convert-to-native").is_dir());
+    assert!(!pending.join(STORE_DIR).exists());
+
+    // Latch the world, keep only a DisabledDimension alive, and drop the live backend.
+    fs::rename(&level_backup, world.join(save::NATIVE_LEVEL)).unwrap();
+    overworld_backend.fail_read("region", TARGET.0, TARGET.1, &"injected read error");
+    let disabled = open(world, &extra, SHAPE).unwrap().unwrap();
+    assert!(disabled.storage_failure().is_some());
+    drop(overworld_backend);
+    fs::rename(world.join(save::NATIVE_LEVEL), &level_backup).unwrap();
+
+    let error = open(world, &pending, SHAPE).err().expect("refused");
+    assert!(error.to_string().contains("latched"), "{error}");
+    assert!(pending.join(".chunk-convert-to-native").is_dir());
+    assert!(!pending.join(STORE_DIR).exists());
+    drop(disabled);
+
+    // Waiting on a closing entry must re-check for a conversion started on the world meanwhile.
+    let canonical_world = fs::canonicalize(world).unwrap();
+    let canonical_pending = fs::canonicalize(&pending).unwrap();
+    let canonical_extra = fs::canonicalize(&extra).unwrap();
+    let before = factory::insert_closing_entry(&canonical_world, &canonical_pending);
+    let world_path = world.to_path_buf();
+    let pending_path = pending.clone();
+    let waiter = std::thread::spawn(move || {
+        factory()(&world_path, &pending_path, SHAPE)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    });
+    factory::wait_for_close_waiter(before);
+    let conversion = factory::finish_closing_and_start_conversion(
+        &canonical_pending,
+        &canonical_world,
+        &canonical_extra,
+    );
+    let error = waiter.join().unwrap().unwrap_err();
+    assert!(error.contains("being converted"), "{error}");
+    assert!(pending.join(".chunk-convert-to-native").is_dir());
+    assert!(!pending.join(STORE_DIR).exists());
+    drop(conversion);
+
+    // Once closed and not converting, the Anvil branch recovers and refuses the native store.
+    let error = open(world, &pending, SHAPE).err().expect("refused");
+    assert!(
+        error.to_string().contains("no native world metadata"),
+        "{error}"
+    );
+    assert!(!pending.join(".chunk-convert-to-native").exists());
+    assert!(pending.join(STORE_DIR).is_dir());
+}

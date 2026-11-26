@@ -8,6 +8,8 @@ use horizon_client_lib::{
     },
 };
 use horizon_core::nbt::NamedTag;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::HashMap,
     fs, io,
@@ -37,6 +39,8 @@ fn dimensions() -> &'static Arc<Dimensions> {
 struct Dimensions {
     open: Mutex<OpenStores>,
     closed: Condvar,
+    #[cfg(test)]
+    waiting_on_close: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -163,37 +167,20 @@ impl Dimensions {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let validated_root = match dimension_path(world, &canonical_world, root)? {
-                DimensionPath::Real(path) => path,
-                DimensionPath::Symlink(link) => {
-                    if convert::has_switch_journal(root)? {
-                        return Err(format!(
-                            "{} uses symlinked dimension component {} leading to a conversion journal",
-                            root.display(),
-                            link.display()
-                        )
-                        .into());
-                    }
-                    return match fs::symlink_metadata(root.join(STORE_DIR)) {
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                        Err(error) => Err(error.into()),
-                        Ok(_) => Err(format!(
-                            "{} uses symlinked dimension component {} leading to a native store",
-                            root.display(),
-                            link.display()
-                        )
-                        .into()),
-                    };
-                }
+            let dimension = dimension_path(world, &canonical_world, root)?;
+            let (recoverable_root, check_root) = match &dimension {
+                DimensionPath::Real(path) => (Some(path.as_path()), Some(path.clone())),
+                DimensionPath::Symlink(_) => (None, fs::canonicalize(root).ok()),
             };
-            {
-                let mut open = self.open.lock().unwrap();
-                if open.dimensions.values().any(|entry| {
-                    matches!(entry, Entry::Converting { world } if world == &canonical_world)
-                }) {
-                    return Err("dimension is being converted".into());
-                }
-                while let Some(entry) = open.dimensions.get(&validated_root) {
+            let mut open = self.open.lock().unwrap();
+            loop {
+                let mut closing = false;
+                for (entry_root, entry) in &open.dimensions {
+                    if entry.world() != canonical_world
+                        && check_root.as_deref() != Some(entry_root.as_path())
+                    {
+                        continue;
+                    }
                     match entry {
                         Entry::Converting { .. } => {
                             return Err("dimension is being converted".into());
@@ -205,11 +192,54 @@ impl Dimensions {
                             )
                             .into());
                         }
-                        Entry::Open { .. } => open = self.closed.wait(open).unwrap(),
+                        Entry::Open { .. } => closing = true,
                     }
                 }
-                convert::recover_switch(&validated_root)?;
+                if closing {
+                    #[cfg(test)]
+                    self.waiting_on_close.fetch_add(1, Ordering::Release);
+                    open = self.closed.wait(open).unwrap();
+                    continue;
+                }
+                open.worlds.retain(|_, health| health.strong_count() > 0);
+                if let Some(health) = open.worlds.get(&canonical_world).and_then(Weak::upgrade) {
+                    if health.failure.get().is_some() {
+                        return Err(format!(
+                            "{} has a latched native storage failure without native world metadata",
+                            world.display()
+                        )
+                        .into());
+                    }
+                    return Err(format!(
+                        "{} is open as a native world without native world metadata",
+                        world.display()
+                    )
+                    .into());
+                }
+                break;
             }
+            if let DimensionPath::Symlink(link) = &dimension {
+                if convert::has_switch_journal(root)? {
+                    return Err(format!(
+                        "{} uses symlinked dimension component {} leading to a conversion journal",
+                        root.display(),
+                        link.display()
+                    )
+                    .into());
+                }
+                return match fs::symlink_metadata(root.join(STORE_DIR)) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error.into()),
+                    Ok(_) => Err(format!(
+                        "{} uses symlinked dimension component {} leading to a native store",
+                        root.display(),
+                        link.display()
+                    )
+                    .into()),
+                };
+            }
+            let validated_root = recoverable_root.expect("real dimension path");
+            convert::recover_switch(validated_root)?;
             return match fs::symlink_metadata(validated_root.join(STORE_DIR)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
@@ -389,4 +419,49 @@ pub(super) fn has_anvil(path: &Path) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+pub(crate) fn insert_closing_entry(world: &Path, root: &Path) -> usize {
+    let dims = dimensions();
+    let mut open = dims.open.lock().unwrap();
+    open.dimensions.insert(
+        root.to_owned(),
+        Entry::Open {
+            world: world.to_owned(),
+            backend: Weak::new(),
+        },
+    );
+    dims.waiting_on_close.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_close_waiter(before: usize) {
+    let dims = dimensions();
+    while dims.waiting_on_close.load(Ordering::Acquire) == before {
+        std::hint::spin_loop();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn finish_closing_and_start_conversion(
+    closing_root: &Path,
+    converting_world: &Path,
+    converting_root: &Path,
+) -> Lease {
+    let dims = dimensions();
+    let mut open = dims.open.lock().unwrap();
+    open.dimensions.remove(closing_root);
+    open.dimensions.insert(
+        converting_root.to_owned(),
+        Entry::Converting {
+            world: converting_world.to_owned(),
+        },
+    );
+    dims.closed.notify_all();
+    Lease {
+        dimensions: Arc::clone(dims),
+        world: None,
+        root: converting_root.to_owned(),
+    }
 }
