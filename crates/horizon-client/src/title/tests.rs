@@ -3153,3 +3153,30 @@ fn native_world_list_and_rename_use_real_metadata() {
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), guard);
     assert!(!world.join("level.dat_old").exists());
 }
+
+#[test]
+fn native_world_conversion_journal_refuses_title_open() {
+    let saves = tempfile::tempdir().unwrap();
+    let world = saves.path().join("converting");
+    let mut level = crate::save::Level {
+        name: "Converting world".into(),
+        ..Default::default()
+    };
+    level.write(&world).unwrap();
+    std::fs::write(world.join(crate::save::CONVERT_JOURNAL), b"native\n").unwrap();
+
+    let mut title = super::Title::new(saves.path().to_path_buf(), saves.path(), "");
+    assert!(title.open_recover("converting"));
+    assert!(matches!(
+        &title.mode,
+        super::Mode::Error { message, .. } if message.contains("re-run the conversion")
+    ));
+
+    let entry = super::list_worlds(saves.path()).pop().unwrap();
+    let action = title.play(entry);
+    assert!(matches!(action, super::Action::None));
+    assert!(matches!(
+        &title.mode,
+        super::Mode::Error { message, .. } if message.contains("re-run the conversion")
+    ));
+}

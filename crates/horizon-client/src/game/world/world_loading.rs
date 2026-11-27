@@ -143,6 +143,7 @@ impl WorldRequest {
         // openWorldLoadLevelData: level data that does not read is RecoverWorldDataScreen's to
         // handle (the title screen shows it); a world opened another way must not become a
         // new one with a random seed under the same name.
+        horizon_client::save::require_no_conversion_journal(&save_root)?;
         fall_back_to_level_dat_old_without_asking(options.execution_role, &save_root, &folder);
         if let Some(issue) = horizon_client::save::level_data_needs_recovery(&save_root) {
             let why = match issue {
@@ -613,6 +614,9 @@ pub(super) fn preload_launch_world(
         return;
     };
     let world_root = dir.join("saves").join(folder);
+    if horizon_client::save::has_conversion_journal(&world_root) {
+        return;
+    }
     let resources = resources.to_owned();
     let data_source = data_source.clone();
     let additional = additional.to_vec();

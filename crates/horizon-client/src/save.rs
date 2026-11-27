@@ -592,6 +592,7 @@ pub fn world_gen_unstable(world: &Path) -> bool {
 /// Move a world saved by an older Horizon build (pre-26.3 layout with a
 /// DataVersion that keeps vanilla from upgrading it) into the 26.3 layout.
 pub fn migrate_legacy(world: &Path) -> Result<()> {
+    require_no_conversion_journal(world)?;
     let native = is_native_world(world);
     for (old, dimension) in [
         ("", "minecraft:overworld"),
@@ -2834,6 +2835,85 @@ pub fn set_backend_factory(factory: BackendFactory) -> bool {
     BACKEND_FACTORY.set(factory).is_ok()
 }
 
+/// Target format for the installed offline world converter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldStorageFormat {
+    Native,
+    Anvil,
+}
+
+impl WorldStorageFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Anvil => "anvil",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvertPhase {
+    Write,
+    Verify,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConvertProgress<'a> {
+    pub dimension: &'a str,
+    pub phase: ConvertPhase,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldConvertTotals {
+    pub dimensions_converted: usize,
+    pub dimensions_recovered: usize,
+    pub dimensions_already_converted: usize,
+    pub native_chunks: usize,
+    pub nbt_chunks: usize,
+    pub entities: usize,
+    pub poi: usize,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+}
+
+impl WorldConvertTotals {
+    pub fn verified(self) -> usize {
+        self.native_chunks + self.nbt_chunks + self.entities + self.poi
+    }
+}
+
+pub struct WorldConvertRequest<'a> {
+    pub world: &'a Path,
+    pub into: WorldStorageFormat,
+    pub registry: &'static BlockRegistry,
+    pub biomes: &'a crate::biome::Biomes,
+    pub tables: &'a SaveTables,
+    pub shapes: &'a crate::chunk::LevelShapes,
+    pub keep_staging: bool,
+    pub progress: &'a mut dyn FnMut(ConvertProgress<'_>),
+}
+
+pub type WorldConverter =
+    Box<dyn Fn(&mut WorldConvertRequest<'_>) -> Result<WorldConvertTotals> + Send + Sync>;
+static WORLD_CONVERTER: OnceLock<WorldConverter> = OnceLock::new();
+
+/// Register the offline world converter. It can be set once before converting a world.
+pub fn set_world_converter(converter: WorldConverter) -> bool {
+    WORLD_CONVERTER.set(converter).is_ok()
+}
+
+/// Run the installed offline world converter.
+pub fn convert_world_with_installed(
+    request: &mut WorldConvertRequest<'_>,
+) -> Result<WorldConvertTotals> {
+    let converter = WORLD_CONVERTER
+        .get()
+        .ok_or("This Horizon executable has no native world converter")?;
+    converter(request)
+}
+
 /// Only initial world preparation can opt in, before constructing any SaveDir.
 pub fn prepare_world_storage(
     world: &Path,
@@ -2841,6 +2921,7 @@ pub fn prepare_world_storage(
     created: bool,
     native_requested: bool,
 ) -> Result<()> {
+    require_no_conversion_journal(world)?;
     if !created || !native_requested {
         return Ok(());
     }
@@ -3295,6 +3376,7 @@ impl SaveDir {
         shape: LevelShape,
         factory: Option<&BackendFactory>,
     ) -> Result<Self> {
+        require_no_conversion_journal(world)?;
         let root = dimension_dir(world, dimension);
         let backend = match factory {
             Some(factory) => factory(world, &root, shape)?,
@@ -4023,7 +4105,10 @@ pub enum DatIssue {
     Unreadable(String),
 }
 
-pub use horizon_world::world_storage::{NATIVE_LEVEL, NATIVE_STORE, is_native as is_native_world};
+pub use horizon_world::world_storage::{
+    CONVERT_JOURNAL, NATIVE_LEVEL, NATIVE_STORE, conversion_journal_target, has_conversion_journal,
+    is_native as is_native_world, require_no_conversion_journal,
+};
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
 
@@ -4041,6 +4126,7 @@ pub fn read_current_level_dat(world: &Path) -> Option<Tag> {
 
 /// Decide whether dedicated startup can write new-world settings.
 pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
+    require_no_conversion_journal(world)?;
     let native = is_native_world(world);
     let level_dat = world.join("level.dat");
     let has_store = has_native_store(&world.join("dimensions"))?;
@@ -4115,7 +4201,7 @@ fn has_native_store_at(path: &Path, depth: usize) -> std::io::Result<bool> {
     Ok(found)
 }
 
-fn is_native_guard(root: &Tag) -> bool {
+pub fn is_native_guard(root: &Tag) -> bool {
     root.get("Data").is_some_and(|data| {
         data.get("version") == Some(&Tag::Int(NATIVE_GUARD_VERSION))
             && data
@@ -4124,6 +4210,23 @@ fn is_native_guard(root: &Tag) -> bool {
                 .as_deref()
                 == Some(NATIVE_GUARD_SERIES)
     })
+}
+
+fn native_guard_tag() -> Tag {
+    Tag::compound([(
+        "Data",
+        Tag::compound([
+            ("version", Tag::Int(NATIVE_GUARD_VERSION)),
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "Version",
+                Tag::compound([
+                    ("Series", string(NATIVE_GUARD_SERIES)),
+                    ("Name", string("Horizon native chunk storage")),
+                ]),
+            ),
+        ]),
+    )])
 }
 
 /// Check the vanilla guard before opening a store. A vanilla recovery candidate is unsafe.
@@ -4149,6 +4252,33 @@ pub fn validate_native_guard(world: &Path) -> Result<()> {
     }
 }
 
+/// Write or atomically replace `level.dat` with the native guard placeholder, synced to disk.
+/// Refuses if `level.dat_old` exists, since vanilla's recovery screen would restore it.
+pub fn write_native_guard(world: &Path) -> Result<()> {
+    match fs::symlink_metadata(world.join("level.dat_old")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(_) => {
+            return Err(format!(
+                "{}: remove level.dat_old before writing the native level.dat guard",
+                world.display()
+            )
+            .into());
+        }
+    }
+    let level_dat = world.join("level.dat");
+    match fs::symlink_metadata(&level_dat) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(format!("{}: level.dat is not a regular file", world.display()).into());
+        }
+        Ok(_) => {}
+    }
+    write_dat_atomic(&level_dat, native_guard_tag())?;
+    Ok(())
+}
+
 fn write_level_guard(world: &Path) -> Result<()> {
     for file in ["level.dat", "level.dat_old", NATIVE_LEVEL] {
         match fs::symlink_metadata(world.join(file)) {
@@ -4157,26 +4287,11 @@ fn write_level_guard(world: &Path) -> Result<()> {
             Ok(_) => return Err(format!("{} already has {file}", world.display()).into()),
         }
     }
-    let root = Tag::compound([(
-        "Data",
-        Tag::compound([
-            ("version", Tag::Int(NATIVE_GUARD_VERSION)),
-            ("DataVersion", Tag::Int(DATA_VERSION)),
-            (
-                "Version",
-                Tag::compound([
-                    ("Series", string(NATIVE_GUARD_SERIES)),
-                    ("Name", string("Horizon native chunk storage")),
-                ]),
-            ),
-        ]),
-    )]);
-    write_dat_atomic(&world.join("level.dat"), root)?;
-    sync_folder(world)?;
-    Ok(())
+    write_native_guard(world)
 }
 
 pub fn write_level_dat(world: &Path, root: Tag) -> Result<()> {
+    require_no_conversion_journal(world)?;
     if is_native_world(world) {
         validate_native_guard(world)?;
         return write_dat_atomic(&world.join(NATIVE_LEVEL), root);
@@ -4192,6 +4307,9 @@ pub fn write_level_dat(world: &Path, root: Tag) -> Result<()> {
 /// `LevelStorageAccess.collectIssues`: why level.dat (level.dat_old with
 /// `old`) can't be read as the world's level data, `None` when it can.
 pub fn level_dat_issue(dir: &Path, old: bool) -> Option<DatIssue> {
+    if let Err(error) = require_no_conversion_journal(dir) {
+        return Some(DatIssue::Unreadable(error.to_string()));
+    }
     if is_native_world(dir) {
         if old {
             return Some(DatIssue::Missing);
@@ -4228,7 +4346,8 @@ pub fn level_data_needs_recovery(world: &Path) -> Option<DatIssue> {
 /// success even when level.dat_old could not be moved in; here the broken
 /// level.dat goes back and the failure is reported.
 pub fn restore_level_data_from_old(dir: &Path) -> bool {
-    if is_native_world(dir)
+    if has_conversion_journal(dir)
+        || is_native_world(dir)
         || read_current_level_dat(dir)
             .as_ref()
             .is_some_and(is_native_guard)
@@ -4257,7 +4376,8 @@ fn backup_stamp() -> String {
 /// (`restoreLevelDataFromOld`). Whether it did; `false` leaves the world as it was, for the
 /// caller to refuse (both files broken, or nothing to fall back to).
 pub fn fall_back_to_level_dat_old(world: &Path) -> bool {
-    level_dat_issue(world, false).is_some()
+    !has_conversion_journal(world)
+        && level_dat_issue(world, false).is_some()
         && world.join("level.dat_old").exists()
         && level_dat_issue(world, true).is_none()
         && restore_level_data_from_old(world)
@@ -5544,6 +5664,7 @@ impl Level {
         upload: bool,
         keep_legacy_player: bool,
     ) -> Result<()> {
+        require_no_conversion_journal(dir)?;
         let native = is_native_world(dir);
         if upload {
             horizon_world::world_storage::require_anvil(dir, "upload to Realms")?;

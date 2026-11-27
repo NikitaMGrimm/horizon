@@ -1565,6 +1565,14 @@ impl Title {
     /// reads and opens as usual.
     pub fn open_recover(&mut self, folder: &str) -> bool {
         let dir = self.saves.join(folder);
+        if let Err(error) = crate::save::require_no_conversion_journal(&dir) {
+            self.set_mode(Mode::Error {
+                message: error.to_string(),
+                return_to: Box::new(Mode::Main),
+                alert: None,
+            });
+            return true;
+        }
         let Some(issue) = crate::save::level_data_needs_recovery(&dir) else {
             return false;
         };
@@ -1609,6 +1617,16 @@ impl Title {
                 ),
                 return_to: Box::new(return_to.clone()),
                 alert: Some(Alert::Symlink),
+            });
+            return Action::None;
+        }
+        if let Err(error) =
+            crate::save::require_no_conversion_journal(&self.saves.join(&world.folder))
+        {
+            self.set_mode(Mode::Error {
+                message: error.to_string(),
+                return_to: Box::new(return_to),
+                alert: None,
             });
             return Action::None;
         }
