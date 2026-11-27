@@ -88,14 +88,20 @@ pub(super) fn has_journal(root: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn recover(root: &Path) -> io::Result<Option<Format>> {
+pub(super) fn journal_format(root: &Path) -> io::Result<Option<Format>> {
     let native = exists_dir(&root.join(Format::Native.journal()))?;
     let anvil = exists_dir(&root.join(Format::Anvil.journal()))?;
-    let into = match (native, anvil) {
-        (false, false) => return Ok(None),
-        (true, false) => Format::Native,
-        (false, true) => Format::Anvil,
-        (true, true) => return Err(io::Error::other("conflicting conversion journals")),
+    match (native, anvil) {
+        (false, false) => Ok(None),
+        (true, false) => Ok(Some(Format::Native)),
+        (false, true) => Ok(Some(Format::Anvil)),
+        (true, true) => Err(io::Error::other("conflicting conversion journals")),
+    }
+}
+
+pub(super) fn recover(root: &Path) -> io::Result<Option<Format>> {
+    let Some(into) = journal_format(root)? else {
+        return Ok(None);
     };
     finish(root, into, &mut || {})?;
     Ok(Some(into))

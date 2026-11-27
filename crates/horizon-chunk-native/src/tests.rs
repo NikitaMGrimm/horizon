@@ -33,6 +33,7 @@ use std::{
 
 mod conversion;
 mod probe;
+mod world_conversion;
 use probe::Probe;
 
 const SHAPE: LevelShape = LevelShape::OVERWORLD;

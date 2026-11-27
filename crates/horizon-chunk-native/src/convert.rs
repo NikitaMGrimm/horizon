@@ -1,6 +1,15 @@
-//! Offline, verified conversion of a single dimension's chunk storage.
+//! Offline, verified conversion of chunk storage for a single dimension or a whole world.
 
 mod switch;
+mod world;
+
+#[cfg(test)]
+pub(crate) use world::convert_world_inner;
+pub(crate) use world::world_converter;
+pub use world::{
+    DimensionOutcome, DimensionReport, LEVEL_ANVIL_BACKUP, LEVEL_NATIVE_BACKUP, WorldContext,
+    WorldProgress, WorldReport, convert_world,
+};
 
 use crate::{NativeBackend, STORE_DIR, factory};
 use horizon_chunk_codec::{is_native_record, read_tag};
@@ -39,6 +48,15 @@ const BATCH: usize = 16;
 pub enum Format {
     Native,
     Anvil,
+}
+
+impl Format {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Anvil => "anvil",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -115,11 +133,39 @@ pub(super) fn recover_switch(root: &Path) -> io::Result<()> {
     switch::recover(root).map(drop)
 }
 
+pub(super) enum LockMode<'a> {
+    Acquire,
+    WorldLocked { world: &'a Path },
+}
+
 pub(crate) fn convert_inner(
     dimension: &Path,
     into: Format,
     context: &BackendContext<'_>,
     options: Options,
+    progress: impl FnMut(Progress),
+    staged_output: impl FnOnce(&Path) -> Result<()>,
+    switch_step: impl FnMut(),
+) -> Result<Outcome> {
+    convert_dimension_with_lock(
+        dimension,
+        into,
+        context,
+        options,
+        LockMode::Acquire,
+        progress,
+        staged_output,
+        switch_step,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn convert_dimension_with_lock(
+    dimension: &Path,
+    into: Format,
+    context: &BackendContext<'_>,
+    options: Options,
+    lock: LockMode<'_>,
     mut progress: impl FnMut(Progress),
     staged_output: impl FnOnce(&Path) -> Result<()>,
     mut switch_step: impl FnMut(),
@@ -137,8 +183,29 @@ pub(crate) fn convert_inner(
             "minecraft:overworld"
         }
     });
-    let _lease = factory::reserve_conversion(&world, &root)?;
-    let _session = lock_session(&root, &world)?;
+    let (_lease, _session) = match lock {
+        LockMode::Acquire => {
+            if world != root {
+                save::require_no_conversion_journal(&world)?;
+            }
+            let lease = factory::reserve_conversion(&world, &root)?;
+            let session = lock_session(&root, &world)?;
+            (Some(lease), Some(session))
+        }
+        LockMode::WorldLocked {
+            world: locked_world,
+        } => {
+            if world != locked_world {
+                return Err(format!(
+                    "{} does not belong to locked world {}",
+                    root.display(),
+                    locked_world.display()
+                )
+                .into());
+            }
+            (None, None)
+        }
+    };
     if switch::recover(&root)? == Some(into) {
         return Ok(Outcome::Recovered);
     }
