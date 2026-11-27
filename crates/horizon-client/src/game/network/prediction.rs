@@ -17,11 +17,23 @@ impl Game<'_> {
         if !host.hub.recording() {
             return;
         }
-        let tolerance = host
-            .hub
-            .anticheat
-            .as_deref()
-            .map_or(f64::INFINITY, |ac| ac.config.prediction.tolerance);
+        let (tolerance, blatant_speed) =
+            host.hub
+                .anticheat
+                .as_deref()
+                .map_or((f64::INFINITY, f64::INFINITY), |ac| {
+                    let tol = if ac.config.runs(horizon_anticheat::Check::Prediction) {
+                        ac.config.prediction.tolerance
+                    } else {
+                        f64::INFINITY
+                    };
+                    let speed = if ac.config.runs(horizon_anticheat::Check::Blatant) {
+                        ac.config.blatant.speed
+                    } else {
+                        f64::INFINITY
+                    };
+                    (tol, speed)
+                });
         // The item the guest is using (eating, a bow, a shield): its client moves at the item's
         // `use_effects` speed (ItemUseModifier, 0.2 for most), and may not sprint. The server's copy
         // of a guest doesn't follow it (Game.sync_player_body is the window's player's), so the
@@ -117,11 +129,13 @@ impl Game<'_> {
                 }
                 let replay = g.replay.as_deref_mut()?;
                 // Rebase missing or unplayable history, excused until the moves agree.
-                let Some(over) = replay.catch_up(record, server, tolerance, &mut run) else {
+                let Some(over) =
+                    replay.catch_up_with(record, server, tolerance, blatant_speed, &mut run)
+                else {
                     g.replay = Some(Box::new(Replay::rebased(server, g.position, record)));
                     return None;
                 };
-                if over.ticks == 0 || waiting {
+                if (over.ticks == 0 && over.gross == 0) || waiting {
                     return None;
                 }
                 Some(over)
@@ -144,7 +158,8 @@ impl Game<'_> {
             return;
         }
         let agreed = g.replay.as_deref().expect("played above").agreed();
-        let events = host.hub.anticheat_prediction(conn, &over, agreed);
+        let dim = self.dim.id();
+        let events = host.hub.anticheat_prediction(conn, &over, agreed, dim);
         for event in events {
             self.lan_log_event(event);
         }

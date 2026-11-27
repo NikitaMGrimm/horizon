@@ -259,7 +259,8 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        if ac.config.runs(Check::Prediction) {
+        let runs_pred = ac.config.runs(Check::Prediction);
+        if runs_pred || ac.config.runs(Check::Blatant) {
             let overdue = self.guests.update(i, |g| {
                 let (input, sprinting) = (g.input, g.client_sprinting);
                 let record = g.record.get_or_insert_default();
@@ -270,7 +271,9 @@ impl Hub {
             });
             // A client that leaves the pings unanswered keeps the replay from knowing what it had
             // seen: once a second while it does, that counts as a tick as far off as one can weigh.
-            if let Some(pings) = overdue {
+            if runs_pred
+                && let Some(pings) = overdue
+            {
                 let detail = format!("left the server's last {pings} pings unanswered");
                 self.flag(i, Check::Prediction, 5.0, &detail, events);
             }
@@ -286,13 +289,20 @@ impl Hub {
             .guests
             .update(i, |g| g.anticheat.timer.tick_end(rate, config))
         {
-            self.flag(
-                i,
-                Check::Timer,
-                1.0,
-                &format!("{ahead:.0} ms ahead"),
-                events,
-            );
+            // Count only the first timer flag per 10-second wall-clock window with weight 2,
+            // so lag-spike bursts do not stack onto clean connections.
+            if self
+                .guests
+                .update(i, |g| g.anticheat.timer.take_flag_window())
+            {
+                self.flag(
+                    i,
+                    Check::Timer,
+                    2.0,
+                    &format!("{ahead:.0} ms ahead"),
+                    events,
+                );
+            }
         }
     }
 
@@ -515,27 +525,57 @@ impl Hub {
         conn: u32,
         over: &super::prediction::Over,
         agreed: [f64; 3],
+        dimension: &str,
     ) -> Vec<HostEvent> {
         let mut events = Vec::new();
         if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
-            let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
-            // The worst tick as played, so the log tells a lag, a glide or a ladder from a cheat.
-            let worst = over
-                .at_worst
-                .map_or(String::new(), |p| format!("; {}", p.describe()));
-            let detail = format!(
-                "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
-                over.worst, over.ticks
-            );
-            let weight = over.weight;
-            self.flag_to(
-                i,
-                Check::Prediction,
-                weight,
-                &detail,
-                &mut events,
-                Some(agreed),
-            );
+            let runs_blatant = self
+                .anticheat
+                .as_deref()
+                .is_some_and(|ac| ac.config.runs(Check::Blatant));
+            let runs_prediction = self
+                .anticheat
+                .as_deref()
+                .is_some_and(|ac| ac.config.runs(Check::Prediction));
+            // Evaluate Blatant first so its anchored `gross_from` setback takes precedence if both act.
+            if over.gross > 0 && runs_blatant {
+                let gticks = if over.gross == 1 { "tick" } else { "ticks" };
+                let gworst = over.gross_worst.map_or(String::new(), |p| {
+                    format!("; {}, dim {dimension}", p.describe())
+                });
+                let gdetail = format!(
+                    "ground speed exceeded replay ({} {gticks}{gworst})",
+                    over.gross
+                );
+                self.flag_to(
+                    i,
+                    Check::Blatant,
+                    over.gross as f32,
+                    &gdetail,
+                    &mut events,
+                    Some(over.gross_from.unwrap_or(agreed)),
+                );
+            }
+            if over.ticks > 0 && runs_prediction {
+                let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
+                // The worst tick as played, so the log tells a lag, a glide or a ladder from a cheat.
+                let worst = over.at_worst.map_or(String::new(), |p| {
+                    format!("; {}, dim {dimension}", p.describe())
+                });
+                let detail = format!(
+                    "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
+                    over.worst, over.ticks
+                );
+                let weight = over.weight;
+                self.flag_to(
+                    i,
+                    Check::Prediction,
+                    weight,
+                    &detail,
+                    &mut events,
+                    Some(agreed),
+                );
+            }
         }
         events
     }
