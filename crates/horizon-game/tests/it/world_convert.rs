@@ -653,6 +653,7 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
         );
+        assert_converted(&out, &local_world, into);
     }
     let overworld = save::dimension_dir(&local_world, "minecraft:overworld");
     let round_tripped = read_record(&overworld, FULL_FILE, FULL_POS);
@@ -692,6 +693,11 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
         );
+        assert_converted(&out, &server_world, into);
+    }
+    // `--server` takes the dedicated server's mod side but runs no server.
+    for file in ["server.properties", "eula.txt"] {
+        assert!(!cwd.join(file).exists(), "convert --server wrote {file}");
     }
     let server_overworld = save::dimension_dir(&server_world, "minecraft:overworld");
     assert_eq!(
@@ -723,4 +729,21 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr),
     );
+}
+
+/// The command converted the world's one dimension `into` the format, not exited early.
+fn assert_converted(out: &std::process::Output, world: &std::path::Path, into: &str) {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("Converted 1 dimension(s) to {into}")),
+        "no conversion to {into}:\n{stdout}"
+    );
+    let overworld = save::dimension_dir(world, "minecraft:overworld");
+    if into == "native" {
+        assert!(overworld.join("chunks.horizon").is_dir());
+        assert!(world.join("level.horizon.dat").is_file());
+    } else {
+        assert!(overworld.join("chunks.horizon.backup").is_dir());
+        assert!(!world.join("level.horizon.dat").exists());
+    }
 }
