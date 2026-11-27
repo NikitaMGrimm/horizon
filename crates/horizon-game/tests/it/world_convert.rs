@@ -340,14 +340,17 @@ fn convert_command_round_trips_synthetic_world_and_refuses_invalid_worlds() {
     let res_str = resources.to_str().unwrap();
     let world_str = world.to_str().unwrap();
 
-    // 1. Anvil -> native via the real executable.
+    // 1. Anvil -> native via the real executable, with paths relative to where it was started
+    // and another game folder: --game-dir must not move them.
     let to_native = run_cli(
         cwd,
         &[
+            "--game-dir",
+            "game",
             "--resources",
-            res_str,
+            "resources",
             "convert",
-            world_str,
+            "world",
             "--into",
             "native",
             "--verify",
