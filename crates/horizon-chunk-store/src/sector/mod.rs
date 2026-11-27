@@ -713,6 +713,26 @@ impl SectorStore {
 }
 
 impl SectorStore {
+    /// List `kind` in a single region without enumerating the store directory.
+    pub fn keys_in_region(&self, kind: u8, rx: i32, rz: i32) -> io::Result<Vec<Key>> {
+        let Some(region) = self.region((rx, rz), false)? else {
+            return Ok(Vec::new());
+        };
+        region.check()?;
+        Ok(region.keys(kind))
+    }
+
+    /// Check the index without reading or validating the record payload.
+    pub fn contains_key(&self, key: Key) -> io::Result<bool> {
+        let Some(region) = self.region(key.region(), false)? else {
+            return Ok(false);
+        };
+        region.check()?;
+        Ok(region
+            .table(key.kind)
+            .is_some_and(|table| table.load(key.slot()).0 != 0))
+    }
+
     fn read_with_cold_lookup(
         &self,
         key: Key,
@@ -797,11 +817,8 @@ impl RecordStore for SectorStore {
 
     fn keys(&self, kind: u8) -> io::Result<Vec<Key>> {
         let mut keys = Vec::new();
-        for rk in self.region_keys()? {
-            if let Some(region) = self.region(rk, false)? {
-                region.check()?;
-                keys.extend(region.keys(kind));
-            }
+        for (rx, rz) in self.region_keys()? {
+            keys.extend(self.keys_in_region(kind, rx, rz)?);
         }
         Ok(keys)
     }
