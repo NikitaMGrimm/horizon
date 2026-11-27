@@ -195,15 +195,6 @@ mod tests {
             event.files.push((
                 "tags/testmod:item/native_keys".into(),
                 serde_json::to_vec(&json!({
-                    "neoforge:conditions": [{"type": "testmod:flag", "allow": true}],
-                    "values": ["minecraft:stone"]
-                }))
-                .unwrap(),
-            ));
-            event.files.push((
-                "tags/testmod:item/native_denied".into(),
-                serde_json::to_vec(&json!({
-                    "neoforge:conditions": [{"type": "testmod:flag", "allow": false}],
                     "values": ["minecraft:stone"]
                 }))
                 .unwrap(),
@@ -227,25 +218,28 @@ mod tests {
         fs::create_dir_all(pack.join("data/pack_test/tags/item")).unwrap();
         fs::write(
             pack.join("pack.mcmeta"),
-            r#"{"pack":{"description":"test","min_format":[121,0],"max_format":[121,0]}}"#,
-        )
-        .unwrap();
-        fs::write(
-            pack.join("data/pack_test/tags/item/feature_keys.json"),
             json!({
-                "neoforge:conditions": [{
-                    "type": "neoforge:feature_flags_enabled",
-                    "flags": ["minecraft:redstone_experiments"]
-                }],
-                "values": ["minecraft:stone"]
+                "pack": {
+                    "description": "test",
+                    "min_format": [
+                        horizon_core::version::DATA_PACK_FORMAT.0,
+                        horizon_core::version::DATA_PACK_FORMAT.1
+                    ],
+                    "max_format": [
+                        horizon_core::version::DATA_PACK_FORMAT.0,
+                        horizon_core::version::DATA_PACK_FORMAT.1
+                    ]
+                },
+                "features": {
+                    "enabled": ["minecraft:redstone_experiments"]
+                }
             })
             .to_string(),
         )
         .unwrap();
         fs::write(
-            pack.join("data/pack_test/tags/item/custom_keys.json"),
+            pack.join("data/pack_test/tags/item/feature_keys.json"),
             json!({
-                "neoforge:conditions": [{"type": "testmod:flag", "allow": true}],
                 "values": ["minecraft:stone"]
             })
             .to_string(),
@@ -257,7 +251,7 @@ mod tests {
             "minecraft:redstone_experiments".to_owned(),
         ];
         let mut level = Level {
-            enabled_features: features.clone(),
+            enabled_features: features.clone().into(),
             data_packs: Some((vec!["vanilla".into(), "file/test_pack".into()], Vec::new())),
             ..Default::default()
         };
@@ -278,23 +272,35 @@ mod tests {
                     &features,
                     &[],
                 );
+                let overlay =
+                    world_entry::build_pack_overlay(&mods, &stack, &root, Vec::new()).unwrap();
+                assert!(overlay.conditions.allows_file(
+                    &json!({"neoforge:conditions": [{"type": "testmod:flag", "allow": true}]}),
+                    "testmod:allowed"
+                ));
+                assert!(!overlay.conditions.allows_file(
+                    &json!({"neoforge:conditions": [{"type": "testmod:flag", "allow": false}]}),
+                    "testmod:denied"
+                ));
+                assert!(overlay.conditions.allows_file(
+                    &json!({"neoforge:conditions": [{
+                        "type": "neoforge:feature_flags_enabled",
+                        "flags": ["minecraft:redstone_experiments"]
+                    }]}),
+                    "testmod:feature_on"
+                ));
+                overlay.conditions.check_errors().unwrap();
+
                 let tags = load_world_item_tags(&mods, &stack, &root).unwrap();
                 assert!(tags.contains(&"minecraft:planks".to_owned()), "{tags:?}");
                 assert!(
                     tags.contains(&"pack_test:feature_keys".to_owned()),
                     "{tags:?}"
                 );
-                assert!(
-                    tags.contains(&"pack_test:custom_keys".to_owned()),
-                    "{tags:?}"
-                );
                 assert!(tags.contains(&"testmod:native_keys".to_owned()), "{tags:?}");
-                assert!(
-                    !tags.contains(&"testmod:native_denied".to_owned()),
-                    "{tags:?}"
-                );
 
-                // Without the feature flag enabled, feature_keys is excluded.
+                // Without the feature flag enabled, the feature-gated datapack and its tag are
+                // excluded and feature-flag load conditions evaluate false.
                 let vanilla_only = vec!["minecraft:vanilla".to_owned()];
                 let stack_no_feat = functions::pack_stack(
                     &world,
@@ -305,6 +311,16 @@ mod tests {
                     &vanilla_only,
                     &[],
                 );
+                let overlay_no_feat =
+                    world_entry::build_pack_overlay(&mods, &stack_no_feat, &root, Vec::new())
+                        .unwrap();
+                assert!(!overlay_no_feat.conditions.allows_file(
+                    &json!({"neoforge:conditions": [{
+                        "type": "neoforge:feature_flags_enabled",
+                        "flags": ["minecraft:redstone_experiments"]
+                    }]}),
+                    "testmod:feature_off"
+                ));
                 let tags_no_feat = load_world_item_tags(&mods, &stack_no_feat, &root).unwrap();
                 assert!(
                     !tags_no_feat.contains(&"pack_test:feature_keys".to_owned()),

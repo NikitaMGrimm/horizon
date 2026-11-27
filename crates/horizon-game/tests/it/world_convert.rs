@@ -499,7 +499,7 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
     let resources = cwd.join("resources");
     let (registry, biomes, tables) = write_synthetic_resources(&resources);
 
-    // Content mod with a feature-gated item tag (tests stage_condition_inventory + stack.content).
+    // Content mod with an item tag (tests mod content overlay + stack.content).
     let dev_mod = cwd.join("feature-mod");
     fs::create_dir_all(dev_mod.join("data/feature_mod/tags/item")).unwrap();
     fs::write(
@@ -510,10 +510,6 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
     fs::write(
         dev_mod.join("data/feature_mod/tags/item/mod_keys.json"),
         serde_json::json!({
-            "neoforge:conditions": [{
-                "type": "neoforge:feature_flags_enabled",
-                "flags": ["minecraft:redstone_experiments"]
-            }],
             "values": ["minecraft:oak_planks"]
         })
         .to_string(),
@@ -531,10 +527,6 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
     fs::write(
         server_mod.join("data/server_mod/tags/item/server_keys.json"),
         serde_json::json!({
-            "neoforge:conditions": [{
-                "type": "neoforge:feature_flags_enabled",
-                "flags": ["minecraft:redstone_experiments"]
-            }],
             "values": ["minecraft:stone"]
         })
         .to_string(),
@@ -566,6 +558,9 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
                         horizon_core::version::DATA_PACK_FORMAT.1
                     ],
                     "description": "Feature tag test"
+                },
+                "features": {
+                    "enabled": ["minecraft:redstone_experiments"]
                 }
             })
             .to_string(),
@@ -574,10 +569,6 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
         fs::write(
             pack.join("data/pack_test/tags/item/pack_keys.json"),
             serde_json::json!({
-                "neoforge:conditions": [{
-                    "type": "neoforge:feature_flags_enabled",
-                    "flags": ["minecraft:redstone_experiments"]
-                }],
                 "values": ["minecraft:bricks"]
             })
             .to_string(),
