@@ -2196,6 +2196,7 @@ dependencies = [
  "horizon-mod-package",
  "horizon-protocol",
  "horizon-theme",
+ "horizon-world",
  "serde_json",
  "tempfile",
  "winresource",
