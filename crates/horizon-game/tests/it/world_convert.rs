@@ -161,7 +161,16 @@ fn write_synthetic_resources(root: &Path) -> (&'static BlockRegistry, Biomes, Sa
     fs::write(
         root.join("command-registries.json"),
         serde_json::json!({
-            "minecraft:item": { "entries": SYNTHETIC_BLOCKS }
+            "persistent_components": ["minecraft:lock"],
+            "by_registry": {
+                "minecraft:item": {
+                    "ids": SYNTHETIC_BLOCKS,
+                    "tags": ["minecraft:planks"]
+                },
+                "minecraft:data_component_type": {
+                    "ids": ["minecraft:lock"]
+                }
+            }
         })
         .to_string(),
     )
@@ -465,5 +474,246 @@ fn convert_command_round_trips_synthetic_world_and_refuses_invalid_worlds() {
         String::from_utf8_lossy(&old_res.stderr).contains("open the world in Horizon first"),
         "{}",
         String::from_utf8_lossy(&old_res.stderr)
+    );
+}
+
+#[test]
+fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways() {
+    let scratch = tempfile::tempdir().unwrap();
+    let cwd = scratch.path();
+    let resources = cwd.join("resources");
+    let (registry, biomes, tables) = write_synthetic_resources(&resources);
+
+    // Content mod with a feature-gated item tag (tests stage_condition_inventory + stack.content).
+    let dev_mod = cwd.join("feature-mod");
+    fs::create_dir_all(dev_mod.join("data/feature_mod/tags/item")).unwrap();
+    fs::write(
+        dev_mod.join("horizon-mod.toml"),
+        "id = 'feature_mod'\nname = 'Feature Mod'\nversion = '1.0.0'\napi = '0.2'\nside = 'both'\ncapabilities = ['registries']\n",
+    )
+    .unwrap();
+    fs::write(
+        dev_mod.join("data/feature_mod/tags/item/mod_keys.json"),
+        serde_json::json!({
+            "neoforge:conditions": [{
+                "type": "neoforge:feature_flags_enabled",
+                "flags": ["minecraft:redstone_experiments"]
+            }],
+            "values": ["minecraft:oak_planks"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Server-only content mod used to verify `--server` resolves dedicated-server mod sets.
+    let server_mod = cwd.join("server-mod");
+    fs::create_dir_all(server_mod.join("data/server_mod/tags/item")).unwrap();
+    fs::write(
+        server_mod.join("horizon-mod.toml"),
+        "id = 'server_mod'\nname = 'Server Mod'\nversion = '1.0.0'\napi = '0.2'\nside = 'server'\ncapabilities = ['registries']\n",
+    )
+    .unwrap();
+    fs::write(
+        server_mod.join("data/server_mod/tags/item/server_keys.json"),
+        serde_json::json!({
+            "neoforge:conditions": [{
+                "type": "neoforge:feature_flags_enabled",
+                "flags": ["minecraft:redstone_experiments"]
+            }],
+            "values": ["minecraft:stone"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let make_world = |world: &Path, enabled_features: Vec<String>, include_server_tag: bool| {
+        let mut level = Level {
+            name: "Feature Tag Convert".into(),
+            seed: 42,
+            enabled_features,
+            data_packs: Some((vec!["vanilla".into(), "file/pack".into()], Vec::new())),
+            ..Default::default()
+        };
+        level.write(world).unwrap();
+
+        let pack = world.join("datapacks/pack");
+        fs::create_dir_all(pack.join("data/pack_test/tags/item")).unwrap();
+        fs::write(
+            pack.join("pack.mcmeta"),
+            serde_json::json!({
+                "pack": {
+                    "min_format": [
+                        horizon_core::version::DATA_PACK_FORMAT.0,
+                        horizon_core::version::DATA_PACK_FORMAT.1
+                    ],
+                    "max_format": [
+                        horizon_core::version::DATA_PACK_FORMAT.0,
+                        horizon_core::version::DATA_PACK_FORMAT.1
+                    ],
+                    "description": "Feature tag test"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            pack.join("data/pack_test/tags/item/pack_keys.json"),
+            serde_json::json!({
+                "neoforge:conditions": [{
+                    "type": "neoforge:feature_flags_enabled",
+                    "flags": ["minecraft:redstone_experiments"]
+                }],
+                "values": ["minecraft:bricks"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let shape = LevelShape::OVERWORLD;
+        let mut chunk = Chunk::with_layout(FULL_POS.0, FULL_POS.1, shape.column());
+        let y = shape.min_y;
+        let base_x = FULL_POS.0 * 16;
+        let base_z = FULL_POS.1 * 16;
+        chunk.set(0, y, 0, 7); // minecraft:chest
+        chunk.set(1, y, 0, 7); // minecraft:chest
+        if include_server_tag {
+            chunk.set(2, y, 0, 7); // minecraft:chest
+        }
+        let mut full_tag = save::encode_with(&chunk, registry, &biomes, Some(&tables), shape);
+        let lock_chest = |x: i32, z: i32, item_tag: &str| {
+            Tag::compound([
+                ("id", Tag::String("minecraft:chest".into())),
+                ("x", Tag::Int(x)),
+                ("y", Tag::Int(y)),
+                ("z", Tag::Int(z)),
+                ("Items", Tag::List(Vec::new())),
+                (
+                    "components",
+                    Tag::compound([(
+                        "minecraft:lock",
+                        Tag::compound([("items", Tag::String(item_tag.into()))]),
+                    )]),
+                ),
+            ])
+        };
+        let mut block_entities = vec![
+            lock_chest(base_x, base_z, "#feature_mod:mod_keys"),
+            lock_chest(base_x + 1, base_z, "#pack_test:pack_keys"),
+        ];
+        if include_server_tag {
+            block_entities.push(lock_chest(base_x + 2, base_z, "#server_mod:server_keys"));
+        }
+        if let Tag::Compound(ref mut map) = full_tag.tag {
+            map.insert("block_entities".into(), Tag::List(block_entities));
+        }
+        let overworld = save::dimension_dir(world, "minecraft:overworld");
+        write_record(&overworld, FULL_FILE, FULL_POS, &full_tag);
+        full_tag
+    };
+
+    let res_str = resources.to_str().unwrap();
+    let dev_mod_str = dev_mod.to_str().unwrap();
+    let server_mod_str = server_mod.to_str().unwrap();
+
+    // 1. Default (integrated-server) conversion with feature-gated content-mod and datapack tags.
+    let local_world = cwd.join("world-local");
+    let expected_local = make_world(
+        &local_world,
+        vec![
+            "minecraft:vanilla".into(),
+            "minecraft:redstone_experiments".into(),
+        ],
+        false,
+    );
+    for into in ["native", "anvil"] {
+        let out = run_cli(
+            cwd,
+            &[
+                "--resources",
+                res_str,
+                "--dev-mod",
+                dev_mod_str,
+                "convert",
+                local_world.to_str().unwrap(),
+                "--into",
+                into,
+                "--verify",
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "local {into} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+    let overworld = save::dimension_dir(&local_world, "minecraft:overworld");
+    let round_tripped = read_record(&overworld, FULL_FILE, FULL_POS);
+    assert_eq!(round_tripped, expected_local);
+
+    // 2. Dedicated-server (`--server`) conversion with server-side mod + feature-gated tags.
+    let server_world = cwd.join("world-server");
+    let expected_server = make_world(
+        &server_world,
+        vec![
+            "minecraft:vanilla".into(),
+            "minecraft:redstone_experiments".into(),
+        ],
+        true,
+    );
+    for into in ["native", "anvil"] {
+        let out = run_cli(
+            cwd,
+            &[
+                "--resources",
+                res_str,
+                "--dev-mod",
+                dev_mod_str,
+                "--dev-mod",
+                server_mod_str,
+                "convert",
+                server_world.to_str().unwrap(),
+                "--into",
+                into,
+                "--server",
+                "--verify",
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "server {into} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+    let server_overworld = save::dimension_dir(&server_world, "minecraft:overworld");
+    assert_eq!(
+        read_record(&server_overworld, FULL_FILE, FULL_POS),
+        expected_server
+    );
+
+    // 3. When the world does not enable the feature flag, the gated tag is inactive and strict
+    // conversion refuses rather than silently dropping the `#tag` component value.
+    let disabled_world = cwd.join("world-feature-off");
+    make_world(&disabled_world, vec!["minecraft:vanilla".into()], false);
+    let refused = run_cli(
+        cwd,
+        &[
+            "--resources",
+            res_str,
+            "--dev-mod",
+            dev_mod_str,
+            "convert",
+            disabled_world.to_str().unwrap(),
+            "--into",
+            "native",
+            "--verify",
+        ],
+    );
+    assert!(
+        !refused.status.success(),
+        "expected refusal when feature flag is off:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr),
     );
 }

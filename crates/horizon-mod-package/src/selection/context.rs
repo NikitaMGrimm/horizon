@@ -59,13 +59,14 @@ impl std::error::Error for MissingValue {}
 
 impl LaunchArguments {
     /// The installation receiving dependency declarations: an integrated server
-    /// belongs to the client installation; `--dedicated` selects the server one.
+    /// belongs to the client installation; `--dedicated` and `convert --server`
+    /// select the server one.
     pub fn installation_side(&self) -> crate::manifest::Side {
-        if self
-            .rest
-            .iter()
-            .any(|argument| matches!(argument, Argument::Dedicated(_)))
-        {
+        if self.rest.iter().any(|argument| match argument {
+            Argument::Dedicated(_) => true,
+            Argument::Convert(args) => convert_has_server_flag(args),
+            _ => false,
+        }) {
             crate::manifest::Side::Server
         } else {
             crate::manifest::Side::Client
@@ -211,6 +212,20 @@ impl LaunchArguments {
         }
         Ok(Self { context, rest })
     }
+}
+
+fn convert_has_server_flag(args: &[String]) -> bool {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--into" | "--resources" => {
+                let _ = iter.next();
+            }
+            "--server" => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -404,6 +419,7 @@ mod tests {
         assert_eq!(parsed.context.game_dir, Path::new("/start/game"));
         assert_eq!(parsed.context.home, Path::new("/start/cache"));
         assert_eq!(parsed.context.dev_mods, [PathBuf::from("/start/pack.hmod")]);
+        assert_eq!(parsed.installation_side(), Side::Client);
         assert_eq!(parsed.jar_side(), Side::Server);
         assert!(!parsed.is_information_request());
         assert_eq!(
@@ -419,5 +435,25 @@ mod tests {
             ]
         );
         assert!(parse(&["convert", "--help"], None).is_information_request());
+
+        let server = parse(
+            &["convert", "world-copy", "--into", "native", "--server"],
+            None,
+        );
+        assert_eq!(server.installation_side(), Side::Server);
+        assert_eq!(server.jar_side(), Side::Server);
+
+        let value_named_server = parse(
+            &[
+                "convert",
+                "world-copy",
+                "--resources",
+                "--server",
+                "--into",
+                "native",
+            ],
+            None,
+        );
+        assert_eq!(value_named_server.installation_side(), Side::Client);
     }
 }

@@ -645,19 +645,7 @@ pub fn convert(dir: &Path, args: &[String]) -> Result<(), String> {
     let program = horizon_server_launch::program(&config, dir)?;
     let resources = horizon_server_launch::resources(&config, dir, Some(&program))?;
     let world = world.unwrap_or_else(|| dir.join(&config.world.name));
-    let mut command = crate::process::command(&program);
-    command
-        .arg("--game-dir")
-        .arg(dir)
-        .arg("--resources")
-        .arg(&resources)
-        .arg("convert")
-        .arg(&world)
-        .arg("--into")
-        .arg(into);
-    if keep_staging {
-        command.arg("--keep-staging");
-    }
+    let mut command = convert_command(&program, dir, &resources, &world, into, keep_staging);
     let status = command
         .status()
         .map_err(|e| format!("running {}: {e}", program.display()))?;
@@ -671,6 +659,31 @@ pub fn convert(dir: &Path, args: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn convert_command(
+    program: &Path,
+    dir: &Path,
+    resources: &Path,
+    world: &Path,
+    into: &str,
+    keep_staging: bool,
+) -> std::process::Command {
+    let mut command = crate::process::command(program);
+    command
+        .arg("--game-dir")
+        .arg(dir)
+        .arg("--resources")
+        .arg(resources)
+        .arg("convert")
+        .arg(world)
+        .arg("--into")
+        .arg(into)
+        .arg("--server");
+    if keep_staging {
+        command.arg("--keep-staging");
+    }
+    command
 }
 
 /// `logs [-f] [-n N]`: the last lines, from the running server or else from logs/latest.log.
@@ -823,6 +836,21 @@ mod tests {
         let config = config::Config::default();
         let err = backup::create(&dir, &config, "blocked.zip").unwrap_err();
         assert!(err.contains("re-run the conversion"), "{err}");
+
+        let cmd = convert_command(
+            Path::new("horizon-engine"),
+            &dir,
+            Path::new("/res"),
+            &world,
+            "native",
+            true,
+        );
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|a| a == "--server"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--keep-staging"), "{args:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

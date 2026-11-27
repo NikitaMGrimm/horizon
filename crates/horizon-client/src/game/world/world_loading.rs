@@ -1128,6 +1128,21 @@ fn keep_structure_references(
     }));
 }
 
+/// Build the component-aware [`horizon_client::save::SaveTables`] shared by world opening and
+/// offline world conversion.
+pub(super) fn build_save_tables(
+    assets: &Assets,
+    resources: &std::path::Path,
+    item_data: &ItemData,
+    keep_export: bool,
+) -> Option<horizon_client::save::SaveTables> {
+    let registry = super::chat::command_export(resources, keep_export)?;
+    let pack_items = item_data.defaults().entries().keys().cloned();
+    Some(
+        horizon_client::save::SaveTables::new(assets).with_component_registry(registry, pack_items),
+    )
+}
+
 pub(super) fn make_streaming(
     res: &Resources,
     pack: &PackResources,
@@ -1146,12 +1161,12 @@ pub(super) fn make_streaming(
     save.enable_trusted_fluid_load();
     if let Some(tables) = same_world.and_then(|open| open.tables.get()) {
         let _ = save.tables.set(Arc::clone(tables));
-    } else if let Some(registry) =
-        super::chat::command_export(&options.resources, options.dedicated.is_none())
-    {
-        let pack_items = res.core.item_data.defaults().entries().keys().cloned();
-        let tables = horizon_client::save::SaveTables::new(&pack.assets)
-            .with_component_registry(registry, pack_items);
+    } else if let Some(tables) = build_save_tables(
+        &pack.assets,
+        &options.resources,
+        &res.core.item_data,
+        options.dedicated.is_none(),
+    ) {
         let _ = save.tables.set(Arc::new(tables));
     }
     // One section palette budget per world, not one per level.

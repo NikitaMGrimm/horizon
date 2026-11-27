@@ -7,6 +7,7 @@ pub(super) struct ConvertOptions {
     pub(super) world: PathBuf,
     pub(super) into: horizon_client::save::WorldStorageFormat,
     pub(super) keep_staging: bool,
+    pub(super) server: bool,
 }
 
 #[derive(Clone)]
@@ -302,6 +303,11 @@ impl Options {
                     let Some(convert) = parse_convert_args(&args, &mut o.resources)? else {
                         return Ok(None);
                     };
+                    o.execution_role = if convert.server {
+                        execution_role::ExecutionRole::DedicatedServer
+                    } else {
+                        execution_role::ExecutionRole::IntegratedServer
+                    };
                     o.headless = true;
                     o.offscreen = true;
                     o.convert = Some(convert);
@@ -410,10 +416,11 @@ impl Options {
 
 fn parse_convert_args(args: &[String], resources: &mut PathBuf) -> Result<Option<ConvertOptions>> {
     use horizon_client::save::WorldStorageFormat;
-    const USAGE: &str = "usage: horizon-client convert <WORLD> --into native|anvil [--resources DIR] [--verify] [--keep-staging]";
+    const USAGE: &str = "usage: horizon-client convert <WORLD> --into native|anvil [--resources DIR] [--server] [--verify] [--keep-staging]";
     let mut world = None;
     let mut into = None;
     let mut keep_staging = false;
+    let mut server = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -426,6 +433,7 @@ fn parse_convert_args(args: &[String], resources: &mut PathBuf) -> Result<Option
                      Options:\n  \
                      --into native|anvil   Target chunk storage format (required)\n  \
                      --resources DIR       Prepared 26.3 resources folder (default: beside executable or .local/horizon-client/{})\n  \
+                     --server              Resolve mods as a dedicated server installation (used by horizon-server convert)\n  \
                      --verify              Verify every converted record before switching (always enabled)\n  \
                      --keep-staging        Keep unfinished staging directories on failure for inspection",
                     horizon_core::VANILLA_VERSION
@@ -443,6 +451,7 @@ fn parse_convert_args(args: &[String], resources: &mut PathBuf) -> Result<Option
             "--resources" => {
                 *resources = PathBuf::from(iter.next().ok_or(USAGE)?);
             }
+            "--server" if !server => server = true,
             "--verify" => {}
             "--keep-staging" if !keep_staging => keep_staging = true,
             other if other.starts_with('-') => {
@@ -460,6 +469,7 @@ fn parse_convert_args(args: &[String], resources: &mut PathBuf) -> Result<Option
         world,
         into,
         keep_staging,
+        server,
     }))
 }
 
@@ -491,5 +501,40 @@ mod tests {
             limit(&["--frames", "10", "--timeout-seconds", "30"]),
             secs(30)
         );
+    }
+
+    #[test]
+    fn convert_sets_server_execution_role_and_installation_side() {
+        use horizon_mod_package::manifest::Side;
+
+        let local = Options::parse(
+            ["convert", "my-world", "--into", "native"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            local.execution_role,
+            execution_role::ExecutionRole::IntegratedServer
+        );
+        assert_eq!(local.mods.installation_side, Side::Client);
+        assert_eq!(local.mods.jar_side, Side::Server);
+        assert!(!local.convert.as_ref().unwrap().server);
+
+        let dedicated = Options::parse(
+            ["convert", "my-world", "--into", "native", "--server"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            dedicated.execution_role,
+            execution_role::ExecutionRole::DedicatedServer
+        );
+        assert_eq!(dedicated.mods.installation_side, Side::Server);
+        assert_eq!(dedicated.mods.jar_side, Side::Server);
+        assert!(dedicated.convert.as_ref().unwrap().server);
     }
 }
