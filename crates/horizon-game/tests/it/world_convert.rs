@@ -598,6 +598,7 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
         let lock_chest = |x: i32, z: i32, item_tag: &str| {
             Tag::compound([
                 ("id", Tag::String("minecraft:chest".into())),
+                ("keepPacked", Tag::Byte(0)),
                 ("x", Tag::Int(x)),
                 ("y", Tag::Int(y)),
                 ("z", Tag::Int(z)),
