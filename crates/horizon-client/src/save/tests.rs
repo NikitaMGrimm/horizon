@@ -157,6 +157,13 @@ fn conversion_journal_refuses_open_save_recovery_and_migration() {
     assert!(!fall_back_to_level_dat_old(path));
     assert!(!restore_level_data_from_old(path));
     assert!(migrate_legacy(path).is_err());
+    assert!(upgrade_older_world(path).is_err());
+    assert!(write_world_seed(path, 99).is_err());
+    assert!(write_world_gen_settings(path, 99, WorldGen::default()).is_err());
+    assert!(biome_regions::choose(path, true, true).is_err());
+    assert!(biome_regions::create(path).is_err());
+    assert!(biome_regions::open(path).is_err());
+    assert!(horizon_world::datafix::files::adopt_dimension_saved_data(path).is_err());
     assert!(horizon_world::world_storage::require_anvil(path, "upgrade").is_err());
 
     // Corrupt and non-file journals are also refused.
