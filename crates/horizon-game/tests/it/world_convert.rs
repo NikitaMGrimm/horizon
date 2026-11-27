@@ -96,12 +96,17 @@ fn write_synthetic_resources(root: &Path) -> (&'static BlockRegistry, Biomes, Sa
         .iter()
         .map(|_| serde_json::json!([0, 0]))
         .collect();
+    let behaviour_items: serde_json::Map<String, serde_json::Value> = SYNTHETIC_BLOCKS
+        .iter()
+        .map(|name| ((*name).to_owned(), serde_json::json!({})))
+        .collect();
     fs::write(
         root.join("block-behaviours.json"),
         serde_json::json!({
             "blocks": behaviour_blocks,
             "fluids": [],
             "states": behaviour_states,
+            "items": behaviour_items,
         })
         .to_string(),
     )
@@ -158,11 +163,21 @@ fn write_synthetic_resources(root: &Path) -> (&'static BlockRegistry, Biomes, Sa
         serde_json::json!({ "values": ["minecraft:oak_planks"] }).to_string(),
     )
     .unwrap();
+    let command_blocks: serde_json::Map<String, serde_json::Value> = SYNTHETIC_BLOCKS
+        .iter()
+        .map(|name| ((*name).to_owned(), serde_json::json!({})))
+        .collect();
     fs::write(
         root.join("command-registries.json"),
         serde_json::json!({
+            "blocks": command_blocks,
+            "items": SYNTHETIC_BLOCKS,
             "persistent_components": ["minecraft:lock"],
             "by_registry": {
+                "minecraft:block": {
+                    "ids": SYNTHETIC_BLOCKS,
+                    "tags": []
+                },
                 "minecraft:item": {
                     "ids": SYNTHETIC_BLOCKS,
                     "tags": ["minecraft:planks"]
