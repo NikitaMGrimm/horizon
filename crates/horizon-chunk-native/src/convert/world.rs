@@ -428,10 +428,12 @@ pub(crate) fn convert_world_inner(
                 save::write_durable_io(&backup_path, &real_level_bytes)?;
                 world_step();
             }
+            // level.dat is replaced atomically, so any readable non-guard level.dat means the
+            // restore already happened (and vanilla or older Horizon may have saved newer data
+            // before level.horizon.dat was removed).
             let needs_restore = save::read_dat(&level_dat_path)
                 .as_ref()
-                .is_none_or(save::is_native_guard)
-                || fs::read(&level_dat_path).ok().as_deref() != Some(real_level_bytes.as_slice());
+                .is_none_or(save::is_native_guard);
             if needs_restore {
                 save::write_durable_io(&level_dat_path, &real_level_bytes)?;
                 world_step();

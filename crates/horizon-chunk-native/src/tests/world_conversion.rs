@@ -811,3 +811,76 @@ fn process_abort_at_every_world_and_dimension_boundary_recovers_both_ways() {
         }
     }
 }
+
+#[test]
+fn convert_world_resume_to_anvil_preserves_newer_level_dat_saved_before_cleanup() {
+    install_once();
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (_, expected) = fixture_world(world);
+    run_world(world, Format::Native);
+
+    // Interrupt Native -> Anvil right after restoring level.dat, before removing level.horizon.dat.
+    let (ctx, _) = world_context();
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = convert::convert_world_inner(
+            world,
+            Format::Anvil,
+            &ctx,
+            Options::default(),
+            |_| {},
+            || {
+                let restored = save::read_dat(&world.join("level.dat"))
+                    .as_ref()
+                    .is_some_and(|root| !save::is_native_guard(root));
+                if restored && world.join(save::NATIVE_LEVEL).exists() {
+                    panic!(
+                        "simulated crash between level.dat restore and level.horizon.dat unlink"
+                    );
+                }
+            },
+            || {},
+        );
+    }));
+    assert!(
+        interrupted.is_err(),
+        "expected interruption after level.dat restore"
+    );
+    assert!(world.join(save::CONVERT_JOURNAL).is_file());
+    assert!(world.join(save::NATIVE_LEVEL).is_file());
+    assert!(!any_dimension_is_native_or_switching(world));
+
+    // Vanilla or older Horizon can now open and save the Anvil world, writing a newer level.dat
+    // while the stale level.horizon.dat and .chunk-convert-world are still present.
+    let mut root = save::read_dat(&world.join("level.dat")).unwrap();
+    let Some(Tag::Compound(data)) = root.get_mut("Data") else {
+        panic!("missing Data compound");
+    };
+    data.insert("LevelName".into(), Tag::String("Saved by vanilla".into()));
+    data.insert("Time".into(), Tag::Long(99_999));
+    save::write_dat_durable(&world.join("level.dat"), root).unwrap();
+    let newer_level_bytes = fs::read(world.join("level.dat")).unwrap();
+    assert_ne!(
+        newer_level_bytes,
+        fs::read(world.join(save::NATIVE_LEVEL)).unwrap()
+    );
+
+    // Resuming the conversion finishes cleanup without overwriting the newer level.dat.
+    let resumed = run_world(world, Format::Anvil);
+    assert!(
+        resumed
+            .dimensions
+            .iter()
+            .all(|d| d.outcome == DimensionOutcome::AlreadyConverted)
+    );
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
+    assert!(!world.join(save::NATIVE_LEVEL).exists());
+    assert_eq!(
+        fs::read(world.join("level.dat")).unwrap(),
+        newer_level_bytes
+    );
+    let level = save::Level::read(world).unwrap();
+    assert_eq!(level.name, "Saved by vanilla");
+    assert_eq!(level.time, 99_999);
+    verify_anvil_records(world, &expected);
+}
