@@ -11892,7 +11892,10 @@ pub(crate) fn run_with(
 ) -> Result<()> {
     let mut options = Options::read(options)?;
     options.mods.native = Arc::new(native);
+    // `convert --server` takes the dedicated server's mod side but runs no server: no EULA or
+    // server.properties step.
     if options.execution_role == execution_role::ExecutionRole::DedicatedServer
+        && options.convert.is_none()
         && !dedicated::preflight(&mut options)?
     {
         return Ok(());
@@ -11910,8 +11913,11 @@ pub(crate) fn run_with(
     }
     // A dedicated server too: vanilla's "Server Shutdown Thread" (`DedicatedServer.initServer`'s
     // shutdown hook) halts the server and saves its players and levels on SIGTERM, SIGINT or SIGHUP.
-    if options.execution_role.is_client()
-        || options.execution_role == execution_role::ExecutionRole::DedicatedServer
+    // `convert` never polls for a stop request: Ctrl-C must end it as usual (a conversion is
+    // crash-safe and resumes on the next run).
+    if options.convert.is_none()
+        && (options.execution_role.is_client()
+            || options.execution_role == execution_role::ExecutionRole::DedicatedServer)
     {
         horizon_threads::catch_stop_signals();
     }
