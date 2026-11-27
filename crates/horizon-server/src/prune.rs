@@ -490,6 +490,8 @@ fn stage(path: &Path, staged: &Path, gone: &Bits) -> io::Result<()> {
 
 /// Finish or roll back interrupted pruning before any server start, even with mode now off.
 pub fn recover(world: &Path) -> Result<(), String> {
+    horizon_platform::world::world_storage::require_no_conversion_journal(world)
+        .map_err(|e| format!("{e}; the world was not opened"))?;
     if horizon_platform::world::world_storage::is_native(world) {
         return Ok(());
     }
@@ -916,6 +918,39 @@ pub(crate) mod tests {
         }
         assert_eq!(fs::read(&marker).unwrap(), b"native");
         fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn conversion_journal_is_refused_by_prune_recovery() {
+        for with_native_marker in [false, true] {
+            let suffix = if with_native_marker {
+                "journal-native"
+            } else {
+                "journal-anvil"
+            };
+            let (dir, ow) = world(suffix);
+            let world = dir.join("world");
+            interrupted_transaction(&ow, 8);
+            let before = region_snapshot(&ow);
+            if with_native_marker {
+                fs::write(
+                    world.join(horizon_platform::world::world_storage::NATIVE_LEVEL),
+                    b"native",
+                )
+                .unwrap();
+            }
+            fs::write(
+                world.join(horizon_platform::world::world_storage::CONVERT_JOURNAL),
+                b"native\n",
+            )
+            .unwrap();
+            let error = recover(&world).unwrap_err();
+            assert!(error.contains("re-run the conversion"), "{error}");
+            assert!(error.contains("world was not opened"), "{error}");
+            assert!(ow.join(STAGING).join("journal.json").is_file());
+            assert_eq!(region_snapshot(&ow), before);
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]
