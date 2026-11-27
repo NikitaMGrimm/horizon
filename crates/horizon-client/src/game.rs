@@ -11951,7 +11951,7 @@ pub(crate) fn run_with(
     // (`gfx::safe_start`); held in memory too, for a hold its settings file didn't keep.
     let marker_dir = Game::options_path()
         .parent()
-        .filter(|_| owns_device_loss_marker(&options))
+        .filter(|_| options.convert.is_none() && owns_device_loss_marker(&options))
         .map(std::path::Path::to_path_buf);
     if let Some(dir) = &marker_dir {
         horizon_client::gfx::safe_start::arm_watchdog_dir(dir);
@@ -12025,6 +12025,9 @@ pub(crate) fn run_with(
     mods::register_particles(options.execution_role);
     mods::freeze_declarations()?;
     mod_phase.advance(mod_api::__private::ModPhase::Setup)?;
+    if let Some(convert) = options.convert.as_ref() {
+        return world_convert::run(&vanilla_root, &options, convert);
+    }
     // Minecraft.<init>: read the last start's flag, then mark this one as not
     // finished until onGameLoadFinished. A dedicated server has no options.txt.
     if options.execution_role.is_client() {

@@ -2,6 +2,13 @@
 //! then the game folder and the account it names.
 use super::*;
 
+#[derive(Clone, Debug)]
+pub(super) struct ConvertOptions {
+    pub(super) world: PathBuf,
+    pub(super) into: horizon_client::save::WorldStorageFormat,
+    pub(super) keep_staging: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct Options {
     pub(super) resources: PathBuf,
@@ -58,6 +65,8 @@ pub(crate) struct Options {
     /// `--dedicated`: run as a dedicated server; vanilla's server arguments
     /// (`--nogui`, `--port`, `--world`, `--universe`, `--initSettings`) follow.
     pub(super) dedicated: Option<Vec<String>>,
+    /// `convert <WORLD> --into native|anvil`: offline world chunk storage conversion.
+    pub(super) convert: Option<ConvertOptions>,
     /// `--transfers SETTINGS`: a dedicated server takes a proxy's hand-over requests
     /// (`server.toml`'s `[transfer]`, which horizon-server passes; lan/arrivals.rs).
     pub(super) transfers: Option<horizon_client::lan::arrivals::Settings>,
@@ -226,6 +235,7 @@ impl Options {
                 .ok()
                 .filter(|n| !n.is_empty()),
             dedicated: None,
+            convert: None,
             transfers: None,
             benchmark: None,
             benchmark_set: None,
@@ -249,7 +259,7 @@ impl Options {
                 Argument::Switch(arg) => match arg.as_str() {
                     "--help" | "-h" => {
                         println!(
-                            "Horizon — Minecraft Java Edition {} in Rust\n\n  --resources PATH        Prepared resources (horizon-prepare)\n  --render-distance N     Chunks, 2..128 (default 12)\n  --world NAME            World folder under saves/ (default \"New World\")\n  --seed N                World seed for new worlds (default 0)\n  --width N, --height N   Window size (default 1280 x 720)\n  --creative              Creative mode (default survival)\n  --test-terrain          Simple test terrain instead of vanilla generation\n  --game-tests            Enable test-only mod content (or HORIZON_GAME_TESTS=1/true)\n  --frames N              Exit after N frames (testing)\n  --world-frames N        Exit after N frames drawn in the world (testing)\n  --smoke-report PATH     Write a JSON report on exit\n  --benchmark SCENARIO    Run a benchmark (standard, village, forest, ocean, mountain, travel, ab:SWITCH), write its report to benchmarks/ and quit\n  --profile               With --benchmark: also write a performance capture that embeds the report\n  --benchmark-set S=V     With --benchmark travel: set gpu-culling, section-cull, section-sides or section-draws\n  --control               Accept horizon-ctl commands on a local socket\n  --control-socket PATH   Control socket path (default $XDG_RUNTIME_DIR/horizon-control.sock)\n  --server HOST[:PORT]    Join a multiplayer server (offline mode) at start\n  --quickPlaySingleplayer WORLD  Open this world of saves/ at start, only if it exists (vanilla's)\n  --quickPlayMultiplayer HOST[:PORT]  The same as --server (vanilla's name)\n  --name NAME             Player name for multiplayer (default: generated once, kept in horizon-player.txt)\n  --session-file PATH     Signed-in account from the launcher (read once, then deleted)\n  --session-stdin         The same account as JSON on standard input\n  --game-dir DIR          Game folder: saves, options.txt, packs, mods (default: the working directory)\n  --home DIR              Logs and crash reports (default $HORIZON_HOME, else the platform data folder)\n  --player-dir DIR        This player's own files when several play in one game folder: options.txt, logs, horizon-player.txt, servers.dat, screenshots\n  --fullscreen            Open the window fullscreen\n  --launch-api            Print the Launch API version and options as JSON (docs/api/launch.md)\n  --dev-mod PATH          A content mod (.hmod or folder) to develop: always on\n  --pregen                Add Horizon's /pregen command (docs/pregeneration.md)\n\nControls: mouse look, WASD move, Space jump, Left Shift sneak, Left Ctrl sprint,\nleft click break, right click place/use, 1-9/scroll hotbar, E inventory,\nQ drop, F3 debug, Esc pause.",
+                            "Horizon — Minecraft Java Edition {} in Rust\n\n  --resources PATH        Prepared resources (horizon-prepare)\n  --render-distance N     Chunks, 2..128 (default 12)\n  --world NAME            World folder under saves/ (default \"New World\")\n  --seed N                World seed for new worlds (default 0)\n  --width N, --height N   Window size (default 1280 x 720)\n  --creative              Creative mode (default survival)\n  --test-terrain          Simple test terrain instead of vanilla generation\n  --game-tests            Enable test-only mod content (or HORIZON_GAME_TESTS=1/true)\n  --frames N              Exit after N frames (testing)\n  --world-frames N        Exit after N frames drawn in the world (testing)\n  --smoke-report PATH     Write a JSON report on exit\n  --benchmark SCENARIO    Run a benchmark (standard, village, forest, ocean, mountain, travel, ab:SWITCH), write its report to benchmarks/ and quit\n  --profile               With --benchmark: also write a performance capture that embeds the report\n  --benchmark-set S=V     With --benchmark travel: set gpu-culling, section-cull, section-sides or section-draws\n  --control               Accept horizon-ctl commands on a local socket\n  --control-socket PATH   Control socket path (default $XDG_RUNTIME_DIR/horizon-control.sock)\n  --server HOST[:PORT]    Join a multiplayer server (offline mode) at start\n  --quickPlaySingleplayer WORLD  Open this world of saves/ at start, only if it exists (vanilla's)\n  --quickPlayMultiplayer HOST[:PORT]  The same as --server (vanilla's name)\n  --name NAME             Player name for multiplayer (default: generated once, kept in horizon-player.txt)\n  --session-file PATH     Signed-in account from the launcher (read once, then deleted)\n  --session-stdin         The same account as JSON on standard input\n  --game-dir DIR          Game folder: saves, options.txt, packs, mods (default: the working directory)\n  --home DIR              Logs and crash reports (default $HORIZON_HOME, else the platform data folder)\n  --player-dir DIR        This player's own files when several play in one game folder: options.txt, logs, horizon-player.txt, servers.dat, screenshots\n  --fullscreen            Open the window fullscreen\n  --launch-api            Print the Launch API version and options as JSON (docs/api/launch.md)\n  --dev-mod PATH          A content mod (.hmod or folder) to develop: always on\n  --pregen                Add Horizon's /pregen command (docs/pregeneration.md)\n\nSubcommands:\n  convert WORLD --into native|anvil [--resources DIR] [--verify] [--keep-staging]\n                          Experimental: convert a closed world between Anvil and native chunk storage\n\nControls: mouse look, WASD move, Space jump, Left Shift sneak, Left Ctrl sprint,\nleft click break, right click place/use, 1-9/scroll hotbar, E inventory,\nQ drop, F3 debug, Esc pause.",
                             horizon_core::VANILLA_VERSION
                         );
                         return Ok(None);
@@ -286,6 +296,15 @@ impl Options {
                 Argument::Dedicated(args) => {
                     o.execution_role = execution_role::ExecutionRole::DedicatedServer;
                     o.dedicated = Some(args);
+                    break;
+                }
+                Argument::Convert(args) => {
+                    let Some(convert) = parse_convert_args(&args, &mut o.resources)? else {
+                        return Ok(None);
+                    };
+                    o.headless = true;
+                    o.offscreen = true;
+                    o.convert = Some(convert);
                     break;
                 }
                 Argument::Value(arg, value) => {
@@ -387,6 +406,61 @@ impl Options {
         o.validate_developer_single_player()?;
         Ok(Some(o))
     }
+}
+
+fn parse_convert_args(args: &[String], resources: &mut PathBuf) -> Result<Option<ConvertOptions>> {
+    use horizon_client::save::WorldStorageFormat;
+    const USAGE: &str = "usage: horizon-client convert <WORLD> --into native|anvil [--resources DIR] [--verify] [--keep-staging]";
+    let mut world = None;
+    let mut into = None;
+    let mut keep_staging = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "{USAGE}\n\n\
+                     Experimental: convert a closed world in place between Anvil and Horizon's native chunk storage.\n\
+                     Always writes to a staging directory and verifies every record before switching, keeping backups\n\
+                     (chunks.anvil.backup / chunks.horizon.backup per dimension and level.dat.anvil.backup / level.horizon.dat.backup).\n\n\
+                     Options:\n  \
+                     --into native|anvil   Target chunk storage format (required)\n  \
+                     --resources DIR       Prepared 26.3 resources folder (default: beside executable or .local/horizon-client/{})\n  \
+                     --verify              Verify every converted record before switching (always enabled)\n  \
+                     --keep-staging        Keep unfinished staging directories on failure for inspection",
+                    horizon_core::VANILLA_VERSION
+                );
+                return Ok(None);
+            }
+            "--into" if into.is_none() => {
+                let value = iter.next().ok_or(USAGE)?;
+                into = Some(match value.as_str() {
+                    "native" => WorldStorageFormat::Native,
+                    "anvil" => WorldStorageFormat::Anvil,
+                    _ => return Err(format!("--into expects 'native' or 'anvil'\n{USAGE}").into()),
+                });
+            }
+            "--resources" => {
+                *resources = PathBuf::from(iter.next().ok_or(USAGE)?);
+            }
+            "--verify" => {}
+            "--keep-staging" if !keep_staging => keep_staging = true,
+            other if other.starts_with('-') => {
+                return Err(format!("{other}: unknown convert option\n{USAGE}").into());
+            }
+            path if world.is_none() => world = Some(PathBuf::from(path)),
+            other => {
+                return Err(format!("unexpected argument '{other}'\n{USAGE}").into());
+            }
+        }
+    }
+    let world = world.ok_or(USAGE)?;
+    let into = into.ok_or(USAGE)?;
+    Ok(Some(ConvertOptions {
+        world,
+        into,
+        keep_staging,
+    }))
 }
 
 #[cfg(test)]

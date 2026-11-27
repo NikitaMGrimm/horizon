@@ -38,6 +38,7 @@ pub enum Argument {
     Switch(String),
     Value(String, String),
     Dedicated(Vec<String>),
+    Convert(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -76,10 +77,10 @@ impl LaunchArguments {
     /// `--headless` run, which load no client assets, so a jar taking no `data/` is neither
     /// fetched nor opened; [`Side::Client`](crate::manifest::Side::Client) otherwise.
     pub fn jar_side(&self) -> crate::manifest::Side {
-        let headless = self
-            .rest
-            .iter()
-            .any(|argument| matches!(argument, Argument::Switch(name) if name == "--headless"));
+        let headless = self.rest.iter().any(|argument| {
+            matches!(argument, Argument::Switch(name) if name == "--headless")
+                || matches!(argument, Argument::Convert(_))
+        });
         if headless {
             crate::manifest::Side::Server
         } else {
@@ -123,8 +124,10 @@ impl LaunchArguments {
 
     /// Help and capability replies do not read mod packages or prepare jar data.
     pub fn is_information_request(&self) -> bool {
-        self.rest.iter().any(|arg| {
-            matches!(arg, Argument::Switch(name) if matches!(name.as_str(), "--help" | "-h" | "--launch-api"))
+        self.rest.iter().any(|arg| match arg {
+            Argument::Switch(name) => matches!(name.as_str(), "--help" | "-h" | "--launch-api"),
+            Argument::Convert(args) => args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")),
+            _ => false,
         })
     }
 
@@ -150,6 +153,28 @@ impl LaunchArguments {
             match arg.as_str() {
                 "--dedicated" => {
                     rest.push(Argument::Dedicated(args.collect()));
+                    break;
+                }
+                "convert" => {
+                    let mut convert_args = Vec::new();
+                    while let Some(next) = args.next() {
+                        match next.as_str() {
+                            "--game-dir" | "--gameDir" => {
+                                let value = args.next().ok_or(MissingValue(next))?;
+                                context.game_dir = cwd.join(value);
+                            }
+                            "--home" => {
+                                let value = args.next().ok_or(MissingValue(next))?;
+                                context.home = cwd.join(value);
+                            }
+                            "--dev-mod" => {
+                                let value = args.next().ok_or(MissingValue(next))?;
+                                context.dev_mods.push(cwd.join(value));
+                            }
+                            _ => convert_args.push(next),
+                        }
+                    }
+                    rest.push(Argument::Convert(convert_args));
                     break;
                 }
                 "--help" | "-h" | "--launch-api" => {
@@ -353,5 +378,46 @@ mod tests {
             parse(&["--world", "--headless"], None).jar_side(),
             Side::Client
         );
+    }
+
+    #[test]
+    fn convert_subcommand_parses_selection_options_and_uses_server_jars() {
+        use crate::manifest::Side;
+        let parsed = parse(
+            &[
+                "--resources",
+                "res",
+                "convert",
+                "world-copy",
+                "--into",
+                "native",
+                "--game-dir",
+                "game",
+                "--home",
+                "cache",
+                "--dev-mod",
+                "pack.hmod",
+                "--verify",
+            ],
+            None,
+        );
+        assert_eq!(parsed.context.game_dir, Path::new("/start/game"));
+        assert_eq!(parsed.context.home, Path::new("/start/cache"));
+        assert_eq!(parsed.context.dev_mods, [PathBuf::from("/start/pack.hmod")]);
+        assert_eq!(parsed.jar_side(), Side::Server);
+        assert!(!parsed.is_information_request());
+        assert_eq!(
+            parsed.rest,
+            [
+                Argument::Value("--resources".into(), "res".into()),
+                Argument::Convert(vec![
+                    "world-copy".into(),
+                    "--into".into(),
+                    "native".into(),
+                    "--verify".into(),
+                ]),
+            ]
+        );
+        assert!(parse(&["convert", "--help"], None).is_information_request());
     }
 }
