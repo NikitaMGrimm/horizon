@@ -1229,7 +1229,8 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let toml_text = config::TEMPLATE.replace("mode = \"off\"", "mode = \"delete\"");
+            // server.toml asks for a prune: a prepare_world that ran it would rewrite the mode to off.
+            let toml_text = format!("{}\n[prune_chunks]\nmode = \"delete\"\n", config::TEMPLATE);
             std::fs::write(dir.join("server.toml"), &toml_text).unwrap();
             let config = Config::load(&dir).unwrap();
             assert_eq!(

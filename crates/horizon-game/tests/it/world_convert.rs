@@ -530,7 +530,7 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
         let mut level = Level {
             name: "Feature Tag Convert".into(),
             seed: 42,
-            enabled_features,
+            enabled_features: enabled_features.into(),
             data_packs: Some((vec!["vanilla".into(), "file/pack".into()], Vec::new())),
             ..Default::default()
         };
