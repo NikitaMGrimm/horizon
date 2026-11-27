@@ -1632,15 +1632,6 @@ impl Game<'_> {
         }
     }
 
-    /// Stage a fresh root when admission changes or registered conditions need reevaluation.
-    /// The caller publishes it after every server reload listener prepared.
-    pub(super) fn stage_enabled_inventory(
-        &self,
-    ) -> horizon_client::Result<Option<horizon_assets::resource_source::ResourceRoot>> {
-        self.mods
-            .stage_enabled_inventory(&self.options.resources, &self.vanilla_root())
-    }
-
     /// Lists the installed mods on the Mods page. Content mods load with the resources
     /// (`content_root`); native ones are built into the game (`native_hooks.rs`). Unsupported
     /// files get the same unreadable-file row as any other invalid package.

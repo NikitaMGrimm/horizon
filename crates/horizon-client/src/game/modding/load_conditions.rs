@@ -49,10 +49,6 @@ impl Game<'_> {
         self.mods.protect_condition_root(&self.options.resources);
     }
 
-    pub(super) fn condition_root_needs_reload(&self) -> bool {
-        self.mods.condition_root_needs_reload()
-    }
-
     pub(super) fn registered_load_conditions(
         &self,
         inventory: &horizon_mod_package::enabled::EnabledMods,
