@@ -50,6 +50,40 @@ batch has not synced yet, or miss one being written. `SavedOldWorld` caches the 
 bits it builds from a listing; no save path adds old records at absent positions today,
 so a future import into a live folder has to invalidate that cache.
 
+## Converting a world (experimental)
+
+Run this on a copy of a closed 26.3 world (if the world has an older `DataVersion` or legacy
+root/`DIM-1`/`DIM1` layout, open the copy in Horizon once to upgrade and migrate it first):
+
+```sh
+horizon-client --resources /path/to/prepared/26.3 convert /path/to/world-copy --into native
+horizon-client --resources /path/to/prepared/26.3 convert /path/to/world-copy --into anvil
+```
+
+Pass `--game-dir DIR` or `--dev-mod PATH` if the world uses mods, or run
+`horizon-server [--dir DIR] convert --into native|anvil` for a stopped managed server. `--verify`
+is accepted and always active.
+
+The world converter (`convert::convert_world`) holds the world's `session.lock` for the entire
+run and writes `.chunk-convert-world` before modifying anything. While `.chunk-convert-world`
+exists, Horizon's client, integrated server, dedicated server and offline world tools refuse to
+open the world and ask you to re-run the conversion.
+
+- **Anvil -> native:** writes `.chunk-convert-world`, backs up `level.dat` to
+  `level.dat.anvil.backup`, writes `level.horizon.dat`, removes `level.dat_old` (so vanilla's
+  recovery cannot restore it), atomically replaces `level.dat` with the native guard placeholder,
+  converts every dimension under `dimensions/` with `convert_dimension`, then removes
+  `.chunk-convert-world`. Vanilla and older Horizon refuse the world from the moment the
+  placeholder is in place, before any dimension changes.
+- **Native -> Anvil:** writes `.chunk-convert-world`, converts every dimension back to Anvil,
+  backs up `level.horizon.dat` to `level.horizon.dat.backup`, atomically restores `level.dat`
+  from `level.horizon.dat`, removes `level.horizon.dat`, then removes `.chunk-convert-world`.
+  Vanilla and older Horizon refuse the world until every dimension is Anvil.
+
+Existing backups (`level.dat.anvil.backup`, `level.horizon.dat.backup`, and per-dimension
+`chunks.anvil.backup` / `chunks.horizon.backup`) are kept and never overwritten. Re-running the
+same command after a crash resumes and finishes cleanly.
+
 ## Converting a dimension
 
 Run this on a copy of a closed world:
