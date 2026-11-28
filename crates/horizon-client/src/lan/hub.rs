@@ -2160,8 +2160,10 @@ impl Hub {
         // ServerPlayer.teleportTo: resetFlyingTicks.
         {
             let value = 0;
-            self.guests
-                .update(i, |guest| guest.above_ground_ticks = value);
+            self.guests.update(i, |guest| {
+                guest.above_ground_ticks = value;
+                guest.client_is_floating = false;
+            });
         }
         self.teleport_relative(i, position, 0);
     }
@@ -2177,8 +2179,10 @@ impl Hub {
     pub fn teleport_keeping_motion(&mut self, i: usize, position: [f64; 3]) {
         {
             let value = 0;
-            self.guests
-                .update(i, |guest| guest.above_ground_ticks = value);
+            self.guests.update(i, |guest| {
+                guest.above_ground_ticks = value;
+                guest.client_is_floating = false;
+            });
         }
         use play::relative::{DELTA_X, DELTA_Y, DELTA_Z, ROTATE_DELTA, X_ROT, Y_ROT};
         let relatives = Y_ROT | X_ROT | DELTA_X | DELTA_Y | DELTA_Z | ROTATE_DELTA;
@@ -2203,8 +2207,10 @@ impl Hub {
         }
         {
             let value = 0;
-            self.guests
-                .update(i, |guest| guest.above_ground_ticks = value);
+            self.guests.update(i, |guest| {
+                guest.above_ground_ticks = value;
+                guest.client_is_floating = false;
+            });
         }
         self.teleport_relative(i, Some(position), relatives);
     }
@@ -2217,8 +2223,10 @@ impl Hub {
     pub fn teleport_rider(&mut self, i: usize, position: [f64; 3]) {
         {
             let value = 0;
-            self.guests
-                .update(i, |guest| guest.above_ground_ticks = value);
+            self.guests.update(i, |guest| {
+                guest.above_ground_ticks = value;
+                guest.client_is_floating = false;
+            });
         }
         use play::relative::{DELTA_X, DELTA_Y, DELTA_Z};
         self.teleport_relative(i, Some(position), DELTA_X | DELTA_Y | DELTA_Z);
@@ -4892,7 +4900,10 @@ impl Hub {
         // One it dropped again without a flag (standing still where one was dropped) counts.
         let floating = !corrected && ctx.collision.is_some() && {
             let g = &self.guests[i];
-            to[1] - g.position[1] >= -0.03125
+            let chunk = ((to[0].floor() as i32) >> 4, (to[2].floor() as i32) >> 4);
+            !g.loading
+                && (g.sent_chunks.is_empty() || g.sent_chunks.contains(&chunk))
+                && to[1] - g.position[1] >= -0.03125
                 && !stands
                 && !g.spectator()
                 && !self.config.allow_flight
@@ -5333,6 +5344,8 @@ impl Hub {
             // reports it loaded.
             g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
             g.loading = true;
+            g.client_is_floating = false;
+            g.above_ground_ticks = 0;
             // ServerLevel.removePlayerImmediately: the dead player's
             // Entity.setRemoved (KILLED) stops its riding; the new player rides
             // nothing.
@@ -5993,3 +6006,4 @@ mod blatant_moved_too_quickly_tests {
         assert!(blatant_moved_too_quickly([0.0, 22.0, 0.0], 484.0, 1, true).is_none());
     }
 }
+

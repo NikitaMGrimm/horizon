@@ -150,7 +150,8 @@ impl Game<'_> {
         // where it stands. Its first move counts as any other.
         let loading = g.loading && !over.moved;
         let firework = self.rockets.iter().any(|r| r.attached && r.guest == Some(conn));
-        if loading || firework || excused(g, &self.world, host.states.as_slice(), &host.hub.guests) {
+        let gliding = g.fall_flying;
+        if loading || firework || gliding || excused(g, &self.world, host.states.as_slice(), &host.hub.guests) {
             let _ = host.hub.update_guest(conn, |g| {
                 if let Some(replay) = g.replay.as_deref_mut() {
                     replay.excuse();
