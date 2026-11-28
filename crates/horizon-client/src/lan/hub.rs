@@ -4892,6 +4892,7 @@ impl Hub {
                     .motion
                     .as_ref()
                     .is_some_and(|m| m.auto_spin_attack_ticks > 0)
+                && !Self::stands_on_solid_entity(to, g.dimensions().width, ctx.entities)
                 && self.no_blocks_around(i, to, ctx.world)
         };
         // handlePlayerPositionChange: a client that says it is on the ground while the last move
@@ -4929,6 +4930,17 @@ impl Hub {
             at[2] + half,
         ];
         no_blocks_in(world, lo, hi, &self.encoder)
+    }
+
+    /// Whether any solid stand-on entity (`canBeCollidedWith`: adult happy ghast, shulker,
+    /// boat or raft) supports a player whose feet are at `at`. Vanilla's `Entity.move`
+    /// collides with `getEntityCollisions` before `clientIsFloating` is evaluated;
+    /// `Hub::collide` checks blocks only, so standing on these entities in mid-air would
+    /// otherwise accumulate `above_ground_ticks` and kick for floating.
+    fn stands_on_solid_entity(at: [f64; 3], player_width: f32, entities: &[EntityState]) -> bool {
+        entities
+            .iter()
+            .any(|e| solid_entity_supports_feet(&e.kind, e.position, at, player_width))
     }
 
     /// `ServerGamePacketListenerImpl.forceSendPlayerSupportBlocks`: the blocks just under the
@@ -5815,3 +5827,49 @@ fn neighbours_ready(
 
 #[cfg(test)]
 mod tests;
+
+fn solid_entity_supports_feet(
+    kind: &str,
+    entity_pos: [f64; 3],
+    at: [f64; 3],
+    player_width: f32,
+) -> bool {
+    let (half, top_lo, top_hi) = if kind == "minecraft:happy_ghast" {
+        (2.0, 4.0, 4.0)
+    } else if kind == "minecraft:shulker" {
+        // A peeking shulker extends up to +0.5 blocks.
+        (0.5, 1.0, 1.5)
+    } else if kind.ends_with("boat") || kind.ends_with("raft") {
+        (0.6875, 0.5625, 0.5625)
+    } else {
+        return false;
+    };
+    let reach = f64::from(player_width) / 2.0 + half + 0.0625;
+    (at[0] - entity_pos[0]).abs() <= reach
+        && (at[2] - entity_pos[2]).abs() <= reach
+        && at[1] >= entity_pos[1] + top_lo - 0.15
+        && at[1] <= entity_pos[1] + top_hi + 0.55
+}
+
+#[cfg(test)]
+mod solid_entity_floating_tests {
+    use super::solid_entity_supports_feet;
+
+    #[test]
+    fn solid_entity_supports_feet_covers_happy_ghast_shulker_boat_and_raft() {
+        assert!(solid_entity_supports_feet("minecraft:happy_ghast", [10.0, 100.0, 20.0], [10.0, 104.0, 20.0], 0.6));
+        assert!(solid_entity_supports_feet("minecraft:happy_ghast", [10.0, 100.0, 20.0], [12.2, 104.0, 22.2], 0.6));
+        assert!(!solid_entity_supports_feet("minecraft:happy_ghast", [10.0, 100.0, 20.0], [10.0, 106.0, 20.0], 0.6));
+        assert!(!solid_entity_supports_feet("minecraft:happy_ghast", [10.0, 100.0, 20.0], [15.0, 104.0, 20.0], 0.6));
+
+        assert!(solid_entity_supports_feet("minecraft:shulker", [0.0, 80.0, 0.0], [0.0, 81.0, 0.0], 0.6));
+        assert!(solid_entity_supports_feet("minecraft:shulker", [0.0, 80.0, 0.0], [0.0, 81.5, 0.0], 0.6));
+        assert!(!solid_entity_supports_feet("minecraft:shulker", [0.0, 80.0, 0.0], [0.0, 83.0, 0.0], 0.6));
+
+        assert!(solid_entity_supports_feet("minecraft:oak_boat", [5.0, 70.0, 5.0], [5.0, 70.5625, 5.0], 0.6));
+        assert!(!solid_entity_supports_feet("minecraft:oak_boat", [5.0, 70.0, 5.0], [5.0, 73.0, 5.0], 0.6));
+
+        assert!(solid_entity_supports_feet("minecraft:bamboo_chest_raft", [5.0, 70.0, 5.0], [5.0, 70.5625, 5.0], 0.6));
+        assert!(!solid_entity_supports_feet("minecraft:zombie", [0.0, 70.0, 0.0], [0.0, 71.95, 0.0], 0.6));
+    }
+}
