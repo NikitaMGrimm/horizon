@@ -59,15 +59,7 @@ impl Anticheat {
             let Ok(thread) = std::thread::Builder::new()
                 .name("anticheat-log".into())
                 .spawn(move || {
-                    // The lines waiting are written together, flushed once none is left.
-                    let mut file = std::io::BufWriter::new(file);
-                    while let Ok(entry) = lines.recv() {
-                        let _ = file.write_all(entry.as_bytes());
-                        for entry in lines.try_iter() {
-                            let _ = file.write_all(entry.as_bytes());
-                        }
-                        let _ = file.flush();
-                    }
+                    write_log_loop(path, file, lines, ANTICHEAT_LOG_MAX_BYTES);
                 })
             else {
                 return;
@@ -271,9 +263,7 @@ impl Hub {
             });
             // A client that leaves the pings unanswered keeps the replay from knowing what it had
             // seen: once a second while it does, that counts as a tick as far off as one can weigh.
-            if runs_pred
-                && let Some(pings) = overdue
-            {
+            if runs_pred && let Some(pings) = overdue {
                 let detail = format!("left the server's last {pings} pings unanswered");
                 self.flag(i, Check::Prediction, 5.0, &detail, events);
             }
@@ -686,6 +676,57 @@ impl Hub {
     }
 }
 
+/// Maximum size of `anticheat.log` before rotating to `anticheat.log.1` (50 MiB).
+const ANTICHEAT_LOG_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+fn rotated_log_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".1");
+    std::path::PathBuf::from(name)
+}
+
+fn write_log_loop(
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    lines: std::sync::mpsc::Receiver<String>,
+    max_bytes: u64,
+) {
+    let mut written = file.metadata().map_or(0, |m| m.len());
+    let mut file = std::io::BufWriter::new(file);
+    let rotate_if_needed = |file: &mut std::io::BufWriter<std::fs::File>, written: &mut u64| {
+        if *written < max_bytes {
+            return;
+        }
+        let _ = file.flush();
+        let backup = rotated_log_path(&path);
+        let _ = std::fs::rename(&path, &backup);
+        if let Ok(fresh) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+        {
+            *file = std::io::BufWriter::new(fresh);
+            *written = 0;
+        }
+    };
+    while let Ok(entry) = lines.recv() {
+        rotate_if_needed(&mut file, &mut written);
+        let bytes = entry.as_bytes();
+        if file.write_all(bytes).is_ok() {
+            written = written.saturating_add(bytes.len() as u64);
+        }
+        for entry in lines.try_iter() {
+            rotate_if_needed(&mut file, &mut written);
+            let bytes = entry.as_bytes();
+            if file.write_all(bytes).is_ok() {
+                written = written.saturating_add(bytes.len() as u64);
+            }
+        }
+        let _ = file.flush();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,5 +920,41 @@ mod tests {
             [0.0, 70.0, 0.0],
             [0.0, 80.0, 0.0]
         ));
+    }
+
+    #[test]
+    fn anticheat_log_rotates_once_it_reaches_the_size_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("anticheat.log");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(
+            "first-entry-over-cap
+"
+            .to_owned(),
+        )
+        .unwrap();
+        tx.send(
+            "second-entry-fresh
+"
+            .to_owned(),
+        )
+        .unwrap();
+        drop(tx);
+        write_log_loop(path.clone(), file, rx, 16);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "second-entry-fresh
+"
+        );
+        assert_eq!(
+            std::fs::read_to_string(rotated_log_path(&path)).unwrap(),
+            "first-entry-over-cap
+"
+        );
     }
 }

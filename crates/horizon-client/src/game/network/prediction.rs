@@ -149,7 +149,8 @@ impl Game<'_> {
         // doesn't move (the server stopped waiting for it after 60 ticks): the replay falls or drifts
         // where it stands. Its first move counts as any other.
         let loading = g.loading && !over.moved;
-        if loading || excused(g, &self.world, host.states.as_slice(), &host.hub.guests) {
+        let firework = self.rockets.iter().any(|r| r.attached && r.guest == Some(conn));
+        if loading || firework || excused(g, &self.world, host.states.as_slice(), &host.hub.guests) {
             let _ = host.hub.update_guest(conn, |g| {
                 if let Some(replay) = g.replay.as_deref_mut() {
                     replay.excuse();
@@ -227,7 +228,15 @@ fn close(at: [f64; 3], slack: f64, p: [f64; 3]) -> bool {
 /// frames, markers, displays, interactions and leash knots. The list holds the player itself.
 fn entity_near(entities: &[EntityState], own: i32, at: [f64; 3], slack: f64) -> bool {
     entities.iter().any(|e| {
-        close(at, slack, e.position)
+        let near_box = if e.kind == "minecraft:happy_ghast" {
+            let r = 3.0 + slack;
+            (e.position[0] - at[0]).abs() <= r
+                && (e.position[2] - at[2]).abs() <= r
+                && (-4.5 - slack..=4.0 + slack).contains(&(e.position[1] - at[1]))
+        } else {
+            close(at, slack, e.position)
+        };
+        near_box
             && e.id != own
             && !matches!(
                 e.kind.as_str(),
@@ -451,5 +460,17 @@ mod tests {
                 "{moving} no longer excuses the moves beside it"
             );
         }
+    }
+
+    #[test]
+    fn standing_on_top_of_a_happy_ghast_is_excused() {
+        let at = [10.0, 68.0, -5.0];
+        let ghast = EntityState {
+            id: 7,
+            kind: "minecraft:happy_ghast".to_string(),
+            position: [10.0, 64.0, -5.0], // 4.0 blocks below player feet
+            ..Default::default()
+        };
+        assert!(entity_near(&[ghast], 1, at, 0.0));
     }
 }
