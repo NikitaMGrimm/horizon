@@ -10,10 +10,14 @@ use horizon_anticheat::{Check, Config, Strikes};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
 use std::{
+    collections::HashMap,
     io::{self, Write},
     path::Path,
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+/// Window over which repeated anticheat kicks escalate a player's reconnect cooldown.
+const KICK_COOLDOWN_WINDOW: Duration = Duration::from_secs(30 * 60);
 
 pub struct Anticheat {
     pub config: Config,
@@ -21,6 +25,8 @@ pub struct Anticheat {
     log: Option<LogWriter>,
     /// The players' kicks by check, read from `strikes` at the first kick.
     strikes: Option<StrikeStore>,
+    /// Recent kicks per player UUID: `(kicks_in_window, last_kick, blocked_until)`.
+    kick_cooldowns: HashMap<u128, (u32, Instant, Instant)>,
     /// When the previous server tick started, for the timer's balance.
     last_tick: Option<Instant>,
     tick_rate: f32,
@@ -32,9 +38,42 @@ impl Anticheat {
             config,
             log: None,
             strikes: None,
+            kick_cooldowns: HashMap::new(),
             last_tick: None,
             tick_rate: 20.0,
         }
+    }
+
+    /// Records an anticheat kick for `uuid` and returns the reconnect cooldown to enforce
+    /// (0 on the 1st kick in 30m, then 1m, 5m, 15m on repeat kicks).
+    fn record_kick_cooldown(&mut self, uuid: u128, now: Instant) -> Duration {
+        let prev = self
+            .kick_cooldowns
+            .get(&uuid)
+            .copied()
+            .filter(|&(_, last, _)| now.saturating_duration_since(last) <= KICK_COOLDOWN_WINDOW)
+            .map_or(0, |(n, _, _)| n);
+        let kicks = prev.saturating_add(1);
+        let wait = match kicks {
+            0 | 1 => Duration::ZERO,
+            2 => Duration::from_secs(60),
+            3 => Duration::from_secs(300),
+            _ => Duration::from_secs(900),
+        };
+        self.kick_cooldowns.insert(uuid, (kicks, now, now + wait));
+        wait
+    }
+
+    /// Remaining reconnect cooldown for `uuid`, if any.
+    fn reconnect_wait(&mut self, uuid: u128, now: Instant) -> Option<Duration> {
+        let &(_, last, until) = self.kick_cooldowns.get(&uuid)?;
+        if until > now {
+            return Some(until.saturating_duration_since(now));
+        }
+        if now.saturating_duration_since(last) > KICK_COOLDOWN_WINDOW {
+            self.kick_cooldowns.remove(&uuid);
+        }
+        None
     }
 
     fn write_log(&mut self, line: &str) {
@@ -533,10 +572,12 @@ impl Hub {
                 let gworst = over.gross_worst.map_or(String::new(), |p| {
                     format!("; {}, dim {dimension}", p.describe())
                 });
-                let gdetail = format!(
-                    "ground speed exceeded replay ({} {gticks}{gworst})",
-                    over.gross
-                );
+                let kind = if over.gross_air {
+                    "air flight exceeded replay"
+                } else {
+                    "ground speed exceeded replay"
+                };
+                let gdetail = format!("{kind} ({} {gticks}{gworst})", over.gross);
                 self.flag_to(
                     i,
                     Check::Blatant,
@@ -597,10 +638,16 @@ impl Hub {
             )
         });
         let ban_after = ac.config.actions(check).ban_after;
-        let (kicks, ban) = if v.kick {
-            ac.strike(uuid, check)
+        let (kicks, ban, cooldown) = if v.kick {
+            let (k, b) = ac.strike(uuid, check);
+            let wait = if b {
+                Duration::ZERO
+            } else {
+                ac.record_kick_cooldown(uuid, Instant::now())
+            };
+            (k, b, wait)
         } else {
-            (0, false)
+            (0, false, Duration::ZERO)
         };
         let warned;
         let action = if ban {
@@ -658,7 +705,7 @@ impl Hub {
                 reason: format!("Horizon anticheat: {}", check.name()),
             });
         } else if v.kick {
-            self.anticheat_kick(self.guests[i].conn);
+            self.anticheat_kick_with_wait(self.guests[i].conn, cooldown);
         } else if v.setback
             && !matches!(check, Check::Combat | Check::Ground)
             && self.guests[i].awaiting_teleport.is_none()
@@ -673,6 +720,51 @@ impl Hub {
     /// Disconnects `conn` for the anticheat.
     pub fn anticheat_kick(&mut self, conn: u32) {
         self.kick(conn, text("Kicked by the server's anticheat", "white"));
+    }
+
+    fn anticheat_kick_with_wait(&mut self, conn: u32, wait: Duration) {
+        if wait.is_zero() {
+            self.anticheat_kick(conn);
+        } else {
+            let msg = format!(
+                "Kicked by the server's anticheat. Try again in {}.",
+                format_cooldown(wait)
+            );
+            self.kick(conn, text(&msg, "white"));
+        }
+    }
+
+    /// Rejects a reconnecting `conn` if `uuid` is still inside its escalating anticheat kick
+    /// cooldown. Returns `true` when rejected.
+    pub fn anticheat_reject_cooldown(&mut self, conn: u32, uuid: u128) -> bool {
+        let Some(wait) = self
+            .anticheat
+            .as_deref_mut()
+            .and_then(|ac| ac.reconnect_wait(uuid, Instant::now()))
+        else {
+            return false;
+        };
+        let msg = format!(
+            "Kicked by the server's anticheat. Try again in {}.",
+            format_cooldown(wait)
+        );
+        self.kick(conn, text(&msg, "white"));
+        true
+    }
+}
+
+fn format_cooldown(wait: Duration) -> String {
+    let secs = wait.as_secs().max(1);
+    if secs >= 60 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {rem}s")
+        }
+    } else {
+        format!("{secs}s")
     }
 }
 
@@ -956,5 +1048,28 @@ mod tests {
             "first-entry-over-cap
 "
         );
+    }
+
+    #[test]
+    fn escalating_kick_cooldown_blocks_repeat_kicks_and_resets_after_window() {
+        let mut ac = Anticheat::new(Config::default());
+        let t0 = Instant::now();
+        // 1st kick: no cooldown so an isolated lag kick is painless.
+        assert_eq!(ac.record_kick_cooldown(42, t0), Duration::ZERO);
+        assert!(ac.reconnect_wait(42, t0).is_none());
+        // 2nd, 3rd, 4th kicks within 30m escalate: 60s -> 300s -> 900s.
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!(ac.record_kick_cooldown(42, t1), Duration::from_secs(60));
+        assert!(ac.reconnect_wait(42, t1 + Duration::from_secs(30)).is_some());
+        assert!(ac.reconnect_wait(42, t1 + Duration::from_secs(61)).is_none());
+
+        let t2 = t1 + Duration::from_secs(70);
+        assert_eq!(ac.record_kick_cooldown(42, t2), Duration::from_secs(300));
+        let t3 = t2 + Duration::from_secs(310);
+        assert_eq!(ac.record_kick_cooldown(42, t3), Duration::from_secs(900));
+
+        // After 30m clean window, resets back to 1st kick (0s).
+        let t4 = t3 + KICK_COOLDOWN_WINDOW + Duration::from_secs(1);
+        assert_eq!(ac.record_kick_cooldown(42, t4), Duration::ZERO);
     }
 }

@@ -4840,8 +4840,15 @@ impl Hub {
                             horizon_core::java_number::double_to_string(d[1]),
                             horizon_core::java_number::double_to_string(d[2])
                         )));
-                        let blatant =
-                            blatant_moved_too_quickly(d, moved - expected, packets, g.fall_flying);
+                        let post_tp_lag = g.loading
+                            || (g.teleport_tick > 0
+                                && self.ticks.saturating_sub(g.teleport_tick) <= 400
+                                && g.pings.lock().is_ok_and(|p| p.len() >= 20));
+                        let blatant = if post_tp_lag {
+                            None
+                        } else {
+                            blatant_moved_too_quickly(d, moved - expected, packets, g.fall_flying)
+                        };
                         return std::ops::ControlFlow::Break((true, blatant));
                     }
                 }
@@ -5965,7 +5972,7 @@ fn blatant_moved_too_quickly(
         return None;
     }
     let pkts = packets.max(1);
-    if d[1] >= 12.0 {
+    if d[1] >= 8.0 {
         Some(format!(
             "vertical jump exceeded limit (dx {:+.2} dy {:+.2} dz {:+.2}, {pkts} pkt)",
             d[0], d[1], d[2]
@@ -5986,10 +5993,16 @@ mod blatant_moved_too_quickly_tests {
 
     #[test]
     fn flags_mace_vclip_and_extreme_teleport_but_ignores_ordinary_fast_bursts() {
-        // Exact mace vclip packet observed live (0.0, 22.0, 0.0)
+        // Exact mace vclip packet observed live (0.0, 22.0, 0.0) and fly step (0.0, 11.88, 0.0)
         let vclip = blatant_moved_too_quickly([0.0, 22.0, 0.0], 484.0, 1, false);
         assert!(
             vclip
+                .as_deref()
+                .is_some_and(|s| s.contains("vertical jump"))
+        );
+        let fly_step = blatant_moved_too_quickly([0.0, 11.88, 0.0], 141.1, 1, false);
+        assert!(
+            fly_step
                 .as_deref()
                 .is_some_and(|s| s.contains("vertical jump"))
         );

@@ -62,8 +62,10 @@ pub struct Over {
     pub at_worst: Option<Played>,
     /// One of them came with a move.
     pub moved: bool,
-    /// Gross ground-speed ticks in this catch-up (for `Check::Blatant`).
+    /// Gross speed/flight ticks in this catch-up (for `Check::Blatant`).
     pub gross: u32,
+    /// Whether any gross tick in this catch-up was airborne flight (`is_gross_air_fly`).
+    pub gross_air: bool,
     /// Where the client was just before the current gross streak began (setback target).
     pub gross_from: Option<[f64; 3]>,
     /// Worst gross tick in this catch-up, for logging.
@@ -495,17 +497,21 @@ impl Replay {
                 }
             }
             // Evaluate Blatant independently of `tolerance` (still respecting shared exemptions).
+            let gross_ground =
+                blatant_speed.is_finite() && is_gross_ground_speed(&played, blatant_speed);
+            let gross_air =
+                !gross_ground && blatant_speed.is_finite() && is_gross_air_fly(&played, blatant_speed);
             if !exempted
                 && self.drift == 0
                 && tick.position.is_some()
-                && blatant_speed.is_finite()
-                && is_gross_ground_speed(&played, blatant_speed)
+                && (gross_ground || gross_air)
             {
                 if self.gross_from.is_none() {
                     self.gross_from = Some(self.agreed);
                 }
                 self.gross_quiet = 0;
                 over.gross += 1;
+                over.gross_air |= gross_air;
                 over.moved = true;
                 over.gross_from = self.gross_from.map(|v| [v.x, v.y, v.z]);
                 if over.gross_worst.is_none_or(|w| offset > w.offset) {
@@ -797,6 +803,31 @@ pub(crate) fn is_gross_ground_speed(played: &Played, min_excess: f64) -> bool {
     let replay_h = (played.client[0] - played.off[0]).hypot(played.client[2] - played.off[2]);
     let off_h = played.off[0].hypot(played.off[2]);
     client_h <= 1.5 && client_h - replay_h >= min_excess && off_h >= 0.22
+}
+
+/// Whether `played` is gross non-gliding airborne flight over the replay (`Check::Blatant`):
+/// either horizontal air speed exceeding replay by `max(min_excess + 0.35, 0.60)` with horizontal
+/// offset at least 0.55, or upward air ascent `>= 0.65` blocks/tick with vertical offset `>= 0.55`
+/// (well above a normal `+0.42` jump). Excludes ground, water, gliding, swimming, creative flying,
+/// and riding.
+pub(crate) fn is_gross_air_fly(played: &Played, min_excess: f64) -> bool {
+    const EXCLUDED: u8 = Played::GROUND
+        | Played::WATER
+        | Played::GLIDING
+        | Played::SWIMMING
+        | Played::FLYING
+        | Played::RIDING;
+    if played.state & EXCLUDED != 0 {
+        return false;
+    }
+    let client_h = played.client[0].hypot(played.client[2]);
+    let replay_h = (played.client[0] - played.off[0]).hypot(played.client[2] - played.off[2]);
+    let off_h = played.off[0].hypot(played.off[2]);
+    let horiz_excess = (min_excess + 0.35).max(0.60);
+    let horiz_fly = client_h <= 3.5 && client_h - replay_h >= horiz_excess && off_h >= 0.55;
+    let vertical_fly =
+        played.client[1] >= 0.65 && played.client[1] <= 3.5 && played.off[1] >= 0.55;
+    horiz_fly || vertical_fly
 }
 
 /// ServerboundPlayerInputPacket's flags as keys.
@@ -1269,6 +1300,53 @@ mod tests {
             },
             0.25
         ));
+    }
+
+    #[test]
+    fn gross_air_fly_catches_midair_flight_but_ignores_normal_jumps_and_gliding() {
+        let air = Played {
+            offset: 2.0,
+            candidate: 0,
+            ground: false,
+            off: [1.96, 0.30, 0.0],
+            moved: 2.0,
+            client: [2.0, 0.0, 0.0],
+            state: 0,
+            input: 1,
+            at: [0.0, 90.0, 0.0],
+            velocity: [0.04, -0.08, 0.0],
+        };
+        assert!(is_gross_air_fly(&air, 0.25));
+        // Upward air fly (+1.0 b/t with +0.9 offset, even with no direction keys).
+        assert!(is_gross_air_fly(
+            &Played {
+                client: [0.0, 1.0, 0.0],
+                off: [0.0, 0.9, 0.0],
+                input: 0,
+                ..air
+            },
+            0.25
+        ));
+        // Normal +0.42 jump desync must NOT trigger upward fly.
+        assert!(!is_gross_air_fly(
+            &Played {
+                client: [0.0, 0.42, 0.0],
+                off: [0.0, 0.79, 0.0],
+                ..air
+            },
+            0.25
+        ));
+        // Ground, gliding, water, creative flying, and riding are excluded.
+        for bit in [
+            Played::GROUND,
+            Played::GLIDING,
+            Played::WATER,
+            Played::SWIMMING,
+            Played::FLYING,
+            Played::RIDING,
+        ] {
+            assert!(!is_gross_air_fly(&Played { state: bit, ..air }, 0.25));
+        }
     }
 
     #[test]
