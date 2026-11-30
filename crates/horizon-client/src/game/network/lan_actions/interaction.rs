@@ -1927,12 +1927,17 @@ mod display_provenance_tests {
                 assert!(game.run_command(&command), "{command}");
             }
             test(game, &sink);
-            let census = game.collect_chunk_provenance([(0, 0)]).unwrap();
-            game.publish_provenance_census(Pass::Save, &census);
-            let mut alerts = Vec::new();
-            sink.alerts(&mut alerts);
-            assert!(alerts.is_empty(), "{alerts:#?}");
+            census(game, &sink);
         });
+    }
+
+    /// A save's census of the chunk, which raises nothing.
+    fn census(game: &mut Game<'_>, sink: &Arc<dyn Sink>) {
+        let census = game.collect_chunk_provenance([(0, 0)]).unwrap();
+        game.publish_provenance_census(Pass::Save, &census);
+        let mut alerts = Vec::new();
+        sink.alerts(&mut alerts);
+        assert!(alerts.is_empty(), "{alerts:#?}");
     }
 
     /// Guest 12's hand: the count and the ID of its stack.
@@ -2348,6 +2353,40 @@ mod display_provenance_tests {
                 game.tick_items();
             }
             assert_eq!(ground(game), [(5, three)]);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_a_stack_keeps_its_identity_in_a_pot_on_a_lectern_and_on_a_campfire() {
+        with_displays(|game, sink| {
+            // A held stack stays in the hand that uses it on a block.
+            let disc = take(game, Some(ItemStack::new("minecraft:music_disc_13", 1)));
+            hold(game, sink, disc);
+            use_on(game, JUKEBOX, TOP);
+            assert_eq!((hand(game), inside(game, JUKEBOX)), (Some((1, disc)), vec![]));
+            release(game, sink, disc);
+
+            for (item, pos) in [
+                ("minecraft:totem_of_undying", POT),
+                ("minecraft:written_book", LECTERN),
+                ("minecraft:beef", CAMPFIRE),
+            ] {
+                let id = take(game, Some(ItemStack::new(item, 1)));
+                assert_ne!(id, 0);
+                use_on(game, pos, TOP);
+                assert_eq!(hand(game), None, "{item}");
+                census(game, sink);
+                let broken = game.as_guest(12, |game| game.player_break_block(pos).unwrap());
+                assert_eq!(broken, Some(true), "{item}");
+                let index = game.guest_index(12).unwrap();
+                game.observe_finished_guest(index);
+                let ground: Vec<u64> = (game.dropped.iter())
+                    .map(|item| item.stack.stack_id.raw())
+                    .collect();
+                assert!(ground.contains(&id), "{item}: {id:x} is not in {ground:x?}");
+                census(game, sink);
+            }
         });
     }
 }
