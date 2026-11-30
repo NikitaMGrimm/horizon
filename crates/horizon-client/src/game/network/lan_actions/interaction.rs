@@ -1852,7 +1852,7 @@ mod provenance_tests {
 mod display_provenance_tests {
     use super::*;
     use crate::game::native_guest_turn_tests::with_guests;
-    use horizon_core::provenance::{Loaded, Pass, Sink};
+    use horizon_core::provenance::{Actor, Loaded, Pass, Query, Sink, StackId};
     use std::sync::Arc;
 
     /// Guest 12 beside an armor stand with arms and an item frame, and a ledger in
@@ -1952,6 +1952,45 @@ mod display_provenance_tests {
             interact(game, stand, 1.0);
             assert_eq!(shown(&game.armor_stands[0].equipment[0]), Some((1, ingot)));
             assert_eq!(hand(game).map(|(count, _)| count), Some(1));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_a_held_stack_on_an_armor_stand() {
+        /// An operator's command to the ledger, which the hub hears of at once.
+        fn ask(game: &mut Game<'_>, sink: &Arc<dyn Sink>, query: Query, answer: &str) {
+            let mut alerts = Vec::new();
+            sink.alerts(&mut alerts);
+            assert!(alerts.is_empty(), "{alerts:#?}");
+            let report = sink.query_as(0, &query, 1, Actor::Server);
+            assert!(report.lines[0].ends_with(answer), "{:?}", report.lines);
+            game.lan.as_mut().unwrap().hub.drain_provenance_alerts();
+        }
+        with_displays(|game, sink| {
+            let stand = game.armor_stands[0].id;
+            let head = |game: &Game<'_>| {
+                let stack = game.armor_stands[0].equipment[5].as_ref();
+                stack.map(|stack| stack.stack_id.raw())
+            };
+            let helmet = take(game, Some(ItemStack::new("minecraft:netherite_helmet", 1)));
+            assert_ne!(helmet, 0);
+            interact(game, stand, 1.8);
+            assert_eq!((hand(game), head(game)), (None, Some(helmet)));
+            ask(game, sink, Query::Quarantine(StackId::from_raw(helmet)), "held.");
+
+            // Neither an empty hand nor another helmet takes it off the stand.
+            interact(game, stand, 1.8);
+            assert_eq!((hand(game), head(game)), (None, Some(helmet)));
+            let other = take(game, Some(ItemStack::new("minecraft:golden_helmet", 1)));
+            interact(game, stand, 1.8);
+            assert_eq!((hand(game), head(game)), (Some((1, other)), Some(helmet)));
+
+            // Released, it comes off as any other.
+            ask(game, sink, Query::Release(StackId::from_raw(helmet)), "released.");
+            take(game, None);
+            interact(game, stand, 1.8);
+            assert_eq!((hand(game), head(game)), (Some((1, helmet)), None));
         });
     }
 }

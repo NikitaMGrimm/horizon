@@ -821,6 +821,10 @@ impl Game<'_> {
         if held.is_none() && current.is_none() {
             return false;
         }
+        // Quarantine keeps a held stack on the stand, as it refuses a click on its slot.
+        if (current.as_ref()).is_some_and(|stack| self.quarantine_holds(stack)) {
+            return true;
+        }
         // A server's mods hear the swap before it happens, and may stop it.
         // A stack of several on an occupied slot goes nowhere (below).
         let moves = held
