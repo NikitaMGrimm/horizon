@@ -537,6 +537,10 @@ impl Game<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        // Quarantine keeps a held stack in the frame.
+        if (self.item_frames[i].item.as_ref()).is_some_and(|stack| self.quarantine_holds(stack)) {
+            return true;
+        }
         // BlockAttachedEntity.skipAttackInteraction: `mayInteract` refuses the
         // hit before the frame is asked, fixed or not.
         let at = self.item_frames[i].pos;

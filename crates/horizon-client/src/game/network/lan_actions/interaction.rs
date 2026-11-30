@@ -2209,4 +2209,64 @@ mod display_provenance_tests {
             release(game, sink, totem);
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_a_held_stack_through_a_punch_and_a_break() {
+        with_displays(|game, sink| {
+            let (stand, frame) = (game.armor_stands[0].id, game.item_frames[0].id);
+            let punch = |game: &mut Game<'_>, id: u32| {
+                packet(game, S::Attack(play::Attack { id: id as i32 }));
+            };
+            let dig = |game: &mut Game<'_>| {
+                let broken = game.as_guest(12, |game| game.player_break_block(JUKEBOX).unwrap());
+                let index = game.guest_index(12).unwrap();
+                game.observe_finished_guest(index);
+                broken
+            };
+            let shown = |game: &Game<'_>| {
+                let stand = game.armor_stands.first();
+                let head = stand.and_then(|stand| stand.equipment[5].as_ref());
+                let frame = game.item_frames.first();
+                let framed = frame.and_then(|frame| frame.item.as_ref());
+                (
+                    head.map(|stack| stack.stack_id.raw()),
+                    framed.map(|stack| stack.stack_id.raw()),
+                    inside(game, JUKEBOX),
+                )
+            };
+            let helmet = take(game, Some(ItemStack::new("minecraft:netherite_helmet", 1)));
+            interact(game, stand, 1.8);
+            let emerald = take(game, Some(ItemStack::new("minecraft:emerald", 1)));
+            interact(game, frame, 0.5);
+            let disc = take(game, Some(ItemStack::new("minecraft:music_disc_13", 1)));
+            use_on(game, JUKEBOX, TOP);
+            let all = (Some(helmet), Some(emerald), vec![(1, disc)]);
+            assert_eq!((hand(game), shown(game)), (None, all.clone()));
+            for id in [helmet, emerald, disc] {
+                hold(game, sink, id);
+            }
+
+            // Two punches break an armor stand, one empties a frame, and a broken jukebox
+            // drops its disc.
+            for target in [stand, stand, frame] {
+                punch(game, target);
+            }
+            assert_eq!(dig(game), Some(false));
+            assert_eq!(shown(game), all);
+            assert!(game.dropped.is_empty());
+
+            // Released, the stacks come out as any other.
+            for id in [helmet, emerald, disc] {
+                release(game, sink, id);
+            }
+            punch(game, frame);
+            assert_eq!(dig(game), Some(true));
+            assert_eq!(shown(game), (Some(helmet), None, vec![]));
+            let ground: Vec<u64> = (game.dropped.iter())
+                .map(|item| item.stack.stack_id.raw())
+                .collect();
+            assert!(ground.contains(&emerald) && ground.contains(&disc), "{ground:x?}");
+        });
+    }
 }
