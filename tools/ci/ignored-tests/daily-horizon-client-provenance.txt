@@ -32,3 +32,4 @@ horizon-client game::lan_actions::interaction::display_provenance_tests::provena
 horizon-client game::lan_crafting::placement_provenance_tests::provenance_recipe_placement_splits_a_stack_without_copying_its_identity lib daily resources
 horizon-client game::lan_crafting::placement_provenance_tests::provenance_quarantine_keeps_a_held_stack_where_a_recipe_placement_would_clear_it lib daily resources
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_one_item_goes_in_a_block_without_the_stack_identity lib daily resources
+horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_quarantine_keeps_a_held_stack_in_the_block_that_shows_it lib daily resources

@@ -1105,6 +1105,21 @@ impl Game<'_> {
         }
         one
     }
+    /// Whether quarantine holds a stack that the block at `pos` keeps.
+    pub(in crate::game) fn quarantine_holds_in_block(&self, pos: [i32; 3]) -> bool {
+        let Some(ledger) = (self.lan.as_ref()).and_then(|host| host.hub.provenance_host()) else {
+            return false;
+        };
+        if !ledger.held_items() {
+            return false;
+        }
+        let entity = self.world.block_entities.get(&(pos[0], pos[1], pos[2]));
+        // A decorated pot keeps its stack in its saved data.
+        let pot = spill::saved_entity(&self.world, pos)
+            .and_then(|tag| self.pot_item_for_transfer(&tag));
+        entity.is_some_and(|entity| entity.contents().iter().any(|stack| ledger.holds(stack)))
+            || pot.is_some_and(|stack| ledger.holds(&stack))
+    }
     /// Remove one item from a slot (`removeItem(slot, 1)`).
     fn take_one(&mut self, view: &View, slot: usize) -> Option<ItemStack> {
         if view.kind == Kind::Pot {

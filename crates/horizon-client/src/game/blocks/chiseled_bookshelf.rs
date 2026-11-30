@@ -86,6 +86,11 @@ impl Game<'_> {
         if !occupied {
             return Some(Answer::Consume);
         }
+        // Quarantine keeps a held book in its slot.
+        let kept = self.bookshelf_items(pos)?[slot].clone();
+        if kept.is_some_and(|book| self.quarantine_holds(&book)) {
+            return Some(Answer::Consume);
+        }
         // removeBook: the book goes to the inventory, or is dropped. A slot the
         // state calls occupied but that holds nothing still plays the pickup
         // and posts `BLOCK_CHANGE`; only `removeItem`'s update needs a book.

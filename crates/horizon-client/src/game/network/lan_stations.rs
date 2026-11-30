@@ -501,6 +501,16 @@ impl Game<'_> {
         true
     }
 
+    /// Whether quarantine holds the book on the lectern the guest reads in `window`.
+    fn quarantine_holds_lectern_book(&self, conn: u32, window: i32) -> bool {
+        let play = self.lan.as_ref().and_then(|host| host.play.get(&conn));
+        let lectern = play.and_then(|play| play.lectern.as_ref());
+        lectern.is_some_and(|lectern| {
+            let (x, y, z) = lectern.key;
+            lectern.window == window && self.quarantine_holds_in_block([x, y, z])
+        })
+    }
+
     /// A click on the guest's lectern window; false for other windows.
     pub(super) fn lan_lectern_click(&mut self, conn: u32, p: &play::ContainerClick) -> bool {
         let observation = if self
@@ -514,8 +524,12 @@ impl Game<'_> {
         } else {
             None
         };
+        // Quarantine keeps a held book on the lectern: the click only corrects the client.
+        let held = self.quarantine_holds_lectern_book(conn, p.container);
         let handled = self.lan_lectern_op(conn, p.container, |menu, env| {
-            let _ = menu.click(env, i32::from(p.slot), i32::from(p.button), input(p.input));
+            if !held {
+                let _ = menu.click(env, i32::from(p.slot), i32::from(p.button), input(p.input));
+            }
         });
         if handled {
             self.provenance_click_after(observation, p);
@@ -919,9 +933,12 @@ impl Game<'_> {
             }
             return;
         }
-        // LecternMenu's page buttons and Take Book.
+        // LecternMenu's page buttons and Take Book (3), which quarantine refuses for a held book.
+        let held = id == 3 && self.quarantine_holds_lectern_book(conn, window);
         if self.lan_lectern_op(conn, window, |menu, env| {
-            menu.button(env, id);
+            if !held {
+                menu.button(env, id);
+            }
         }) {
             return;
         }

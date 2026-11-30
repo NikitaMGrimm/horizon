@@ -1993,6 +1993,31 @@ mod display_provenance_tests {
         shown.map(|stack| (stack.count, stack.stack_id.raw())).collect()
     }
 
+    /// An operator's command to the ledger, which the hub hears of at once.
+    fn ask(game: &mut Game<'_>, sink: &Arc<dyn Sink>, query: Query, answer: &str) {
+        let mut alerts = Vec::new();
+        sink.alerts(&mut alerts);
+        assert!(alerts.is_empty(), "{alerts:#?}");
+        let report = sink.query_as(0, &query, 1, Actor::Server);
+        assert!(report.lines[0].ends_with(answer), "{:?}", report.lines);
+        game.lan.as_mut().unwrap().hub.drain_provenance_alerts();
+    }
+
+    fn hold(game: &mut Game<'_>, sink: &Arc<dyn Sink>, id: u64) {
+        ask(game, sink, Query::Quarantine(StackId::from_raw(id)), "held.");
+    }
+
+    fn release(game: &mut Game<'_>, sink: &Arc<dyn Sink>, id: u64) {
+        ask(game, sink, Query::Release(StackId::from_raw(id)), "released.");
+    }
+
+    /// A packet of guest 12.
+    fn packet(game: &mut Game<'_>, packet: S) {
+        game.lan_guest_packet(12, packet);
+        let index = game.guest_index(12).unwrap();
+        game.observe_finished_guest(index);
+    }
+
     #[test]
     #[ignore = "daily"]
     fn provenance_one_item_goes_on_a_stand_or_in_a_frame_without_the_stack_identity() {
@@ -2027,15 +2052,6 @@ mod display_provenance_tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_quarantine_keeps_a_held_stack_on_an_armor_stand() {
-        /// An operator's command to the ledger, which the hub hears of at once.
-        fn ask(game: &mut Game<'_>, sink: &Arc<dyn Sink>, query: Query, answer: &str) {
-            let mut alerts = Vec::new();
-            sink.alerts(&mut alerts);
-            assert!(alerts.is_empty(), "{alerts:#?}");
-            let report = sink.query_as(0, &query, 1, Actor::Server);
-            assert!(report.lines[0].ends_with(answer), "{:?}", report.lines);
-            game.lan.as_mut().unwrap().hub.drain_provenance_alerts();
-        }
         with_displays(|game, sink| {
             let stand = game.armor_stands[0].id;
             let head = |game: &Game<'_>| {
@@ -2046,7 +2062,7 @@ mod display_provenance_tests {
             assert_ne!(helmet, 0);
             interact(game, stand, 1.8);
             assert_eq!((hand(game), head(game)), (None, Some(helmet)));
-            ask(game, sink, Query::Quarantine(StackId::from_raw(helmet)), "held.");
+            hold(game, sink, helmet);
 
             // Neither an empty hand nor another helmet takes it off the stand.
             interact(game, stand, 1.8);
@@ -2056,7 +2072,7 @@ mod display_provenance_tests {
             assert_eq!((hand(game), head(game)), (Some((1, other)), Some(helmet)));
 
             // Released, it comes off as any other.
-            ask(game, sink, Query::Release(StackId::from_raw(helmet)), "released.");
+            release(game, sink, helmet);
             take(game, None);
             interact(game, stand, 1.8);
             assert_eq!((hand(game), head(game)), (Some((1, helmet)), None));
@@ -2093,6 +2109,104 @@ mod display_provenance_tests {
             assert_eq!(hand(game), Some((1, disc)));
             let kept = inside(game, JUKEBOX);
             assert!(matches!(kept[..], [(1, one)] if one != disc), "{kept:x?}");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_a_held_stack_in_the_block_that_shows_it() {
+        with_displays(|game, sink| {
+            for (item, pos, at) in [
+                ("minecraft:music_disc_13", JUKEBOX, TOP),
+                ("minecraft:book", BOOKSHELF, FRONT),
+                ("minecraft:totem_of_undying", SHELF, FRONT),
+            ] {
+                let id = take(game, Some(ItemStack::new(item, 1)));
+                assert_ne!(id, 0);
+                use_on(game, pos, at);
+                let kept = (None, vec![(1, id)]);
+                assert_eq!((hand(game), inside(game, pos)), kept, "{item}");
+                hold(game, sink, id);
+                let ground = game.dropped.len();
+
+                // Neither an empty hand nor another stack takes it out.
+                use_on(game, pos, at);
+                assert_eq!((hand(game), inside(game, pos)), kept, "{item}");
+                let stick = take(game, Some(ItemStack::new("minecraft:stick", 1)));
+                use_on(game, pos, at);
+                let kept = (Some((1, stick)), vec![(1, id)]);
+                assert_eq!((hand(game), inside(game, pos)), kept, "{item}");
+                assert_eq!(game.dropped.len(), ground, "{item}");
+
+                // Released, it comes out as any other.
+                release(game, sink, id);
+                take(game, None);
+                use_on(game, pos, at);
+                assert!(inside(game, pos).is_empty(), "{item}");
+            }
+
+            // A lectern gives its book up through its menu: Take Book, or a click on the slot.
+            let carries = |game: &Game<'_>, id: u64| {
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                let mut stacks = guest.inventory.iter().chain([&guest.carried]).flatten();
+                stacks.any(|stack| stack.stack_id.raw() == id)
+            };
+            let book = take(game, Some(ItemStack::new("minecraft:written_book", 1)));
+            use_on(game, LECTERN, TOP);
+            assert_eq!((hand(game), inside(game, LECTERN)), (None, vec![(1, book)]));
+            hold(game, sink, book);
+            use_on(game, LECTERN, TOP);
+            let host = game.lan.as_ref().unwrap();
+            let container = host.play[&12].lectern.as_ref().unwrap().window;
+            let take_book = || S::ContainerButtonClick(play::ContainerButtonClick {
+                container,
+                button: 3,
+            });
+            packet(game, take_book());
+            assert_eq!(inside(game, LECTERN), [(1, book)]);
+            packet(
+                game,
+                S::ContainerClick(play::ContainerClick {
+                    container,
+                    state: 0,
+                    slot: 0,
+                    button: 0,
+                    input: 0,
+                    changed: vec![],
+                    carried: None,
+                }),
+            );
+            assert_eq!(inside(game, LECTERN), [(1, book)]);
+            assert!(!carries(game, book));
+            release(game, sink, book);
+            packet(game, take_book());
+            assert!(inside(game, LECTERN).is_empty() && carries(game, book));
+
+            // A powered shelf swaps its slots with the last three of the hotbar.
+            let sixth = |game: &Game<'_>| {
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                guest.inventory[6].as_ref().map(|stack| stack.stack_id.raw())
+            };
+            take(game, None);
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            let totem = Some(ItemStack::new("minecraft:totem_of_undying", 1));
+            hub.update_guest(12, |guest| guest.inventory[6] = totem).unwrap();
+            let index = game.guest_index(12).unwrap();
+            game.observe_finished_guest(index);
+            let totem = sixth(game).unwrap();
+            use_on(game, POWERED_SHELF, FRONT);
+            let shelved = (None, vec![(1, totem)]);
+            assert_eq!((sixth(game), inside(game, POWERED_SHELF)), shelved);
+            hold(game, sink, totem);
+            use_on(game, POWERED_SHELF, FRONT);
+            assert_eq!((sixth(game), inside(game, POWERED_SHELF)), shelved);
+            release(game, sink, totem);
+            use_on(game, POWERED_SHELF, FRONT);
+            assert_eq!((sixth(game), inside(game, POWERED_SHELF)), (Some(totem), vec![]));
+            hold(game, sink, totem);
+            use_on(game, POWERED_SHELF, FRONT);
+            assert_eq!((sixth(game), inside(game, POWERED_SHELF)), (Some(totem), vec![]));
+            release(game, sink, totem);
         });
     }
 }

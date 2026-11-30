@@ -219,6 +219,10 @@ impl Game<'_> {
         };
         if matches!(branch, horizon_world::level::UseBranch::WithoutItem) {
             if has_record(state) {
+                // Quarantine keeps a held disc in the jukebox.
+                if self.quarantine_holds_in_block(pos) {
+                    return Some(Answer::Consume);
+                }
                 self.eject_record(pos);
                 return Some(Answer::Success);
             }
