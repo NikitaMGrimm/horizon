@@ -2968,4 +2968,62 @@ mod placement_provenance_tests {
             assert_eq!(table(game), grid);
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_station_result_follows_its_input_to_a_new_identity() {
+        with_stations(|game, _| {
+            assert!(game.run_command("setblock 3 64 6 anvil"));
+            assert!(game.run_command("experience add guest12 30 levels"));
+            game.lan_guest_packet(
+                12,
+                play::Serverbound::UseItemOn(play::UseItemOn {
+                    hand: 0,
+                    pos: [3, 64, 6],
+                    face: 1,
+                    cursor: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border: false,
+                    sequence: 1,
+                }),
+            );
+            let station = |game: &Game<'_>, slot| {
+                let station = game.lan.as_ref().unwrap().menus[&12].station.as_ref();
+                let stack = station.unwrap().menu.slot(slot);
+                stack.map(|stack| (stack.count, stack.stack_id.raw()))
+            };
+            let container = game.lan.as_ref().unwrap().menus[&12].station.as_ref();
+            let container = container.unwrap().window;
+            let diamonds = carry(game, "minecraft:diamond", 8);
+            let name = "a name".to_string();
+            game.lan_guest_packet(12, play::Serverbound::RenameItem(play::RenameItem { name }));
+            let click = |game: &mut Game<'_>, slot, button| {
+                game.lan_guest_packet(
+                    12,
+                    play::Serverbound::ContainerClick(play::ContainerClick {
+                        container,
+                        state: 0,
+                        slot,
+                        button,
+                        input: 0,
+                        changed: Vec::new(),
+                        carried: None,
+                    }),
+                );
+            };
+            // One of the eight on the cursor goes into the anvil with an ID of its own, and
+            // the renamed one the anvil offers is that one.
+            click(game, 30, 0);
+            click(game, 0, 1);
+            let (_, one) = station(game, 0).unwrap();
+            assert_ne!(one, diamonds);
+            assert_eq!(station(game, 2), Some((1, one)));
+            click(game, 30, 0);
+            click(game, 2, 0);
+            assert_eq!(carried(game, "minecraft:diamond"), [(7, diamonds)]);
+            let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            let taken = guest.carried.as_ref().unwrap();
+            assert_eq!((taken.count, taken.stack_id.raw()), (1, one));
+        });
+    }
 }

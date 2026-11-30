@@ -871,6 +871,9 @@ impl Game<'_> {
             let mut slots: Vec<_> = (0..input_count)
                 .map(|i| station.menu.slot(i).cloned())
                 .collect();
+            let shown: Vec<_> = (slots.iter())
+                .map(|stack| stack.as_ref().map(|stack| stack.stack_id))
+                .collect();
             self.provenance_menu_input_after(observation, p, &mut slots);
             if let Some(station) = self
                 .lan
@@ -879,6 +882,19 @@ impl Game<'_> {
                 .and_then(|play| play.station.as_mut())
             {
                 for (index, stack) in slots.into_iter().enumerate() {
+                    // A result that carries the ID of the input it is made of follows that
+                    // input to its new ID.
+                    let ids = shown[index].zip(stack.as_ref().map(|stack| stack.stack_id));
+                    if let Some((old, new)) = ids
+                        && old.is_tracked()
+                        && !old.same_id(new)
+                        && let Some(result) = station.menu.slot(input_count)
+                        && result.stack_id.same_id(old)
+                    {
+                        let mut result = result.clone();
+                        result.stack_id = new;
+                        station.menu.load_slot(input_count, Some(result));
+                    }
                     station.menu.load_slot(index, stack);
                 }
             }
