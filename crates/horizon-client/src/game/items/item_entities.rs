@@ -101,6 +101,16 @@ impl Game<'_> {
             None => own.inflate(Vec3::new(1.0, 0.5, 1.0)),
         }
     }
+    /// The most an item entity's stack holds for a merge with its neighbours. Quarantine
+    /// keeps a held stack as it is: it counts as full, so it joins no stack and takes none in.
+    pub(in crate::game) fn item_merge_limit(&self, stack: &ItemStack) -> u32 {
+        if self.quarantine_holds(stack) {
+            stack.count
+        } else {
+            self.stack_max_size(stack).max(1)
+        }
+    }
+
     pub(super) fn tick_items(&mut self) -> FxHashMap<u32, Vec3> {
         let mut round = self.item_update_round();
         let original_moves = self.tick_dropped_items(&mut round);
@@ -417,7 +427,7 @@ impl Game<'_> {
                 && (alive || item.age == 6000 && item.position.y >= void)
                 && item.ticks.is_multiple_of(rate)
             {
-                let max_stack = |stack: &ItemStack| self.stack_max_size(stack).max(1);
+                let max_stack = |stack: &ItemStack| self.item_merge_limit(stack);
                 horizon_client::entities::merge_with_neighbours(
                     &mut items,
                     &mut removed,

@@ -35,3 +35,4 @@ horizon-client game::lan_actions::interaction::display_provenance_tests::provena
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_quarantine_keeps_a_held_stack_in_the_block_that_shows_it lib daily resources
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_quarantine_keeps_a_held_stack_through_a_punch_and_a_break lib daily resources
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_summon_raises_no_alert_for_what_reached_the_chunk_since_its_save lib daily resources
+horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_quarantine_keeps_a_held_stack_on_the_ground_out_of_a_merge lib daily resources

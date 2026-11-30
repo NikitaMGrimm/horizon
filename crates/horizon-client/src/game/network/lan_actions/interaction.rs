@@ -2304,4 +2304,50 @@ mod display_provenance_tests {
             assert_eq!(game.dropped.iter().next().unwrap().stack.stack_id.raw(), sword);
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_a_held_stack_on_the_ground_out_of_a_merge() {
+        with_displays(|game, sink| {
+            let ground = |game: &Game<'_>| {
+                let stacks = game.dropped.iter().map(|item| &item.stack);
+                let mut stacks: Vec<(u32, u64)> = stacks
+                    .map(|stack| (stack.count, stack.stack_id.raw()))
+                    .collect();
+                stacks.sort_unstable();
+                stacks
+            };
+            // Two stacks of diamonds, thrown to one spot.
+            let mut thrown = [0; 2];
+            for (id, count) in thrown.iter_mut().zip([3, 2]) {
+                *id = take(game, Some(ItemStack::new("minecraft:diamond", count)));
+                packet(
+                    game,
+                    S::PlayerAction(play::PlayerAction {
+                        action: 4,
+                        pos: [0, 0, 0],
+                        direction: 0,
+                        sequence: 0,
+                    }),
+                );
+                assert_eq!(hand(game), None);
+            }
+            let [three, two] = thrown;
+            assert_eq!(ground(game), [(2, two), (3, three)]);
+
+            // The smaller stack of two merges into the larger: a held one stays as it is.
+            hold(game, sink, two);
+            for _ in 0..80 {
+                game.tick_items();
+            }
+            assert_eq!(ground(game), [(2, two), (3, three)]);
+
+            // Released, it merges as any other.
+            release(game, sink, two);
+            for _ in 0..80 {
+                game.tick_items();
+            }
+            assert_eq!(ground(game), [(5, three)]);
+        });
+    }
 }
