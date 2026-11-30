@@ -883,6 +883,7 @@ impl Fuzz {
         }
         let id = targets[self.rng.below(targets.len())] as i32;
         let before = displayed(game);
+        let standing = game.armor_stands.len() + game.item_frames.len();
         // Two hits in a row break an armor stand.
         for _ in 0..1 + self.rng.below(2) {
             self.packet(game, conn, play::Serverbound::Attack(play::Attack { id }));
@@ -891,8 +892,8 @@ impl Fuzz {
         if before != displayed(game) {
             self.count("attack_knocked_an_item_out");
         }
-        // A broken stand or frame drops as an item.
-        self.free = game.armor_stands.is_empty() || game.item_frames.is_empty();
+        // A broken stand or frame drops as an item. A guest sets up stands of their own.
+        self.free = game.armor_stands.len() + game.item_frames.len() < standing;
         if game.armor_stands.is_empty() {
             self.note("a new armor stand".into());
             let stand = "summon armor_stand 5.5 64 6.5 {NoGravity:1b,ShowArms:1b}";
@@ -1189,11 +1190,17 @@ impl Fuzz {
                 // A shulker box or a bundle that already holds valuables, one level or two.
                 let sword = r#"{id:"minecraft:netherite_sword"}"#;
                 let totem = r#"{id:"minecraft:totem_of_undying"}"#;
+                // One item that never stacks fills a bundle. A fuller one, which only a command
+                // makes, loses an item that a slot refuses, as in vanilla.
+                let inside = match self.rng.chance(50) {
+                    true => sword,
+                    false => r#"{id:"minecraft:diamond",count:3}"#,
+                };
                 let bundle = format!(
-                    r#"{{id:"minecraft:bundle",components:{{"minecraft:bundle_contents":[{sword},{{id:"minecraft:diamond",count:3}}]}}}}"#
+                    r#"{{id:"minecraft:bundle",components:{{"minecraft:bundle_contents":[{inside}]}}}}"#
                 );
                 let item = match self.rng.below(3) {
-                    0 => format!("minecraft:bundle[minecraft:bundle_contents=[{sword},{totem}]]"),
+                    0 => format!("minecraft:bundle[minecraft:bundle_contents=[{inside}]]"),
                     1 => format!(
                         "minecraft:purple_shulker_box[minecraft:container=[{{slot:0,item:{sword}}},{{slot:5,item:{totem}}}]]"
                     ),
