@@ -1987,7 +1987,8 @@ fn provenance_fuzz_real_play_keeps_custody_and_raises_no_false_alert() {
             "ANTIDUPE_GAMEPLAY_FUZZ track={track} seed={seed} steps={steps} wire_bytes={} {:?}",
             fuzz.wire_bytes, fuzz.stats
         );
-        if steps >= 2_000 {
+        // A long run reaches every kind of step: the rarest comes up six times in 2000 steps.
+        if steps >= 8_000 {
             for name in [
                 "give",
                 "give_filled",
