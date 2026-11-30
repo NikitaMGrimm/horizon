@@ -30,3 +30,4 @@ horizon-client game::machines::tests::provenance_dropper_and_dispenser_eject_one
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_one_item_goes_on_a_stand_or_in_a_frame_without_the_stack_identity lib daily resources
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_quarantine_keeps_a_held_stack_on_an_armor_stand lib daily resources
 horizon-client game::lan_crafting::placement_provenance_tests::provenance_recipe_placement_splits_a_stack_without_copying_its_identity lib daily resources
+horizon-client game::lan_crafting::placement_provenance_tests::provenance_quarantine_keeps_a_held_stack_where_a_recipe_placement_would_clear_it lib daily resources

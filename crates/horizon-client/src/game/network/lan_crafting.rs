@@ -758,6 +758,27 @@ impl Game<'_> {
             })
     }
 
+    /// Quarantine refuses a placement that would move a held stack out of the grid or the
+    /// furnace of window `container`, as it refuses a click on that stack.
+    fn quarantine_recipe_grid(&self, guest: &Guest, container: i32) -> bool {
+        let table = self.table_grid(guest.conn, container);
+        let block = (guest.menu.as_ref())
+            .filter(|menu| container != 0 && menu.window == container)
+            .and_then(|menu| match menu.slots {
+                Slots::Block(pos) => self.world.block_entities.get(&pos),
+                _ => None,
+            });
+        let grid = if container == 0 {
+            &guest.craft_grid[..]
+        } else {
+            &[]
+        };
+        (grid.iter().flatten())
+            .chain(table.iter().flatten().flatten())
+            .chain(block.into_iter().flat_map(|block| block.slots().iter().flatten()))
+            .any(|stack| self.quarantine_holds(stack))
+    }
+
     /// The grid of the crafting table guest `conn` has open as window `container`.
     fn table_grid(&self, conn: u32, container: i32) -> Option<[Option<ItemStack>; 9]> {
         let table = self.lan.as_ref()?.menus.get(&conn)?.crafting.table.as_ref();
@@ -842,6 +863,7 @@ impl Game<'_> {
         // An unknown or impossible recipe is refused outright.
         if !g.recipe_book.knows(&id)
             || self.quarantine_recipe_inputs(g, &id)
+            || self.quarantine_recipe_grid(g, p.container)
             || world_recipes!(self)
                 .placement(&id)
                 .is_none_or(|placement| placement.impossible())
@@ -991,7 +1013,7 @@ impl Game<'_> {
         else {
             return;
         };
-        if self.quarantine_recipe_inputs(g, &id) {
+        if self.quarantine_recipe_inputs(g, &id) || self.quarantine_recipe_grid(g, container) {
             return;
         }
         let blocked = container == 0 && (g.menu.is_some() || g.creative());
@@ -2757,7 +2779,7 @@ mod empty_ingredient_placement_tests {
 mod placement_provenance_tests {
     use super::*;
     use crate::game::native_guest_turn_tests::with_guests;
-    use horizon_core::provenance::{Cause, Loaded, Sink};
+    use horizon_core::provenance::{Actor, Cause, Loaded, Query, Sink, StackId};
     use horizon_protocol::packets::recipes::PlaceRecipe;
     use std::sync::Arc;
 
@@ -2891,6 +2913,59 @@ mod placement_provenance_tests {
             let all = ids.len();
             ids.dedup();
             assert_eq!(ids.len(), all, "{grid:?}");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_a_held_stack_where_a_recipe_placement_would_clear_it() {
+        fn hold(game: &mut Game<'_>, sink: &dyn Sink, id: u64) {
+            assert_ne!(id, 0);
+            let query = Query::Quarantine(StackId::from_raw(id));
+            let report = sink.query_as(0, &query, 1, Actor::Server);
+            assert!(report.lines[0].ends_with("held."), "{:?}", report.lines);
+            no_alert(sink);
+            game.lan.as_mut().unwrap().hub.drain_provenance_alerts();
+        }
+        with_stations(|game, sink| {
+            // The inventory's own grid has a plank; a recipe for stone buttons would take it out.
+            let own = |game: &Game<'_>| -> Vec<u64> {
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                let grid = guest.craft_grid.iter().flatten();
+                grid.map(|stack| stack.stack_id.raw()).collect()
+            };
+            let plank = carry(game, "minecraft:oak_planks", 1);
+            place(game, 0, "minecraft:oak_button");
+            assert_eq!(own(game), [plank]);
+            hold(game, sink, plank);
+            let stone = carry(game, "minecraft:stone", 1);
+            place(game, 0, "minecraft:stone_button");
+            assert_eq!(own(game), [plank]);
+            assert_eq!(carried(game, "minecraft:stone"), [(1, stone)]);
+
+            // The furnace smelts raw iron; a recipe for cobblestone would take it out.
+            let furnace = open_furnace(game);
+            carry(game, "minecraft:raw_iron", 1);
+            place(game, furnace, "minecraft:iron_ingot_from_smelting_raw_iron");
+            let smelted = smelting(game).unwrap();
+            assert_eq!(smelted.0, "minecraft:raw_iron");
+            hold(game, sink, smelted.2);
+            let cobblestone = carry(game, "minecraft:cobblestone", 3);
+            place(game, furnace, "minecraft:stone");
+            assert_eq!(carried(game, "minecraft:cobblestone"), [(3, cobblestone)]);
+            assert_eq!(smelting(game), Some(smelted));
+
+            // The crafting table has coal; a recipe for diamonds would take it out.
+            let window = open_table(game);
+            carry(game, "minecraft:coal", 9);
+            place(game, window, "minecraft:coal_block");
+            let grid = table(game);
+            assert_eq!(grid.len(), 9);
+            hold(game, sink, grid[4].2);
+            let diamonds = carry(game, "minecraft:diamond", 9);
+            place(game, window, "minecraft:diamond_block");
+            assert_eq!(carried(game, "minecraft:diamond"), [(9, diamonds)]);
+            assert_eq!(table(game), grid);
         });
     }
 }
