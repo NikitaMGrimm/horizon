@@ -1088,8 +1088,14 @@ mod tests {
         // 2nd, 3rd, 4th kicks within 30m escalate: 60s -> 300s -> 900s.
         let t1 = t0 + Duration::from_secs(10);
         assert_eq!(ac.record_kick_cooldown(42, t1), Duration::from_secs(60));
-        assert!(ac.reconnect_wait(42, t1 + Duration::from_secs(30)).is_some());
-        assert!(ac.reconnect_wait(42, t1 + Duration::from_secs(61)).is_none());
+        assert!(
+            ac.reconnect_wait(42, t1 + Duration::from_secs(30))
+                .is_some()
+        );
+        assert!(
+            ac.reconnect_wait(42, t1 + Duration::from_secs(61))
+                .is_none()
+        );
 
         let t2 = t1 + Duration::from_secs(70);
         assert_eq!(ac.record_kick_cooldown(42, t2), Duration::from_secs(300));
@@ -1103,7 +1109,13 @@ mod tests {
 
     #[test]
     fn moving_piston_near_player_excuses_ground_claim() {
-        assert!(near_moving_piston(&[([10, 70, -5], ())], [10.5, 71.8, -4.5]));
-        assert!(!near_moving_piston(&[([10, 70, -5], ())], [20.5, 71.8, -4.5]));
+        assert!(near_moving_piston(
+            &[([10, 70, -5], ())],
+            [10.5, 71.8, -4.5]
+        ));
+        assert!(!near_moving_piston(
+            &[([10, 70, -5], ())],
+            [20.5, 71.8, -4.5]
+        ));
     }
 }

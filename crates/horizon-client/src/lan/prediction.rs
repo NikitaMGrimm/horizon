@@ -563,8 +563,9 @@ impl Replay {
             let gross_ground = blatant_speed.is_finite()
                 && is_gross_ground_speed(&played, blatant_speed)
                 && !is_slide(&played, &mut self.slid);
-            let gross_air =
-                !gross_ground && blatant_speed.is_finite() && is_gross_air_fly(&played, blatant_speed);
+            let gross_air = !gross_ground
+                && blatant_speed.is_finite()
+                && is_gross_air_fly(&played, blatant_speed);
             if !exempted
                 && self.drift == 0
                 && tick.position.is_some()
@@ -1928,7 +1929,12 @@ mod tests {
             return;
         };
         for (i, step) in steps.iter().enumerate() {
-            assert_eq!((step.over.ticks, step.over.gross), (0, 0), "step {i}: {:?}", step.over);
+            assert_eq!(
+                (step.over.ticks, step.over.gross),
+                (0, 0),
+                "step {i}: {:?}",
+                step.over
+            );
         }
     }
 
@@ -1939,7 +1945,8 @@ mod tests {
     /// the push, nothing counts after it.
     #[test]
     fn a_fall_after_an_excused_push_is_as_long_as_the_clients() {
-        let snow = (24..=26).flat_map(|x| (15..=34).map(move |z| ([x, 5, z], "minecraft:powder_snow")));
+        let snow =
+            (24..=26).flat_map(|x| (15..=34).map(move |z| ([x, 5, z], "minecraft:powder_snow")));
         for up in (40..=80).map(|v| f64::from(v) / 100.0) {
             let mut script = vec![(1 | 16, 0.0)];
             script.resize(60, (1, 0.0));
@@ -1960,7 +1967,11 @@ mod tests {
                 return;
             };
             for (i, step) in steps.iter().enumerate().filter(|&(i, _)| i != 9) {
-                assert_eq!(step.over.ticks, 0, "a push of {up} up, tick {i}: {:?}", step.played);
+                assert_eq!(
+                    step.over.ticks, 0,
+                    "a push of {up} up, tick {i}: {:?}",
+                    step.played
+                );
             }
         }
     }
@@ -2025,7 +2036,11 @@ mod tests {
                 return;
             };
             for (i, step) in steps.iter().enumerate().filter(|&(i, _)| i != 9) {
-                assert_eq!(step.over.ticks, 0, "from {height}, tick {i}: {:?}", step.played);
+                assert_eq!(
+                    step.over.ticks, 0,
+                    "from {height}, tick {i}: {:?}",
+                    step.played
+                );
                 assert!(
                     i < 14 || step.played.offset < 1.0e-4,
                     "from {height}, tick {i}: {:?}",

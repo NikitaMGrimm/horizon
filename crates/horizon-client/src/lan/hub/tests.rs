@@ -3647,7 +3647,6 @@ fn a_moves_turn_still_counts_while_a_teleport_awaits() {
     assert!(hub.guests[0].left_reason.is_empty());
 }
 
-
 #[test]
 fn teleport_clears_floating_and_pauses_ticks_while_awaiting_confirm() {
     let (mut hub, _rx) = hub_with_a_guest();
