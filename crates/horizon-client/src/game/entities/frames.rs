@@ -481,7 +481,16 @@ impl Game<'_> {
             {
                 return true;
             }
-            self.item_frames[i].set_item(Some(held));
+            // A hand that keeps the stack keeps its ID.
+            let one = if self.creative {
+                ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
+                    ..held
+                }
+            } else {
+                Self::one_of(&held)
+            };
+            self.item_frames[i].set_item(Some(one));
             action = "put";
             self.audio
                 .play(&sound(&self.item_frames[i], "add_item"), Some(at), 1.0, 1.0);

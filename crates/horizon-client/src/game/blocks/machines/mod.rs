@@ -1088,7 +1088,7 @@ impl Game<'_> {
     }
     /// One item of `stack` for a move that leaves the rest behind. Only a whole stack takes
     /// its ID along: two stacks never share one.
-    pub(super) fn one_of(stack: &ItemStack) -> ItemStack {
+    pub(in crate::game) fn one_of(stack: &ItemStack) -> ItemStack {
         let mut one = stack.clone();
         one.count = 1;
         if stack.count > 1 {

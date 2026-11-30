@@ -857,16 +857,17 @@ impl Game<'_> {
             // A player with infinite materials puts a copy of one on an empty
             // slot and keeps the stack.
             Some(h) if self.creative && current.is_none() => {
-                self.armor_stands[i].equipment[slot] = Some(ItemStack { count: 1, ..h });
+                self.armor_stands[i].equipment[slot] = Some(ItemStack {
+                    count: 1,
+                    stack_id: horizon_core::provenance::StackId::NONE,
+                    ..h
+                });
             }
             Some(h) if h.count > 1 => {
                 if current.is_some() {
                     return true;
                 }
-                self.armor_stands[i].equipment[slot] = Some(ItemStack {
-                    count: 1,
-                    ..h.clone()
-                });
+                self.armor_stands[i].equipment[slot] = Some(Self::one_of(&h));
                 *self.held_mut() = Some(ItemStack {
                     count: h.count - 1,
                     ..h

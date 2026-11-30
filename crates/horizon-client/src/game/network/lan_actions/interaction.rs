@@ -1847,3 +1847,111 @@ mod provenance_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod display_provenance_tests {
+    use super::*;
+    use crate::game::native_guest_turn_tests::with_guests;
+    use horizon_core::provenance::{Loaded, Pass, Sink};
+    use std::sync::Arc;
+
+    /// Guest 12 beside an armor stand with arms and an item frame, and a ledger in
+    /// quarantine mode that tracks every stack.
+    fn with_displays(test: impl FnOnce(&mut Game<'_>, &Arc<dyn Sink>)) {
+        let dir = tempfile::tempdir().unwrap();
+        with_guests(|game| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            // The fixture's guests took entity IDs 12 and 13 without the allocator knowing.
+            game.next_entity = game.next_entity.max(1_000);
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\ntrack='all'\nmode='quarantine'\nlog=''",
+                dir.path(),
+            ) else {
+                panic!("ledger did not open");
+            };
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.set_provenance(Some(sink.clone()));
+            hub.update_guest(12, |guest| guest.place([3.0, 64.0, 5.0]))
+                .unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            game.block_ticks
+                .add_empty_chunk(horizon_core::position::BlockPos::new(0, 0, 0).chunk())
+                .unwrap();
+            assert!(game.run_command("fill 0 63 0 9 63 9 stone"));
+            assert!(game.run_command("summon armor_stand 4.5 64 5.5 {NoGravity:1b,ShowArms:1b}"));
+            assert!(game.run_command("summon item_frame 4 64 4 {Facing:1b}"));
+            test(game, &sink);
+            let census = game.collect_chunk_provenance([(0, 0)]).unwrap();
+            game.publish_provenance_census(Pass::Save, &census);
+            let mut alerts = Vec::new();
+            sink.alerts(&mut alerts);
+            assert!(alerts.is_empty(), "{alerts:#?}");
+        });
+    }
+
+    /// Guest 12's hand: the count and the ID of its stack.
+    fn hand(game: &Game<'_>) -> Option<(u32, u64)> {
+        let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+        let stack = guest.inventory[guest.selected].as_ref();
+        stack.map(|stack| (stack.count, stack.stack_id.raw()))
+    }
+
+    /// `stack` in guest 12's hand, with the ID the ledger gives it.
+    fn take(game: &mut Game<'_>, stack: Option<ItemStack>) -> u64 {
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        hub.update_guest(12, |guest| guest.inventory[guest.selected] = stack)
+            .unwrap();
+        let index = game.guest_index(12).unwrap();
+        game.observe_finished_guest(index);
+        hand(game).map_or(0, |(_, id)| id)
+    }
+
+    /// Guest 12's click on entity `id`, at height `y` of it.
+    fn interact(game: &mut Game<'_>, id: u32, y: f64) {
+        game.lan_guest_packet(
+            12,
+            S::Interact(play::Interact {
+                id: id as i32,
+                hand: 0,
+                location: [0.0, y, 0.0],
+                secondary: false,
+            }),
+        );
+        let index = game.guest_index(12).unwrap();
+        game.observe_finished_guest(index);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_one_item_goes_on_a_stand_or_in_a_frame_without_the_stack_identity() {
+        with_displays(|game, _| {
+            let (stand, frame) = (game.armor_stands[0].id, game.item_frames[0].id);
+            let shown = |stack: &Option<ItemStack>| {
+                let stack = stack.as_ref();
+                stack.map(|stack| (stack.count, stack.stack_id.raw()))
+            };
+
+            // One of three: the hand keeps the ID, the item on display has none of its own yet.
+            let diamonds = take(game, Some(ItemStack::new("minecraft:diamond", 3)));
+            assert_ne!(diamonds, 0);
+            interact(game, stand, 1.0);
+            assert_eq!(hand(game), Some((2, diamonds)));
+            assert_eq!(shown(&game.armor_stands[0].equipment[0]), Some((1, 0)));
+            let emeralds = take(game, Some(ItemStack::new("minecraft:emerald", 2)));
+            assert_ne!(emeralds, 0);
+            interact(game, frame, 0.5);
+            assert_eq!(hand(game), Some((1, emeralds)));
+            assert_eq!(shown(&game.item_frames[0].item), Some((1, 0)));
+
+            // A whole stack takes its ID along.
+            let ingot = take(game, Some(ItemStack::new("minecraft:netherite_ingot", 1)));
+            assert_ne!(ingot, 0);
+            interact(game, stand, 1.0);
+            assert_eq!(shown(&game.armor_stands[0].equipment[0]), Some((1, ingot)));
+            assert_eq!(hand(game).map(|(count, _)| count), Some(1));
+        });
+    }
+}
