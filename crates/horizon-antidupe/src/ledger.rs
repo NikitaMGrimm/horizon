@@ -386,6 +386,9 @@ struct Inner {
     allocator: Allocator,
     writer: Writer,
     recovery_bound: Option<u64>,
+    /// The places this process has a census of and has not unloaded. A load census of one
+    /// of them shows live state, not what storage holds.
+    live: HashSet<PlaceKey>,
     alert_log: Option<File>,
     alerts: Vec<Alert>,
     alert_count: u64,
@@ -464,6 +467,7 @@ impl Ledger {
             mint_items,
             history: writer.history().clone(),
             inner: Mutex::new(Inner {
+                live: HashSet::new(),
                 quarantine: config.mode == Mode::Quarantine,
                 dry_run: HashSet::new(),
                 published_held: HashSet::new(),
@@ -770,7 +774,7 @@ impl Inner {
         let actor = context.actor;
         let stamped = self.state.minted.get(&id).map(|m| (m.source, m.actor));
         let stale = stamped.is_none()
-            && context.loading
+            && context.stored
             && matches!(stack.origin, Origin::Kept)
             && self.state.active.get(&id).is_none_or(|entry| {
                 let restored_player_vehicle = entry.home == loc
@@ -1041,6 +1045,8 @@ struct Observation<'a, 'b> {
     before: &'a [Held],
     view: &'b View<'a>,
     loading: bool,
+    /// The view is of a place that comes back from storage, where a stale copy can be.
+    stored: bool,
     previous_high_water: u64,
 }
 
@@ -1167,6 +1173,7 @@ impl Sink for Ledger {
             before: t.before,
             view: &view,
             loading: false,
+            stored: false,
             previous_high_water: inner.state.high_water_seq,
         };
         for before in t.before {
@@ -1726,6 +1733,19 @@ impl Ledger {
         }
         let mut records = Vec::new();
         let loading = matches!(c.pass, Pass::Load);
+        // A summoned entity or a restored vehicle brings a load census of a chunk that never
+        // left: what reached that chunk since its last save is no stale copy.
+        let stored = loading && !inner.live.contains(&place);
+        match c.pass {
+            Pass::Unload => {
+                inner.live.remove(&place);
+            }
+            // A vehicle restored from its player's file can arrive before its chunk's own load.
+            _ if restore.is_none() => {
+                inner.live.insert(place.clone());
+            }
+            _ => {}
+        }
         let view = inner.observe_view(c.tick, None, !loading, c.held, &mut records);
         let ids: HashSet<u64> = view.keys().copied().collect();
         inner.reconcile(c.tick, &place, &ids, !loading, &mut records);
@@ -1737,6 +1757,7 @@ impl Ledger {
             before: &[],
             view: &view,
             loading,
+            stored,
             previous_high_water: inner.state.high_water_seq,
         };
         for &(stack, loc) in view.values() {

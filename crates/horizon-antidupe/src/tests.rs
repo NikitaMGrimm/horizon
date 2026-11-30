@@ -888,6 +888,14 @@ fn torn_multi_record_batch_replays_none_of_its_records() {
 
 #[test]
 fn a_turn_that_loses_a_stack_keeps_the_id_live_for_a_later_transfer() {
+    for leaves in [true, false] {
+        lost_stack_returns_with_its_player(leaves);
+    }
+}
+
+/// A stack leaves its player for an entity that is saved and unloaded, then the player shows
+/// it again: back from a file after they left (`leaves`), or without having left.
+fn lost_stack_returns_with_its_player(leaves: bool) {
     let scratch = Scratch::new();
     let ledger = scratch.ledger();
     let id = ledger.reserve(1).start;
@@ -918,12 +926,19 @@ fn a_turn_that_loses_a_stack_keeps_the_id_live_for_a_later_transfer() {
         held: &entity,
     });
     assert!(drain(&*ledger).is_empty());
-    view(&*ledger, 5, Pass::Load, 1, &held);
-    assert!(
-        assert_alert(&*ledger, id, AlertKind::Resurrection)
-            .detail
-            .contains("after a save")
-    );
+    if leaves {
+        // The file the player comes back from is a stale copy.
+        view(&*ledger, 4, Pass::Save, 1, &[]);
+        view(&*ledger, 4, Pass::Unload, 1, &[]);
+        view(&*ledger, 5, Pass::Load, 1, &held);
+        let alert = assert_alert(&*ledger, id, AlertKind::Resurrection);
+        assert!(alert.detail.contains("after a save"), "{alert:?}");
+    } else {
+        // A player who never left has no file to come back from: the stack is in two places.
+        view(&*ledger, 5, Pass::Load, 1, &held);
+        let alert = assert_alert(&*ledger, id, AlertKind::LocationCollision);
+        assert!(alert.detail.contains("sealed home"), "{alert:?}");
+    }
 }
 
 #[test]
@@ -1828,4 +1843,59 @@ fn provenance_damage_before_an_acknowledged_hold_never_drops_it_silently() {
         }
     }
     assert!(refused > 0);
+}
+
+#[test]
+fn provenance_load_census_of_a_live_place_is_not_a_stale_reload() {
+    let scratch = Scratch::new();
+    let ledger = scratch.ledger();
+    let id = ledger.reserve(3).start;
+    let chunk = Place::EntityChunk {
+        dim: 1,
+        cx: 0,
+        cz: 0,
+    };
+    let census = |tick, pass, held: &[Held]| {
+        ledger.census(&Census {
+            tick,
+            pass,
+            place: chunk,
+            held,
+        });
+    };
+    let on_entity = |uuid| Location::Entity { uuid, slot: 0 };
+    // A player's stack, and a chunk of entities that is loaded and saved.
+    let carried = [totem(id, slot(1, 0))];
+    let resident = [totem(id + 1, on_entity(7))];
+    view(&*ledger, 1, Pass::Load, 1, &carried);
+    census(1, Pass::Load, &resident);
+    census(2, Pass::Save, &resident);
+
+    // The stack goes on an armor stand, which no transaction sees it reach. A summoned
+    // entity then brings a load census of the chunk, which never left.
+    let gone = transaction(3, &carried, &[]).closed(false);
+    assert_eq!(ledger.transaction(&gone), Verdict::Allow);
+    let both = [resident[0].clone(), at(&carried[0], on_entity(8))];
+    census(4, Pass::Load, &both);
+    let alerts = drain(&*ledger);
+    assert!(alerts.is_empty(), "{alerts:?}");
+
+    // A stack that its player still has is a copy in such a census all the same.
+    let kept = [totem(id + 2, slot(1, 1))];
+    view(&*ledger, 4, Pass::Save, 1, &kept);
+    let copied = [both[0].clone(), both[1].clone(), at(&kept[0], on_entity(9))];
+    census(4, Pass::Load, &copied);
+    view(&*ledger, 4, Pass::Save, 1, &kept);
+    assert_alert(&*ledger, id + 2, AlertKind::LocationCollision);
+    census(4, Pass::Load, &both);
+
+    // The chunk that comes back from storage with a stack that left it before its save
+    // is still a stale copy.
+    let back = [at(&carried[0], slot(1, 0))];
+    let taken = transaction(5, &both[1..], &back);
+    assert_eq!(ledger.transaction(&taken), Verdict::Allow);
+    census(6, Pass::Save, &resident);
+    census(6, Pass::Unload, &resident);
+    census(7, Pass::Load, &both);
+    assert_alert(&*ledger, id, AlertKind::Resurrection);
 }

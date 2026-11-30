@@ -2269,4 +2269,39 @@ mod display_provenance_tests {
             assert!(ground.contains(&emerald) && ground.contains(&disc), "{ground:x?}");
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_summon_raises_no_alert_for_what_reached_the_chunk_since_its_save() {
+        with_displays(|game, sink| {
+            let (stand, frame) = (game.armor_stands[0].id, game.item_frames[0].id);
+            // The entities are saved with a stack in the frame. Then one stack goes on the
+            // stand and another on the ground.
+            take(game, Some(ItemStack::new("minecraft:emerald", 1)));
+            interact(game, frame, 0.5);
+            game.save_entities(true).unwrap();
+            let pickaxe = take(game, Some(ItemStack::new("minecraft:diamond_pickaxe", 1)));
+            interact(game, stand, 1.0);
+            let sword = take(game, Some(ItemStack::new("minecraft:netherite_sword", 1)));
+            packet(
+                game,
+                S::PlayerAction(play::PlayerAction {
+                    action: 4,
+                    pos: [0, 0, 0],
+                    direction: 0,
+                    sequence: 0,
+                }),
+            );
+            assert_eq!(hand(game), None);
+
+            // A summon brings a load census of the chunk's entities, which never left.
+            assert!(game.run_command("summon armor_stand 6.5 64 6.5 {NoGravity:1b}"));
+            let mut alerts = Vec::new();
+            sink.alerts(&mut alerts);
+            assert!(alerts.is_empty(), "{alerts:#?}");
+            let shown = game.armor_stands[0].equipment[0].as_ref();
+            assert_eq!(shown.map(|stack| stack.stack_id.raw()), Some(pickaxe));
+            assert_eq!(game.dropped.iter().next().unwrap().stack.stack_id.raw(), sword);
+        });
+    }
 }
