@@ -206,6 +206,23 @@ impl Game<'_> {
             };
             stack.is_some_and(|stack| standing.holds(stack))
         };
+        // `BundleItem.overrideStackedOnOther` and `overrideOtherStackedOnMe`: the click moves
+        // a stack into a bundle or one out of it instead of picking anything up.
+        let held_bundle_click = || {
+            let clicked = if external {
+                owned_stack
+            } else {
+                slot.and_then(|slot| guest.menu_slot_ref(slot))
+            };
+            let cursor = guest.carried.as_ref();
+            let right = p.button == 1;
+            let bundle = |stack: &ItemStack| {
+                horizon_client::bundle::Contents::of(self.items(), stack).is_some()
+            };
+            (held_cursor || clicked.is_some_and(|stack| standing.holds(stack)))
+                && (cursor.is_some_and(bundle) && clicked.is_some() != right
+                    || clicked.is_some_and(bundle) && cursor.is_some() != right)
+        };
         let blocked = match p.input {
             // Picking up from a personal slot is reversible via the cursor.
             0 => {
@@ -216,6 +233,7 @@ impl Game<'_> {
                         .is_some_and(|(slot, cursor)| {
                             (held_slot || held_cursor) && slot.same_item_same_components(cursor)
                         })
+                    || held_bundle_click()
             }
             1 => external && (held_slot || held_external()),
             2 => held_external() || slot.is_some() && !own && held_swap(),
@@ -746,6 +764,141 @@ mod quarantine_tests {
                 held.stack_id.raw()
             );
             assert!(game.dropped.is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_refuses_bundle_clicks_that_change_a_held_stack() {
+        with_guests(|game| {
+            game.build_registries();
+            let dir = tempfile::tempdir().unwrap();
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\nmode='quarantine'\nlog=''",
+                dir.path(),
+            ) else {
+                panic!("expected quarantine ledger")
+            };
+            let tracked = |item: &str, slot| {
+                let mut stack = ItemStack::new(item, 1);
+                stack.stack_id = StackId::from_raw(sink.reserve(1).start);
+                sink.minted(&Minted {
+                    tick: 0,
+                    id: stack.stack_id,
+                    item: stack.item.clone(),
+                    count: 1,
+                    actor: Actor::Server,
+                    source: MintSource::Command,
+                    at: Location::PlayerSlot { player: 12, slot },
+                });
+                stack
+            };
+            let sword = tracked("minecraft:netherite_sword", 0);
+            let totem = tracked("minecraft:totem_of_undying", 1);
+            let mut bundle = ItemStack::new("minecraft:bundle", 1);
+            bundle.data_mut().bundle_contents.push(sword.clone());
+            for id in [sword.stack_id, totem.stack_id] {
+                assert!(
+                    sink.query_as(0, &Query::Quarantine(id), 1, Actor::Server)
+                        .lines[0]
+                        .ends_with("held.")
+                );
+            }
+            let host = &mut game.lan.as_mut().unwrap().hub;
+            host.set_provenance(Some(sink.clone()));
+            host.drain_provenance_alerts();
+            host.update_guest(12, |guest| {
+                guest.inventory[0] = Some(bundle.clone());
+                guest.inventory[1] = Some(totem.clone());
+                guest.inventory[2] = Some(ItemStack::new("minecraft:bundle", 1));
+            });
+            let set_cursor = |game: &mut Game<'_>, stack: Option<ItemStack>| {
+                let host = &mut game.lan.as_mut().unwrap().hub;
+                host.update_guest(12, |guest| guest.carried = stack);
+            };
+            // The hotbar is the inventory window's slots 36 to 44.
+            let click = |game: &mut Game<'_>, slot, button| {
+                game.lan_guest_packet(
+                    12,
+                    play::Serverbound::ContainerClick(play::ContainerClick {
+                        container: 0,
+                        state: 0,
+                        slot,
+                        button,
+                        input: 0,
+                        changed: vec![],
+                        carried: None,
+                    }),
+                );
+            };
+            let inside = |stack: &Option<ItemStack>| -> Vec<(String, u64)> {
+                let data = stack.as_ref().and_then(|stack| stack.data());
+                data.map_or(Vec::new(), |data| {
+                    data.bundle_contents
+                        .iter()
+                        .map(|stack| (stack.item.to_string(), stack.stack_id.raw()))
+                        .collect()
+                })
+            };
+            let sword_inside = vec![(sword.item.to_string(), sword.stack_id.raw())];
+            let carried = |game: &Game<'_>| {
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                guest.carried.clone()
+            };
+            let hotbar = |game: &Game<'_>, slot: usize| {
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                guest.inventory[slot].clone()
+            };
+
+            // A right click on the bundle takes nothing out of it.
+            click(game, 36, 1);
+            assert!(carried(game).is_none());
+            assert_eq!(inside(&hotbar(game, 0)), sword_inside);
+
+            // Another stack clicked onto the bundle does not go in.
+            set_cursor(game, Some(ItemStack::new("minecraft:stone", 3)));
+            click(game, 36, 0);
+            assert_eq!(carried(game).as_ref().unwrap().count, 3);
+            assert_eq!(inside(&hotbar(game, 0)), sword_inside);
+
+            // A carried bundle does not take a held stack in.
+            set_cursor(game, None);
+            click(game, 38, 0);
+            assert_eq!(&*carried(game).as_ref().unwrap().item, "minecraft:bundle");
+            click(game, 37, 0);
+            assert!(inside(&carried(game)).is_empty());
+            assert_eq!(
+                hotbar(game, 1).as_ref().unwrap().stack_id.raw(),
+                totem.stack_id.raw()
+            );
+            click(game, 38, 0);
+            assert!(carried(game).is_none());
+
+            // The bundle itself still goes to the cursor, where nothing leaves it either.
+            click(game, 36, 0);
+            assert_eq!(inside(&carried(game)), sword_inside);
+            click(game, 39, 1);
+            assert_eq!(inside(&carried(game)), sword_inside);
+            assert!(hotbar(game, 3).is_none());
+            click(game, 36, 0);
+            assert!(carried(game).is_none());
+            assert_eq!(inside(&hotbar(game, 0)), sword_inside);
+
+            // Released, the same right click takes the sword out.
+            for id in [sword.stack_id, totem.stack_id] {
+                assert!(
+                    sink.query_as(0, &Query::Release(id), 2, Actor::Server)
+                        .lines[0]
+                        .ends_with("released.")
+                );
+            }
+            game.lan.as_mut().unwrap().hub.drain_provenance_alerts();
+            click(game, 36, 1);
+            assert_eq!(
+                carried(game).as_ref().unwrap().stack_id.raw(),
+                sword.stack_id.raw()
+            );
+            assert!(inside(&hotbar(game, 0)).is_empty());
         });
     }
 }
