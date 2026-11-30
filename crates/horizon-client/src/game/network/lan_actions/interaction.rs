@@ -231,12 +231,22 @@ impl Game<'_> {
         if p.input == 5 && p.button & 3 != 2 {
             return None;
         }
+        self.provenance_window_before(conn, p.container)
+    }
+
+    /// The stacks of guest `conn` and of the blocks behind their window `window`, before the
+    /// guest moves stacks between them.
+    pub(in crate::game) fn provenance_window_before(
+        &mut self,
+        conn: u32,
+        window: i32,
+    ) -> Option<PlayerObservation> {
         let host = self.lan.as_ref()?;
         if !host.hub.provenance_on() || host.hub.guest(conn)?.spectator() {
             return None;
         }
         let mut observation = self.provenance_player_before(conn, None)?;
-        self.provenance_open_menu_before(&mut observation, p.container);
+        self.provenance_open_menu_before(&mut observation, window);
         Some(observation)
     }
 
@@ -284,16 +294,23 @@ impl Game<'_> {
         p: &play::ContainerClick,
         slots: &mut [Option<ItemStack>],
     ) {
+        let cause = Cause::Click {
+            menu: p.container,
+            mode: p.input as u8,
+        };
+        self.provenance_menu_input_after_as(observation, cause, slots);
+    }
+
+    pub(in crate::game) fn provenance_menu_input_after_as(
+        &mut self,
+        observation: PlayerObservation,
+        cause: Cause,
+        slots: &mut [Option<ItemStack>],
+    ) {
         let player = observation.player;
-        self.provenance_player_after_with(
-            observation,
-            Cause::Click {
-                menu: p.container,
-                mode: p.input as u8,
-            },
-            None,
-            |view| provenance_menu_inputs(view, player, slots),
-        );
+        self.provenance_player_after_with(observation, cause, None, |view| {
+            provenance_menu_inputs(view, player, slots)
+        });
     }
 
     pub(in crate::game) fn provenance_mount_before(
