@@ -76,10 +76,8 @@ impl Game<'_> {
             } else {
                 "minecraft:block.chiseled_bookshelf.insert"
             };
-            self.bookshelf_items(pos)?[slot] = Some(ItemStack {
-                count: 1,
-                ..book.clone()
-            });
+            let one = self.one_from_hand(&book);
+            self.bookshelf_items(pos)?[slot] = Some(one);
             self.consume_held_for_transfer();
             self.chiseled_bookshelf_update_state(pos, slot);
             self.audio.play(sound, Some(centre), 1.0, 1.0);

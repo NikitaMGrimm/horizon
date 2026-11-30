@@ -1872,7 +1872,29 @@ mod display_provenance_tests {
     use horizon_core::provenance::{Actor, Loaded, Pass, Query, Sink, StackId};
     use std::sync::Arc;
 
-    /// Guest 12 beside an armor stand with arms and an item frame, and a ledger in
+    const JUKEBOX: [i32; 3] = [2, 64, 4];
+    const BOOKSHELF: [i32; 3] = [3, 64, 3];
+    const LECTERN: [i32; 3] = [2, 64, 6];
+    const CAMPFIRE: [i32; 3] = [1, 64, 5];
+    const SHELF: [i32; 3] = [5, 64, 3];
+    const POWERED_SHELF: [i32; 3] = [1, 64, 3];
+    const POT: [i32; 3] = [4, 64, 6];
+    const BLOCKS: [(&str, [i32; 3]); 8] = [
+        ("jukebox", JUKEBOX),
+        ("chiseled_bookshelf[facing=south]", BOOKSHELF),
+        ("lectern", LECTERN),
+        ("campfire[lit=false]", CAMPFIRE),
+        ("oak_shelf[facing=south]", SHELF),
+        ("redstone_block", [1, 63, 3]),
+        ("oak_shelf[facing=south,powered=true]", POWERED_SHELF),
+        ("decorated_pot", POT),
+    ];
+    /// The face of a click and its place on the block: the middle of the top, and the upper
+    /// middle of the front of a block that faces south.
+    const TOP: (i32, [f32; 3]) = (1, [0.5, 1.0, 0.5]);
+    const FRONT: (i32, [f32; 3]) = (3, [0.5, 0.75, 1.0]);
+
+    /// Guest 12 beside an armor stand with arms, an item frame and `BLOCKS`, and a ledger in
     /// quarantine mode that tracks every stack.
     fn with_displays(test: impl FnOnce(&mut Game<'_>, &Arc<dyn Sink>)) {
         let dir = tempfile::tempdir().unwrap();
@@ -1900,6 +1922,10 @@ mod display_provenance_tests {
             assert!(game.run_command("fill 0 63 0 9 63 9 stone"));
             assert!(game.run_command("summon armor_stand 4.5 64 5.5 {NoGravity:1b,ShowArms:1b}"));
             assert!(game.run_command("summon item_frame 4 64 4 {Facing:1b}"));
+            for (block, [x, y, z]) in BLOCKS {
+                let command = format!("setblock {x} {y} {z} {block}");
+                assert!(game.run_command(&command), "{command}");
+            }
             test(game, &sink);
             let census = game.collect_chunk_provenance([(0, 0)]).unwrap();
             game.publish_provenance_census(Pass::Save, &census);
@@ -1939,6 +1965,32 @@ mod display_provenance_tests {
         );
         let index = game.guest_index(12).unwrap();
         game.observe_finished_guest(index);
+    }
+
+    /// Guest 12's use of the hand's stack on a block.
+    fn use_on(game: &mut Game<'_>, pos: [i32; 3], (face, cursor): (i32, [f32; 3])) {
+        game.lan_guest_packet(
+            12,
+            S::UseItemOn(play::UseItemOn {
+                hand: 0,
+                pos,
+                face,
+                cursor,
+                inside: false,
+                world_border: false,
+                sequence: 0,
+            }),
+        );
+        let index = game.guest_index(12).unwrap();
+        game.observe_finished_guest(index);
+    }
+
+    /// What the block at `pos` keeps: the count and the ID of each stack.
+    fn inside(game: &Game<'_>, pos: [i32; 3]) -> Vec<(u32, u64)> {
+        let entity = game.world.block_entities.get(&(pos[0], pos[1], pos[2]));
+        let stacks = entity.map(|entity| entity.contents()).unwrap_or_default();
+        let shown = stacks.iter();
+        shown.map(|stack| (stack.count, stack.stack_id.raw())).collect()
     }
 
     #[test]
@@ -2008,6 +2060,39 @@ mod display_provenance_tests {
             take(game, None);
             interact(game, stand, 1.8);
             assert_eq!((hand(game), head(game)), (Some((1, helmet)), None));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_one_item_goes_in_a_block_without_the_stack_identity() {
+        with_displays(|game, _| {
+            // One of three: the hand keeps the ID.
+            for (item, pos, at) in [
+                ("minecraft:book", BOOKSHELF, FRONT),
+                ("minecraft:written_book", LECTERN, TOP),
+                ("minecraft:beef", CAMPFIRE, TOP),
+            ] {
+                let id = take(game, Some(ItemStack::new(item, 3)));
+                assert_ne!(id, 0);
+                use_on(game, pos, at);
+                assert_eq!(hand(game), Some((2, id)), "{item}");
+                let kept = inside(game, pos);
+                assert!(
+                    matches!(kept[..], [(1, one)] if one != id),
+                    "{item}: {kept:x?}"
+                );
+            }
+
+            // A creative hand keeps its disc, and the ID with it.
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.update_guest(12, |guest| guest.game_mode = 1).unwrap();
+            let disc = take(game, Some(ItemStack::new("minecraft:music_disc_13", 1)));
+            assert_ne!(disc, 0);
+            use_on(game, JUKEBOX, TOP);
+            assert_eq!(hand(game), Some((1, disc)));
+            let kept = inside(game, JUKEBOX);
+            assert!(matches!(kept[..], [(1, one)] if one != disc), "{kept:x?}");
         });
     }
 }

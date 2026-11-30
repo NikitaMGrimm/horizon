@@ -237,10 +237,7 @@ impl Game<'_> {
         let Some(song) = jukebox_playable(stack, self.res.items()) else {
             return Some(Answer::TryWithEmptyHand);
         };
-        let record = ItemStack {
-            count: 1,
-            ..stack.clone()
-        };
+        let record = self.one_from_hand(stack);
         if !self.creative {
             self.consume_held_for_transfer();
         }

@@ -1096,6 +1096,15 @@ impl Game<'_> {
         }
         one
     }
+    /// One item of the stack in a player's hand, for a block that takes one. A creative hand
+    /// keeps its stack, and the ID with it.
+    pub(in crate::game) fn one_from_hand(&self, stack: &ItemStack) -> ItemStack {
+        let mut one = Self::one_of(stack);
+        if self.creative {
+            one.stack_id = horizon_core::provenance::StackId::NONE;
+        }
+        one
+    }
     /// Remove one item from a slot (`removeItem(slot, 1)`).
     fn take_one(&mut self, view: &View, slot: usize) -> Option<ItemStack> {
         if view.kind == Kind::Pot {
