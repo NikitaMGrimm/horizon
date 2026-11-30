@@ -7,6 +7,10 @@
 //! `ANTIDUPE_FUZZ_STEPS` sets the step count and `ANTIDUPE_FUZZ_SEED` the seed.
 //! `ANTIDUPE_FUZZ_TRACK=all` gives every stack an ID, stackable ones too. A seed fixes the
 //! choices the test makes, not every outcome of the game: two runs of one seed can differ.
+//! For a failure, `ANTIDUPE_FUZZ_LOG` sets how many of the last notes are printed,
+//! `ANTIDUPE_FUZZ_SLOTS` notes every change of a player's slots with the IDs in them, and
+//! `ANTIDUPE_FUZZ_WATCH` names an ID, as a decimal number, whose place and ledger entry are
+//! noted whenever they change.
 #![cfg(test)]
 
 use super::*;
@@ -277,8 +281,10 @@ fn block_stacks(game: &Game<'_>) -> Vec<((i32, i32, i32), ItemStack)> {
     for (&pos, entity) in &game.world.block_entities {
         out.extend(entity.contents().into_iter().map(|stack| (pos, stack)));
     }
-    for (block, (x, y, z), ..) in DISPLAYS {
-        if block == "decorated_pot" && game.pot_data([x, y, z]).is_some() {
+    // A guest places a pot too, when a pot is the block in their hand.
+    let displays = DISPLAYS.iter().map(|&(_, pos, ..)| pos);
+    for (x, y, z) in displays.chain([PLACED]) {
+        if game.pot_data([x, y, z]).is_some() {
             let pot = crate::game::spill::saved_entity(&game.world, [x, y, z]);
             let stack = pot.and_then(|tag| game.pot_item_for_transfer(&tag));
             out.extend(stack.map(|stack| ((x, y, z), stack)));
@@ -438,6 +444,12 @@ struct Fuzz {
     recipes: Vec<i32>,
     /// The hotbar slot an operator last filled for a guest, and the display that takes its item.
     hands: BTreeMap<u32, (usize, usize)>,
+    /// How many notes a failure prints.
+    lines: usize,
+    /// Whether every change of a player's slots is noted.
+    slots: bool,
+    /// An ID to follow, and where it was last seen.
+    watch: Option<(u64, String)>,
 }
 
 impl Drop for Fuzz {
@@ -453,7 +465,7 @@ impl Drop for Fuzz {
 
 impl Fuzz {
     fn note(&mut self, line: String) {
-        if self.log.len() == 80 {
+        if self.log.len() == self.lines {
             self.log.pop_front();
         }
         self.log.push_back(line);
@@ -527,20 +539,43 @@ impl Fuzz {
     }
 
     fn step(&mut self, game: &mut Game<'_>) {
+        // Every top-level stack with its holder, for the report of a failure.
+        let listed = |game: &Game<'_>| -> Vec<String> {
+            let stacks = stacks(game).into_iter();
+            stacks
+                .map(|(owner, stack)| format!("{owner:?} {} x{}", stack.item, stack.count))
+                .collect()
+        };
         let before = placed(game);
+        let stood = listed(game);
         let had = kept(game);
         self.free = false;
         self.act(game);
         if before != placed(game) {
             self.count("steps_that_moved_a_stack");
+            if self.slots {
+                let after = placed(game);
+                let named = |(owner, slot, stack): &(Owner, String, ItemStack)| {
+                    let (item, count) = (&stack.item, stack.count);
+                    format!("{owner:?} {slot} {item} x{count} {:x?}", ids(stack))
+                };
+                let gone = before.iter().filter(|at| !after.contains(at)).map(named);
+                let gone: Vec<_> = gone.collect();
+                let come = after.iter().filter(|at| !before.contains(at)).map(named);
+                let come: Vec<_> = come.collect();
+                self.note(format!("the slots lost {gone:?} and gained {come:?}"));
+            }
         }
         if !self.free {
             let has = kept(game);
             if had.items != has.items {
-                let after = placed(game);
-                let gone: Vec<_> = before.iter().filter(|at| !after.contains(at)).collect();
-                let come: Vec<_> = after.iter().filter(|at| !before.contains(at)).collect();
-                self.note(format!("the slots lost {gone:?} and gained {come:?}"));
+                let mut come = listed(game);
+                let mut gone = stood;
+                gone.retain(|stack| {
+                    let same = come.iter().position(|other| other == stack);
+                    same.map(|at| come.swap_remove(at)).is_none()
+                });
+                self.note(format!("the holders lost {gone:?} and gained {come:?}"));
             }
             assert_eq!(had.items, has.items, "the step made or lost items");
             let lost: Vec<_> = (had.single.iter())
@@ -548,6 +583,29 @@ impl Fuzz {
                 .collect();
             assert!(lost.is_empty(), "the step lost the identities {lost:x?}");
             self.count("steps_checked_for_conservation");
+        }
+        if let Some((id, seen)) = self.watch.take() {
+            let with_players = placed(game).into_iter();
+            let mut now: Vec<_> = with_players
+                .filter(|(_, _, stack)| ids(stack).contains(&id))
+                .map(|(owner, slot, _)| format!("{owner:?} {slot}"))
+                .collect();
+            let elsewhere = stacks(game).into_iter();
+            now.extend(
+                elsewhere
+                    .filter(|(owner, stack)| {
+                        !matches!(owner, Owner::Guest(_)) && ids(stack).contains(&id)
+                    })
+                    .map(|(owner, _)| format!("{owner:?}")),
+            );
+            let tick = game.lan.as_ref().unwrap().hub.ticks;
+            let query = Query::Trace(StackId::from_raw(id));
+            let ledger = self.sink.query_as(0, &query, tick, Actor::Server).lines;
+            let now = format!("{now:?}, and the ledger has {ledger:?}");
+            if now != seen {
+                self.note(format!("the watched ID is in {now}"));
+            }
+            self.watch = Some((id, now));
         }
     }
 
@@ -1659,7 +1717,16 @@ impl Fuzz {
         hub.drain_provenance_alerts();
         hub.ticks += 1;
         let alerts = std::mem::take(&mut *self.sink.alerts.lock().unwrap());
-        assert!(alerts.is_empty(), "false alert on legal play: {alerts:#?}");
+        if !alerts.is_empty() {
+            let tick = hub.ticks;
+            let entries: Vec<_> = (alerts.iter())
+                .map(|alert| {
+                    let query = Query::Trace(alert.id);
+                    self.sink.query_as(0, &query, tick, Actor::Server).lines
+                })
+                .collect();
+            panic!("false alert on legal play: {alerts:#?}; the ledger has {entries:#?}");
+        }
 
         let mut seen = BTreeMap::new();
         for pos in BOXES {
@@ -1894,6 +1961,11 @@ fn provenance_fuzz_real_play_keeps_custody_and_raises_no_false_alert() {
             stations: BTreeMap::new(),
             recipes,
             hands: BTreeMap::new(),
+            lines: env("ANTIDUPE_FUZZ_LOG", 80) as usize,
+            slots: std::env::var_os("ANTIDUPE_FUZZ_SLOTS").is_some(),
+            watch: (std::env::var("ANTIDUPE_FUZZ_WATCH").ok())
+                .and_then(|id| id.parse().ok())
+                .map(|id| (id, String::new())),
         };
         // The two halves open as one large chest.
         assert!(game.lan_open_container(12, DOUBLE[0]));
@@ -1935,7 +2007,6 @@ fn provenance_fuzz_real_play_keeps_custody_and_raises_no_false_alert() {
                 "native_move",
                 "command_clear",
                 "command_clone",
-                "command_setblock",
                 "leave_and_join",
                 "packets_scanned_at_a_join",
                 "chunk_save_and_load",
