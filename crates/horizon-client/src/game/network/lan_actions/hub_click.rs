@@ -235,7 +235,8 @@ impl Game<'_> {
                         })
                     || held_bundle_click()
             }
-            1 => external && (held_slot || held_external()),
+            // Outside the window a quick move drops the cursor, as a pickup does.
+            1 => p.slot == -999 && held_cursor || external && (held_slot || held_external()),
             2 => held_external() || slot.is_some() && !own && held_swap(),
             4 => {
                 held_slot
@@ -899,6 +900,74 @@ mod quarantine_tests {
                 sword.stack_id.raw()
             );
             assert!(inside(&hotbar(game, 0)).is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_a_held_cursor_on_a_shift_click_outside() {
+        with_guests(|game| {
+            game.build_registries();
+            let dir = tempfile::tempdir().unwrap();
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\nmode='quarantine'\nlog=''",
+                dir.path(),
+            ) else {
+                panic!("expected quarantine ledger")
+            };
+            let mut held = ItemStack::new("minecraft:netherite_sword", 1);
+            held.stack_id = StackId::from_raw(sink.reserve(1).start);
+            sink.minted(&Minted {
+                tick: 0,
+                id: held.stack_id,
+                item: held.item.clone(),
+                count: 1,
+                actor: Actor::Server,
+                source: MintSource::Command,
+                at: Location::PlayerSlot {
+                    player: 12,
+                    slot: 0,
+                },
+            });
+            assert!(
+                sink.query_as(0, &Query::Quarantine(held.stack_id), 1, Actor::Server)
+                    .lines[0]
+                    .ends_with("held.")
+            );
+            let host = &mut game.lan.as_mut().unwrap().hub;
+            host.set_provenance(Some(sink.clone()));
+            host.drain_provenance_alerts();
+            host.update_guest(12, |guest| guest.carried = Some(held.clone()));
+            let shift_click_outside = |game: &mut Game<'_>, button| {
+                game.lan_guest_packet(
+                    12,
+                    play::Serverbound::ContainerClick(play::ContainerClick {
+                        container: 0,
+                        state: 0,
+                        slot: -999,
+                        button,
+                        input: 1,
+                        changed: vec![],
+                        carried: None,
+                    }),
+                );
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                guest.carried.as_ref().map(|stack| stack.stack_id.raw())
+            };
+            for button in [0, 1] {
+                assert_eq!(shift_click_outside(game, button), Some(held.stack_id.raw()));
+                assert!(game.dropped.is_empty());
+            }
+
+            assert!(
+                sink.query_as(0, &Query::Release(held.stack_id), 2, Actor::Server)
+                    .lines[0]
+                    .ends_with("released.")
+            );
+            game.lan.as_mut().unwrap().hub.drain_provenance_alerts();
+            assert_eq!(shift_click_outside(game, 1), None);
+            assert_eq!(game.dropped.len(), 1);
+            assert_eq!(game.dropped[0].stack.stack_id.raw(), held.stack_id.raw());
         });
     }
 }
