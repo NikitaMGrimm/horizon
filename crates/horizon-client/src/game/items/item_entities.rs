@@ -868,10 +868,16 @@ impl Game<'_> {
             .rules
             .bool_at(horizon_client::gamerules::vanilla::KEEP_INVENTORY)
         {
-            stacks.extend(self.inventory.iter_mut().filter_map(Option::take));
-            stacks.extend(self.armor.iter_mut().rev().filter_map(Option::take));
-            stacks.extend(self.offhand.take());
-            stacks.extend(self.equipment.take_all());
+            // Quarantine keeps a held stack with its holder through the death, as it refuses
+            // the drop key: on the ground it would be anyone's to take, or nobody's.
+            let standing = (self.lan.as_ref()).and_then(|host| host.hub.provenance_host());
+            let mut drop = |slot: &mut Option<ItemStack>| {
+                slot.take_if(|stack| !standing.is_some_and(|standing| standing.holds(stack)))
+            };
+            stacks.extend(self.inventory.iter_mut().filter_map(&mut drop));
+            stacks.extend(self.armor.iter_mut().rev().filter_map(&mut drop));
+            stacks.extend(drop(&mut self.offhand));
+            stacks.extend(self.equipment.iter_mut().filter_map(&mut drop));
             let enchantments = &world_stations!(self).enchantments;
             stacks.retain(|s| !enchantments.has_component(s, "minecraft:prevent_equipment_drop"));
             self.apply_equipment();

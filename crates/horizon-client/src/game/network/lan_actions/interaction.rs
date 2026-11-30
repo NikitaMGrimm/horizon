@@ -482,7 +482,12 @@ impl Game<'_> {
         }
     }
 
+    /// The cursor's stack leaves a player who died or left. Quarantine keeps a held one
+    /// with them: in a free slot, else on the cursor.
     pub(super) fn guest_drop_carried(&mut self, gi: usize) {
+        if self.guest_return_held_cursor(gi) {
+            return;
+        }
         let carried = self.lan.as_mut().and_then(|host| {
             host.hub.guests.update(gi, |g| {
                 g.retained_cursor = false;
