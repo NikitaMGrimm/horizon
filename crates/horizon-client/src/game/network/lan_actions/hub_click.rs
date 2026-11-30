@@ -223,10 +223,38 @@ impl Game<'_> {
                 && (cursor.is_some_and(bundle) && clicked.is_some() != right
                     || clicked.is_some_and(bundle) && cursor.is_some() != right)
         };
+        // A right click takes half of the slot's stack, or puts one item of the cursor's
+        // into an empty slot: either would split a held stack.
+        let held_split = || {
+            let cursor = guest.carried.as_ref();
+            p.button == 1
+                && own
+                && match (owned_stack, cursor) {
+                    (Some(stack), None) => held_slot && stack.count > 1,
+                    (None, Some(cursor)) => held_cursor && cursor.count > 1,
+                    _ => false,
+                }
+        };
+        // A quick move inside the inventory fills the stacks of the same item first, where
+        // a held stack would end as part of another.
+        let held_merge = || {
+            !external
+                && held_slot
+                && owned_stack.is_some_and(|held| {
+                    (0..46)
+                        .filter(|other| Some(*other) != slot)
+                        .filter_map(|other| guest.menu_slot_ref(other))
+                        .any(|other| {
+                            other.same_item_same_components(held)
+                                && other.count < other.max_stack_size(self.items())
+                        })
+                })
+        };
         let blocked = match p.input {
             // Picking up from a personal slot is reversible via the cursor.
             0 => {
                 held_external()
+                    || held_split()
                     || held_cursor && (p.slot == -999 || slot.is_some() && !own)
                     || owned_stack
                         .zip(guest.carried.as_ref())
@@ -236,7 +264,11 @@ impl Game<'_> {
                     || held_bundle_click()
             }
             // Outside the window a quick move drops the cursor, as a pickup does.
-            1 => p.slot == -999 && held_cursor || external && (held_slot || held_external()),
+            1 => {
+                p.slot == -999 && held_cursor
+                    || external && (held_slot || held_external())
+                    || held_merge()
+            }
             2 => held_external() || slot.is_some() && !own && held_swap(),
             4 => {
                 held_slot
@@ -968,6 +1000,104 @@ mod quarantine_tests {
             assert_eq!(shift_click_outside(game, 1), None);
             assert_eq!(game.dropped.len(), 1);
             assert_eq!(game.dropped[0].stack.stack_id.raw(), held.stack_id.raw());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_refuses_clicks_that_split_or_merge_a_held_stack() {
+        with_guests(|game| {
+            game.build_registries();
+            let dir = tempfile::tempdir().unwrap();
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\ntrack='all'\nmode='quarantine'\nlog=''",
+                dir.path(),
+            ) else {
+                panic!("expected quarantine ledger")
+            };
+            let mut held = ItemStack::new("minecraft:diamond", 8);
+            held.stack_id = StackId::from_raw(sink.reserve(1).start);
+            sink.minted(&Minted {
+                tick: 0,
+                id: held.stack_id,
+                item: held.item.clone(),
+                count: held.count,
+                actor: Actor::Server,
+                source: MintSource::Command,
+                at: Location::PlayerSlot {
+                    player: 12,
+                    slot: 0,
+                },
+            });
+            assert!(
+                sink.query_as(0, &Query::Quarantine(held.stack_id), 1, Actor::Server)
+                    .lines[0]
+                    .ends_with("held.")
+            );
+            let host = &mut game.lan.as_mut().unwrap().hub;
+            host.set_provenance(Some(sink.clone()));
+            host.drain_provenance_alerts();
+            host.update_guest(12, |guest| {
+                guest.inventory[0] = Some(held.clone());
+                // The first slot a quick move from the hotbar fills.
+                guest.inventory[9] = Some(ItemStack::new("minecraft:diamond", 4));
+            });
+            let click = |game: &mut Game<'_>, slot, button, input| {
+                game.lan_guest_packet(
+                    12,
+                    play::Serverbound::ContainerClick(play::ContainerClick {
+                        container: 0,
+                        state: 0,
+                        slot,
+                        button,
+                        input,
+                        changed: vec![],
+                        carried: None,
+                    }),
+                );
+            };
+            // A stack's count, and its ID when it is the held one's.
+            let seen = |stack: &Option<ItemStack>| {
+                stack
+                    .as_ref()
+                    .map(|stack| (stack.count, stack.stack_id.raw() == held.stack_id.raw()))
+            };
+            let state = |game: &Game<'_>| {
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                (
+                    seen(&guest.inventory[0]),
+                    seen(&guest.inventory[1]),
+                    seen(&guest.inventory[9]),
+                    seen(&guest.carried),
+                )
+            };
+            let whole = Some((8, true));
+            let loose = Some((4, false));
+
+            // A right click takes no half of it.
+            click(game, 36, 1, 0);
+            assert_eq!(state(game), (whole, None, loose, None));
+            // A quick move does not pour it into the loose stack.
+            click(game, 36, 0, 1);
+            assert_eq!(state(game), (whole, None, loose, None));
+            // On the cursor it stays whole: a right click puts no single item down.
+            click(game, 36, 0, 0);
+            assert_eq!(state(game), (None, None, loose, whole));
+            click(game, 37, 1, 0);
+            assert_eq!(state(game), (None, None, loose, whole));
+            click(game, 37, 0, 0);
+            assert_eq!(state(game), (None, whole, loose, None));
+
+            assert!(
+                sink.query_as(0, &Query::Release(held.stack_id), 2, Actor::Server)
+                    .lines[0]
+                    .ends_with("released.")
+            );
+            game.lan.as_mut().unwrap().hub.drain_provenance_alerts();
+            click(game, 37, 1, 0);
+            let (_, slot, _, cursor) = state(game);
+            assert_eq!(slot.unwrap().0 + cursor.unwrap().0, 8);
+            assert_eq!(cursor.unwrap().0, 4);
         });
     }
 }
