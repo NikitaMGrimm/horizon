@@ -326,19 +326,14 @@ impl State {
     }
 
     pub(crate) fn add_pending(&mut self, id: u64, sight: PendingCollision) {
+        // One stack is in one slot: its latest sight is where it is now. An earlier sight
+        // that no census has confirmed is the way it came, not a second stack.
+        self.clear_pending(id);
         self.candidates
             .entry(sight.candidate.place.clone())
             .or_default()
             .insert(id);
-        let pending = self.pending_collisions.entry(id).or_default();
-        if let Some(old) = pending.iter_mut().find(|old| {
-            old.candidate.home == sight.candidate.home
-                && old.candidate.place == sight.candidate.place
-        }) {
-            *old = sight;
-        } else {
-            pending.push(sight);
-        }
+        self.pending_collisions.insert(id, vec![sight]);
     }
 
     fn clear_pending(&mut self, id: u64) {

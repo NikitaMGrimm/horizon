@@ -1899,3 +1899,51 @@ fn provenance_load_census_of_a_live_place_is_not_a_stale_reload() {
     census(7, Pass::Load, &both);
     assert_alert(&*ledger, id, AlertKind::Resurrection);
 }
+
+#[test]
+fn a_sighted_stack_that_moves_on_is_one_stack() {
+    let scratch = Scratch::new();
+    let ledger = scratch.ledger();
+    let id = ledger.reserve(1).start;
+    let home = [totem(id, slot(1, 0))];
+    view(&*ledger, 1, Pass::Save, 1, &home);
+    // The stack reaches player 2 unseen, and goes on to another of that player's slots before
+    // player 1 is read again.
+    let moved = [at(&home[0], slot(2, 30))];
+    view(&*ledger, 2, Pass::Save, 2, &[at(&home[0], slot(2, 7))]);
+    view(&*ledger, 3, Pass::Save, 2, &moved);
+    view(&*ledger, 4, Pass::Save, 1, &[]);
+    view(&*ledger, 5, Pass::Save, 2, &moved);
+    assert!(drain(&*ledger).is_empty());
+
+    // A copy that stays where the stack came from is still found, at the slot it is in now.
+    let id = ledger.reserve(1).start;
+    let home = [totem(id, slot(1, 0))];
+    view(&*ledger, 6, Pass::Save, 1, &home);
+    let moved = [moved[0].clone(), at(&home[0], slot(2, 31))];
+    view(
+        &*ledger,
+        7,
+        Pass::Save,
+        2,
+        &[moved[0].clone(), at(&home[0], slot(2, 8))],
+    );
+    view(&*ledger, 8, Pass::Save, 2, &moved);
+    view(&*ledger, 9, Pass::Save, 1, &home);
+    let alert = assert_alert(&*ledger, id, AlertKind::LocationCollision);
+    assert!(
+        alert.detail.contains("PlayerSlot(2, 31)"),
+        "{}",
+        alert.detail
+    );
+
+    // The stack goes on to a third place and comes back home before the second is read again.
+    let id = ledger.reserve(1).start;
+    let home = [totem(id, slot(5, 0))];
+    view(&*ledger, 10, Pass::Save, 5, &home);
+    view(&*ledger, 11, Pass::Save, 6, &[at(&home[0], slot(6, 0))]);
+    view(&*ledger, 12, Pass::Save, 7, &[at(&home[0], slot(7, 0))]);
+    view(&*ledger, 13, Pass::Save, 7, &[]);
+    view(&*ledger, 14, Pass::Save, 5, &home);
+    assert!(drain(&*ledger).is_empty());
+}
