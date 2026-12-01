@@ -2541,4 +2541,34 @@ mod display_provenance_tests {
             assert_eq!(trade(game).unwrap().1, [None, None]);
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_a_chosen_trade_takes_part_of_a_stack_without_the_stack_identity() {
+        with_displays(|game, _| {
+            let villager = villager(game);
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            let more = Some(ItemStack::new("minecraft:diamond", 40));
+            hub.update_guest(12, |guest| guest.inventory[20] = more)
+                .unwrap();
+            assert_ne!(take(game, Some(ItemStack::new("minecraft:diamond", 40))), 0);
+            interact(game, villager, 1.0);
+            // The two stacks fill the payment slot, and sixteen diamonds stay behind.
+            packet(game, S::SelectTrade(play::SelectTrade { item: 0 }));
+            let Some((_, [Some((64, paid)), None])) = trade(game) else {
+                panic!("{:?}", trade(game));
+            };
+            let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            let diamonds = (guest.inventory.iter().flatten())
+                .filter(|stack| &*stack.item == "minecraft:diamond");
+            let left: Vec<_> = diamonds
+                .map(|stack| (stack.count, stack.stack_id.raw()))
+                .collect();
+            assert!(
+                matches!(left[..], [(16, left)] if left != 0 && left != paid),
+                "{left:?} stay, and the payment is {paid}"
+            );
+            assert_ne!(paid, 0);
+        });
+    }
 }

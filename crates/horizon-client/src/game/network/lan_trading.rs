@@ -582,9 +582,34 @@ impl Game<'_> {
             self.lan_resync_merchant(conn);
             return;
         }
-        if self.lan_merchant_op(conn, None, false, |menu, env| {
+        // The choice moves stacks between the inventory and the payment slots as shift-clicks
+        // do, and the ledger sees it as one: a stack it splits keeps its ID in one place only.
+        let paid = |game: &Self| {
+            let menu = game.lan.as_ref()?.play.get(&conn)?.merchant.as_ref()?;
+            Some((menu.window, [menu.slots[0].clone(), menu.slots[1].clone()]))
+        };
+        let mut observation = None;
+        if let Some((window, mut slots)) = paid(self)
+            && let Some(mut before) = self.provenance_window_before(conn, window)
+        {
+            self.provenance_menu_input_before(&mut before, &mut slots);
+            before.closed = true;
+            observation = Some(before);
+        }
+        let selected = self.lan_merchant_op(conn, None, false, |menu, env| {
             menu.merchant_select(env, index)
-        }) {
+        });
+        if let Some(observation) = observation
+            && let Some((menu, mut slots)) = paid(self)
+        {
+            let cause = horizon_core::provenance::Cause::Click { menu, mode: 1 };
+            self.provenance_menu_input_after_as(observation, cause, &mut slots);
+            let play = self.lan.as_mut().and_then(|host| host.play.get_mut(&conn));
+            if let Some(menu) = play.and_then(|play| play.merchant.as_mut()) {
+                [menu.slots[0], menu.slots[1]] = slots;
+            }
+        }
+        if selected {
             let villager = self
                 .lan
                 .as_ref()
