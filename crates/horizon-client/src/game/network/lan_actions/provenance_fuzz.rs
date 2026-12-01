@@ -17,6 +17,7 @@ use super::*;
 use crate::game::native_guest_turn_tests::with_guests;
 use crate::game::native_inventories::NativeInventoryKind;
 use horizon_client::lan::{Out, PlayerSender, playerdata};
+use horizon_client::merchant::{ItemCost, MerchantOffer, Trader};
 use horizon_core::provenance::{
     Actor, Alert, Census, Flush, Held, Loaded, Minted, Pass, Policy, Query, Report, Sink, StackId,
     Transaction, Verdict,
@@ -113,6 +114,19 @@ const DISPLAYS: [(&str, (i32, i32, i32), &str, usize); 7] = [
 ];
 /// A shelf over a block of redstone, which swaps its slots with the last three of the hotbar.
 const POWERED_SHELF: &str = "oak_shelf[facing=south,powered=true]";
+/// What the villager sells: the payment, one stack or two, and the result.
+const OFFERS: [(&[(&str, u32)], (&str, u32)); 4] = [
+    (&[("minecraft:diamond", 2)], ("minecraft:emerald", 1)),
+    (&[("minecraft:totem_of_undying", 1)], ("minecraft:diamond", 3)),
+    (
+        &[("minecraft:netherite_ingot", 2), ("minecraft:coal", 1)],
+        ("minecraft:elytra", 1),
+    ),
+    (
+        &[("minecraft:raw_iron", 3)],
+        ("minecraft:enchanted_golden_apple", 1),
+    ),
+];
 const ITEMS: [(&str, u32); 18] = [
     ("minecraft:netherite_helmet", 1),
     ("minecraft:elytra", 1),
@@ -247,6 +261,7 @@ fn placed(game: &Game<'_>) -> Vec<(Owner, String, ItemStack)> {
     let mut out = Vec::new();
     for guest in &game.lan.as_ref().unwrap().hub.guests {
         let owner = Owner::Guest(guest.conn);
+        let paid = trading(game, guest.conn).map_or(&[][..], |trade| &trade.slots[..2]);
         let named = |name: &'static str| move |(slot, stack)| (format!("{name}[{slot}]"), stack);
         let slots = (guest.inventory.iter().enumerate().map(named("inventory")))
             .chain(guest.armor.iter().enumerate().map(named("armor")))
@@ -261,7 +276,8 @@ fn placed(game: &Game<'_>) -> Vec<(Owner, String, ItemStack)> {
                     .map(named("cursor")),
             )
             .chain(guest.craft_grid.iter().enumerate().map(named("craft_grid")))
-            .chain(guest.ender_items.iter().enumerate().map(named("ender")));
+            .chain(guest.ender_items.iter().enumerate().map(named("ender")))
+            .chain(paid.iter().enumerate().map(named("payment")));
         for (slot, stack) in slots {
             if let Some(stack) = stack {
                 out.push((owner, slot, stack.clone()));
@@ -333,6 +349,10 @@ fn stacks(game: &Game<'_>) -> Vec<(Owner, ItemStack)> {
                 shown.extend(ids);
             }
         }
+        // A trade's result gets its ID when it is taken.
+        let result = trading(game, conn).and_then(|trade| trade.slots[2].as_ref());
+        let result = result.filter(|stack| ids(stack).iter().any(|id| *id != 0));
+        out.extend(result.map(|stack| (Owner::Guest(conn), stack.clone())));
     }
     out
 }
@@ -400,6 +420,12 @@ fn kept(game: &Game<'_>) -> Kept {
     kept
 }
 
+/// The trade a guest has open with the villager: two payment slots and the result.
+fn trading<'a>(game: &'a Game<'_>, conn: u32) -> Option<&'a crate::game::lan_trading::GuestMerchant> {
+    let play = game.lan.as_ref().unwrap().play.get(&conn)?;
+    play.merchant.as_ref()
+}
+
 /// The window a guest's clicks go to: its ID, its state and the count of its own slots.
 fn window(game: &Game<'_>, conn: u32) -> (i32, i32, usize) {
     let host = game.lan.as_ref().unwrap();
@@ -407,6 +433,8 @@ fn window(game: &Game<'_>, conn: u32) -> (i32, i32, usize) {
     let menus = host.menus.get(&conn);
     if let Some(menu) = &guest.menu {
         (menu.window, menu.state, menu.size)
+    } else if let Some(trade) = trading(game, conn) {
+        (trade.window, 0, 3)
     } else if let Some(station) = menus.and_then(|menus| menus.station.as_ref()) {
         (station.window, 0, station.menu.slot_count() - 36)
     } else if let Some((window, state, menu, _)) =
@@ -450,6 +478,8 @@ struct Fuzz {
     slots: bool,
     /// An ID to follow, and where it was last seen.
     watch: Option<(u64, String)>,
+    /// The entity ID of the villager.
+    villager: i32,
 }
 
 impl Drop for Fuzz {
@@ -614,6 +644,9 @@ impl Fuzz {
         let host = game.lan.as_ref().unwrap();
         if host.hub.guest(conn).unwrap().menu.is_some() {
             return false;
+        }
+        if trading(game, conn).is_some() {
+            return slot == 2;
         }
         let menus = host.menus.get(&conn);
         match menus.and_then(|menus| menus.station.as_ref()) {
@@ -1018,6 +1051,119 @@ impl Fuzz {
         })
     }
 
+    /// Whether a guest has a stack in the payment slots of a trade.
+    fn paid(game: &Game<'_>, conn: u32) -> bool {
+        trading(game, conn).is_some_and(|trade| trade.slots[..2].iter().any(Option::is_some))
+    }
+
+    /// A trade with the villager: its screen opened, an offer chosen, which moves the payment
+    /// from the inventory to its two slots, and the result taken.
+    fn trade(&mut self, game: &mut Game<'_>, conn: u32) {
+        self.free = true;
+        let offer = self.rng.below(OFFERS.len());
+        let costs = OFFERS[offer].0;
+        if self.rng.chance(60) {
+            for (item, count) in costs {
+                let count = count * (1 + self.rng.below(3) as u32);
+                self.console(game, &format!("give guest{conn} {item} {count}"));
+            }
+        }
+        if trading(game, conn).is_none() {
+            let (id, location) = (self.villager, [0.0, 1.0, 0.0]);
+            let interact = play::Interact {
+                id,
+                hand: 0,
+                location,
+                secondary: false,
+            };
+            self.packet(game, conn, play::Serverbound::Interact(interact));
+            if trading(game, conn).is_none() {
+                // A villager trades with one player at a time, and a held stack in the hand
+                // is used on nothing.
+                let other = [12, 13].into_iter().find(|other| *other != conn).unwrap();
+                let guest = game.lan.as_ref().unwrap().hub.guest(conn).unwrap();
+                let hand = guest.inventory[guest.selected].iter().flat_map(ids);
+                let held = hand.into_iter().any(|id| self.held.contains_key(&id));
+                assert!(
+                    held || Self::dead(game, conn) || trading(game, other).is_some(),
+                    "the villager does not trade with guest{conn}"
+                );
+                return;
+            }
+            self.count("opened_a_trade");
+        }
+        let before = placed(game);
+        if self.rng.chance(75) {
+            let item = offer as i32;
+            let select = play::SelectTrade { item };
+            let had = kept(game).items;
+            self.packet(game, conn, play::Serverbound::SelectTrade(select));
+            assert_eq!(had, kept(game).items, "the choice made or lost items");
+            self.count("select_trade");
+            if before != placed(game) {
+                self.count("select_trade_moved_a_stack");
+            }
+        } else if self.take(game, conn, &[costs[0].0], 1) {
+            // The payment laid in by hand: the whole stack, or one item of it.
+            let button = self.rng.below(2) as i8;
+            self.click(game, conn, 0, button, 0);
+        }
+        let Some([first, second, result]) = trading(game, conn).map(|trade| trade.slots.clone())
+        else {
+            return;
+        };
+        let paid = [&first, &second].into_iter().flatten().flat_map(ids);
+        let paid: Vec<u64> = paid.filter(|id| *id != 0).collect();
+        if let Some(&id) = paid.first()
+            && !self.held.contains_key(&id)
+            && self.rng.chance(40)
+        {
+            self.hold_id(game, Owner::Guest(conn), id);
+            self.count("hold_in_a_trade");
+        }
+        let held = paid.iter().any(|id| self.held.contains_key(id));
+        if self.rng.chance(20) {
+            return;
+        }
+        // A click takes the result of one trade and a shift-click of every trade the payment
+        // is enough for; a number key puts it in the hotbar and the drop key throws it.
+        let (button, input) = match self.rng.below(6) {
+            0..=1 => (0, 0),
+            2..=3 => (0, 1),
+            4 => (self.rng.below(9) as i8, 2),
+            _ => (self.rng.below(2) as i8, 4),
+        };
+        let items = Self::identities(game).1;
+        self.click(game, conn, 2, button, input);
+        self.count("trade");
+        let now = Self::identities(game).1;
+        let traded = items != now;
+        if traded {
+            // A trade takes its price and gives its result a whole number of times, and
+            // changes nothing else.
+            let count = |items: &BTreeMap<String, u64>, item: &str| {
+                items.get(item).copied().unwrap_or(0) as i64
+            };
+            let change: BTreeMap<&str, i64> = (items.keys().chain(now.keys()))
+                .map(|item| (&**item, count(&now, item) - count(&items, item)))
+                .filter(|(_, change)| *change != 0)
+                .collect();
+            let fair = OFFERS.iter().any(|(costs, (result, given))| {
+                let times = change.get(result).copied().unwrap_or(0) / i64::from(*given);
+                let paid = (costs.iter()).map(|(item, cost)| (*item, -times * i64::from(*cost)));
+                let fair: BTreeMap<&str, i64> = paid
+                    .chain([(*result, times * i64::from(*given))])
+                    .collect();
+                times > 0 && fair == change
+            });
+            assert!(fair, "a trade changed the items by {change:?}");
+            self.count("traded");
+        }
+        if held && result.is_some() && !traded {
+            self.count("trade_refused_for_a_hold");
+        }
+    }
+
     /// A slot of a block filled by an operator's `/item`.
     fn stock(&mut self, game: &mut Game<'_>) {
         self.free = true;
@@ -1044,6 +1190,9 @@ impl Fuzz {
         assert_eq!(game.ui.rules.bool_at(rule), keep);
         let index = game.guest_index(conn).unwrap();
         let holds = (self.held.values()).any(|custody| custody.owner == Owner::Guest(conn));
+        if Self::paid(game, conn) {
+            self.count("death_at_a_trade_with_payment");
+        }
         self.note(format!("guest{conn} dies"));
         let hub = &mut game.lan.as_mut().unwrap().hub;
         hub.update_guest(conn, |guest| guest.health = 0.0).unwrap();
@@ -1156,7 +1305,7 @@ impl Fuzz {
         if self.drags.contains_key(&conn) && self.rng.chance(55) {
             return self.drag_packet(game, conn);
         }
-        match self.rng.below(180) {
+        match self.rng.below(186) {
             0..=8 => {
                 let (item, max) = ITEMS[self.rng.below(ITEMS.len())];
                 let count = 1 + self.rng.below(max.min(12) as usize);
@@ -1185,6 +1334,7 @@ impl Fuzz {
             168..=173 => self.display(game, conn),
             174..=176 => self.attack(game, conn),
             177..=178 => self.dig(game, conn),
+            179..=184 => self.trade(game, conn),
             9..=11 => {
                 self.free = true;
                 // A shulker box or a bundle that already holds valuables, one level or two.
@@ -1224,6 +1374,9 @@ impl Fuzz {
                     _ => (2, 3),
                 };
                 self.free = Self::result_slot(game, conn, slot);
+                if trading(game, conn).is_some() {
+                    self.count("click_in_a_trade");
+                }
                 self.click(game, conn, slot, button, input);
                 self.count(match input {
                     0 => "click_pickup",
@@ -1237,6 +1390,7 @@ impl Fuzz {
             40..=45 => {
                 let right = self.rng.chance(50);
                 let start = if right { 4 } else { 0 };
+                let (trade, before) = (trading(game, conn).is_some(), placed(game));
                 self.click(game, conn, -999, start, 5);
                 for _ in 0..1 + self.rng.below(4) {
                     let slot = self.slot(game, conn).max(0);
@@ -1244,6 +1398,12 @@ impl Fuzz {
                 }
                 self.click(game, conn, -999, start + 2, 5);
                 self.count("click_quick_craft");
+                if trade {
+                    self.count("click_quick_craft_in_a_trade");
+                    if before != placed(game) {
+                        self.count("click_quick_craft_in_a_trade_moved_a_stack");
+                    }
+                }
             }
             46..=53 => {
                 let pos = OPENED[self.rng.below(OPENED.len())];
@@ -1595,6 +1755,9 @@ impl Fuzz {
         if Self::works(game, conn) {
             self.count("leave_at_a_station_with_inputs");
         }
+        if Self::paid(game, conn) {
+            self.count("leave_at_a_trade_with_payment");
+        }
         game.guest_disconnected(conn);
         let index = game.guest_index(conn).unwrap();
         let mut guest = game.lan.as_mut().unwrap().hub.guests.take_for_save(index);
@@ -1647,6 +1810,9 @@ impl Fuzz {
         if Self::works(game, conn) {
             self.count("leave_at_a_station_with_inputs");
         }
+        if Self::paid(game, conn) {
+            self.count("leave_at_a_trade_with_payment");
+        }
         game.guest_disconnected(conn);
         let hub = &mut game.lan.as_mut().unwrap().hub;
         playerdata::directory(&dir);
@@ -1684,6 +1850,10 @@ impl Fuzz {
             return;
         }
         let (owner, id) = candidates[self.rng.below(candidates.len())];
+        self.hold_id(game, owner, id);
+    }
+
+    fn hold_id(&mut self, game: &mut Game<'_>, owner: Owner, id: u64) {
         self.count(match owner {
             Owner::Block(_) => "hold_in_a_block",
             Owner::Ground(_) => "hold_on_the_ground",
@@ -1908,6 +2078,31 @@ fn provenance_fuzz_real_play_keeps_custody_and_raises_no_false_alert() {
         assert_eq!(game.armor_stands.len(), 1);
         // An item frame lies on the floor, if the level takes one there.
         game.run_command("summon item_frame 6 64 6 {Facing:1b}");
+        // A villager that never runs out of what it sells.
+        assert!(game.run_command("summon villager 1.5 64 5.5 {NoAI:1b,Invulnerable:1b}"));
+        let cost = |&(item, count): &(&str, u32)| ItemCost {
+            stack: ItemStack::new(item, count),
+        };
+        let offers = OFFERS.iter().map(|(costs, (item, count))| MerchantOffer {
+            base_cost_a: cost(&costs[0]),
+            cost_b: costs.get(1).map(cost),
+            result: ItemStack::new(item, *count),
+            uses: 0,
+            max_uses: 1_000_000,
+            reward_exp: false,
+            special_price_diff: 0,
+            demand: 0,
+            price_multiplier: 0.0,
+            xp: 0,
+        });
+        let villager = game.mobs.last_mut().unwrap();
+        villager.extra.profession = horizon_client::mobs::villager::ProfessionState::from_index(5);
+        villager.extra.villager_level = 5;
+        villager.extra.trade = Some(Box::new(Trader {
+            offers: offers.collect(),
+            ..Trader::default()
+        }));
+        let villager = villager.id as i32;
         assert!(game.run_command("recipe give @a *"));
         let index = &game.stations().recipe_index;
         let recipes: Vec<i32> = (RECIPES.iter())
@@ -1973,6 +2168,7 @@ fn provenance_fuzz_real_play_keeps_custody_and_raises_no_false_alert() {
             watch: (std::env::var("ANTIDUPE_FUZZ_WATCH").ok())
                 .and_then(|id| id.parse().ok())
                 .map(|id| (id, String::new())),
+            villager,
         };
         // The two halves open as one large chest.
         assert!(game.lan_open_container(12, DOUBLE[0]));
@@ -2046,6 +2242,9 @@ fn provenance_fuzz_real_play_keeps_custody_and_raises_no_false_alert() {
                 "select_bundle_item",
                 "use_on_a_display",
                 "attack",
+                "opened_a_trade",
+                "select_trade",
+                "traded",
             ] {
                 assert!(
                     fuzz.stats.get(name).is_some_and(|&n| n > 0),
