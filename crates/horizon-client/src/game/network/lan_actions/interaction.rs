@@ -2415,4 +2415,111 @@ mod display_provenance_tests {
             census(game, sink);
         });
     }
+
+    /// A villager beside guest 12, which buys diamonds and wheat for emeralds.
+    fn villager(game: &mut Game<'_>) -> u32 {
+        use crate::game::native_merchant_refs::tests::offer;
+        assert!(game.run_command("summon villager 3.5 64 6.5 {NoAI:1b}"));
+        let villager = game.mobs.last_mut().unwrap();
+        villager.extra.profession = horizon_client::mobs::villager::ProfessionState::from_index(5);
+        let offers = ["minecraft:diamond", "minecraft:wheat"];
+        let offers = offers.map(|cost| offer(cost, "minecraft:emerald"));
+        villager.extra.trade = Some(Box::new(horizon_client::merchant::Trader {
+            offers: offers.into(),
+            ..Default::default()
+        }));
+        villager.id
+    }
+
+    /// Guest 12's open trade: its window, and the count and the ID of each payment.
+    fn trade(game: &Game<'_>) -> Option<(i32, [Option<(u32, u64)>; 2])> {
+        let play = game.lan.as_ref().unwrap().play.get(&12)?;
+        let trade = play.merchant.as_ref()?;
+        let paid = |slot: usize| {
+            let stack = trade.slots[slot].as_ref();
+            stack.map(|stack| (stack.count, stack.stack_id.raw()))
+        };
+        Some((trade.window, [paid(0), paid(1)]))
+    }
+
+    /// The count of every stack with `id` that guest 12 has, in a slot, on the cursor or kept
+    /// for a free slot.
+    fn kept(game: &Game<'_>, id: u64) -> Vec<u32> {
+        let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+        let stacks = (guest.inventory.iter().flatten())
+            .chain(&guest.carried)
+            .chain(&guest.retained_inputs);
+        let stacks = stacks.filter(|stack| stack.stack_id.raw() == id);
+        stacks.map(|stack| stack.count).collect()
+    }
+
+    /// Guest 12's left click on a slot of the trade's window.
+    fn click_trade(game: &mut Game<'_>, slot: i16) {
+        let container = trade(game).unwrap().0;
+        packet(
+            game,
+            S::ContainerClick(play::ContainerClick {
+                container,
+                state: 0,
+                slot,
+                button: 0,
+                input: 0,
+                changed: vec![],
+                carried: None,
+            }),
+        );
+    }
+
+    /// Guest 12 opens the trade with seven diamonds in the inventory and lays five more in
+    /// the first payment slot. The five's ID.
+    fn pay(game: &mut Game<'_>, villager: u32) -> u64 {
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        let more = Some(ItemStack::new("minecraft:diamond", 7));
+        hub.update_guest(12, |guest| guest.inventory[20] = more)
+            .unwrap();
+        let paid = take(game, Some(ItemStack::new("minecraft:diamond", 5)));
+        assert_ne!(paid, 0);
+        interact(game, villager, 1.0);
+        // After the three slots of the trade come the inventory's rows, then the hotbar.
+        let selected = game.lan.as_ref().unwrap().hub.guest(12).unwrap().selected;
+        click_trade(game, 30 + selected as i16);
+        click_trade(game, 0);
+        assert_eq!(trade(game).unwrap().1, [Some((5, paid)), None]);
+        paid
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_held_stacks_whole_when_a_trade_closes() {
+        with_displays(|game, sink| {
+            let villager = villager(game);
+            let close = |game: &mut Game<'_>| {
+                let container = trade(game).unwrap().0;
+                packet(game, S::ContainerClose(play::ContainerClose { container }));
+                assert!(trade(game).is_none());
+            };
+            // A held payment does not join the other diamonds when the trade closes.
+            let paid = pay(game, villager);
+            hold(game, sink, paid);
+            close(game);
+            assert_eq!(kept(game, paid), [5]);
+
+            // Nor does a held stack on the cursor.
+            release(game, sink, paid);
+            interact(game, villager, 1.0);
+            let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            let slot = |stack: &Option<ItemStack>| {
+                (stack.as_ref()).is_some_and(|stack| stack.stack_id.raw() == paid)
+            };
+            let slot = guest.inventory.iter().position(slot).unwrap();
+            click_trade(game, 3 + ((slot + 27) % 36) as i16);
+            let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            let carried = guest.carried.as_ref();
+            assert_eq!(carried.map(|stack| stack.stack_id.raw()), Some(paid));
+            hold(game, sink, paid);
+            close(game);
+            assert_eq!(kept(game, paid), [5]);
+            release(game, sink, paid);
+        });
+    }
 }

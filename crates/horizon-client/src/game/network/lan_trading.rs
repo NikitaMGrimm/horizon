@@ -593,7 +593,18 @@ impl Game<'_> {
     /// The guest closed the trading window (or it is closed for them):
     /// MerchantMenu.removed, then the villager gets its state back.
     pub(super) fn lan_merchant_closed(&mut self, conn: u32, window: Option<i32>) -> bool {
-        if !self.lan_merchant_op(conn, window, false, |menu, env| menu.merchant_close(env)) {
+        let held = self.lan_merchant_take_held(conn, window);
+        let closed =
+            self.lan_merchant_op(conn, window, false, |menu, env| menu.merchant_close(env));
+        if let Some((gi, cursor)) = held {
+            if cursor.is_some()
+                && let Some(host) = self.lan.as_mut()
+            {
+                host.hub.guests.update(gi, |guest| guest.carried = cursor);
+            }
+            self.guest_return_retained_inputs(gi);
+        }
+        if !closed {
             return false;
         }
         let Some(mut gm) = self
@@ -609,6 +620,32 @@ impl Game<'_> {
             self.player_menu_closing(conn);
         }
         true
+    }
+    /// Quarantine: takes the held stacks out of a trade that is about to close, which would
+    /// put them back in the inventory, into other stacks or on the ground. A held payment is
+    /// kept for a free slot, as a station's held input is. A held stack on the cursor goes to
+    /// a free slot, or comes back from here to stay on the cursor.
+    fn lan_merchant_take_held(
+        &mut self,
+        conn: u32,
+        window: Option<i32>,
+    ) -> Option<(usize, Option<ItemStack>)> {
+        let host = self.lan.as_ref()?;
+        let gi = host.hub.guests.iter().position(|g| g.conn == conn)?;
+        let menu = host.play.get(&conn)?.merchant.as_ref()?;
+        if window.is_some_and(|window| window != menu.window) {
+            return None;
+        }
+        let mut paid = [menu.slots[0].clone(), menu.slots[1].clone()];
+        self.retain_held_menu_inputs(gi, &mut paid);
+        let menu = self.lan.as_mut()?.play.get_mut(&conn)?.merchant.as_mut()?;
+        [menu.slots[0], menu.slots[1]] = paid;
+        if !self.guest_return_held_cursor(gi) {
+            return Some((gi, None));
+        }
+        let host = self.lan.as_mut()?;
+        let cursor = host.hub.guests.update(gi, |guest| guest.carried.take());
+        Some((gi, cursor))
     }
     /// `Merchant.stillValid` for a trader: it is alive and the guest is within
     /// the entity interaction range plus 4 of its box. A villager's profession
