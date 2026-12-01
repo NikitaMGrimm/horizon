@@ -2522,4 +2522,23 @@ mod display_provenance_tests {
             release(game, sink, paid);
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_quarantine_keeps_a_held_payment_in_its_slot_when_a_trade_is_chosen() {
+        with_displays(|game, sink| {
+            let villager = villager(game);
+            let paid = pay(game, villager);
+            hold(game, sink, paid);
+            // The choice of another offer sends the payment back to the inventory, where it
+            // would join the other diamonds.
+            packet(game, S::SelectTrade(play::SelectTrade { item: 1 }));
+            assert_eq!(trade(game).unwrap().1, [Some((5, paid)), None]);
+            assert!(kept(game, paid).is_empty());
+
+            release(game, sink, paid);
+            packet(game, S::SelectTrade(play::SelectTrade { item: 1 }));
+            assert_eq!(trade(game).unwrap().1, [None, None]);
+        });
+    }
 }

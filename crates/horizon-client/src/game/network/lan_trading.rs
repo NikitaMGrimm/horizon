@@ -559,11 +559,15 @@ impl Game<'_> {
             let Some(standing) = host.hub.provenance_host().filter(|s| s.held_items()) else {
                 return false;
             };
-            let offer = host
-                .play
-                .get(&conn)
-                .and_then(|play| play.merchant.as_ref())
-                .and_then(|menu| menu.merchant.session.offers.get(index));
+            let menu = host.play.get(&conn).and_then(|play| play.merchant.as_ref());
+            // `tryMoveItems` sends what the payment slots hold back to the inventory first.
+            if menu.is_some_and(|menu| {
+                let mut paid = menu.slots[..2].iter().flatten();
+                paid.any(|stack| standing.holds(stack))
+            }) {
+                return true;
+            }
+            let offer = menu.and_then(|menu| menu.merchant.session.offers.get(index));
             host.hub
                 .guest(conn)
                 .zip(offer)
