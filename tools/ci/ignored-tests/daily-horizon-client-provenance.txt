@@ -38,3 +38,4 @@ horizon-client game::lan_actions::interaction::display_provenance_tests::provena
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_quarantine_keeps_a_held_stack_on_the_ground_out_of_a_merge lib daily resources
 horizon-client game::lan_crafting::placement_provenance_tests::provenance_station_result_follows_its_input_to_a_new_identity lib daily resources
 horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_a_stack_keeps_its_identity_in_a_pot_on_a_lectern_and_on_a_campfire lib daily resources
+horizon-client game::lan_actions::interaction::display_provenance_tests::provenance_a_stack_that_comes_back_from_a_stand_is_one_stack lib daily resources

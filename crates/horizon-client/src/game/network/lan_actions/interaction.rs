@@ -2389,4 +2389,30 @@ mod display_provenance_tests {
             }
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_a_stack_that_comes_back_from_a_stand_is_one_stack() {
+        with_displays(|game, sink| {
+            let stand = game.armor_stands[0].id;
+            // A totem is on the shelf at the chunk's census.
+            let totem = take(game, Some(ItemStack::new("minecraft:totem_of_undying", 1)));
+            assert_ne!(totem, 0);
+            use_on(game, SHELF, FRONT);
+            assert_eq!(inside(game, SHELF), [(1, totem)]);
+            census(game, sink);
+            // It goes on to the stand, where the save of the entities sees it.
+            use_on(game, SHELF, FRONT);
+            assert_eq!(hand(game), Some((1, totem)));
+            interact(game, stand, 1.0);
+            assert_eq!(hand(game), None);
+            game.save_entities(true).unwrap();
+            // Back on the shelf before the entities are read again, it is one stack.
+            interact(game, stand, 1.0);
+            assert_eq!(hand(game), Some((1, totem)));
+            use_on(game, SHELF, FRONT);
+            assert_eq!(inside(game, SHELF), [(1, totem)]);
+            census(game, sink);
+        });
+    }
 }

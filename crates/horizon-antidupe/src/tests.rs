@@ -1946,4 +1946,17 @@ fn a_sighted_stack_that_moves_on_is_one_stack() {
     view(&*ledger, 13, Pass::Save, 7, &[]);
     view(&*ledger, 14, Pass::Save, 5, &home);
     assert!(drain(&*ledger).is_empty());
+
+    // Copies in two places are found when both places are read again.
+    let id = ledger.reserve(1).start;
+    let home = [totem(id, slot(8, 0))];
+    let (second, third) = ([at(&home[0], slot(9, 0))], [at(&home[0], slot(10, 0))]);
+    view(&*ledger, 15, Pass::Save, 8, &home);
+    view(&*ledger, 16, Pass::Save, 9, &second);
+    view(&*ledger, 17, Pass::Save, 10, &third);
+    view(&*ledger, 18, Pass::Save, 8, &[]);
+    assert!(drain(&*ledger).is_empty());
+    view(&*ledger, 19, Pass::Save, 9, &second);
+    view(&*ledger, 20, Pass::Save, 10, &third);
+    assert_alert(&*ledger, id, AlertKind::LocationCollision);
 }
