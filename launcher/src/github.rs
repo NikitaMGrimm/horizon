@@ -251,8 +251,12 @@ fn releases(url: &str) -> Option<Answer> {
 }
 
 /// Horizon's download mirror's `releases.json`, read with its own agent: a redirect is refused.
+/// Asked only while GitHub hides Horizon, as every request to the mirror is
+/// (`release_mirror::get`): the gate is asked before the request's worker starts, and by the
+/// worker again right before it sends.
 pub(crate) fn mirror_index(url: &str) -> Answer {
-    match call(crate::release_mirror::agent(url).get(url), url) {
+    let hidden = || crate::mirror_catalog::gate() == crate::release_mirror::Gate::Hidden;
+    match call_while(crate::release_mirror::agent(url).get(url), url, hidden) {
         Ok(r) if (300..400).contains(&r.status()) => {
             Answer::Failed(crate::release_mirror::redirected(url))
         }
@@ -321,15 +325,34 @@ fn mirror(url: &str) -> Answer {
 /// `request`'s response once its headers are in, or the source's failure; one that takes
 /// longer than [`HEADERS`] fails.
 fn call(request: ureq::Request, url: &str) -> Result<ureq::Response, Answer> {
+    call_while(request, url, || true)
+}
+
+/// [`call`], sent only while `may` says so: asked here, and again on the worker thread right
+/// before the request goes out. When it says no, nothing is sent.
+fn call_while(
+    request: ureq::Request,
+    url: &str,
+    may: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<ureq::Response, Answer> {
+    let not_asked = || {
+        Answer::Failed(format!(
+            "{url} was not asked: GitHub no longer hides Horizon, so its mirror isn't used"
+        ))
+    };
+    if !may() {
+        return Err(not_asked());
+    }
     let (sent, response) = std::sync::mpsc::channel();
     // A late request is left to end on its own, within the agent's limits (15 s to connect, 60 s
     // for a read); what it brings back is dropped.
     std::thread::spawn(move || {
-        let _ = sent.send(request.call());
+        let _ = sent.send(if may() { Some(request.call()) } else { None });
     });
     match response.recv_timeout(HEADERS) {
-        Ok(Ok(r)) => Ok(r),
-        Ok(Err(e)) => Err(failure(url, e)),
+        Ok(Some(Ok(r))) => Ok(r),
+        Ok(Some(Err(e))) => Err(failure(url, e)),
+        Ok(None) => Err(not_asked()),
         Err(_) => Err(Answer::Failed(format!(
             "No connection: {url} didn't answer within {} s",
             HEADERS.as_secs()
