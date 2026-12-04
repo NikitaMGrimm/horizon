@@ -284,8 +284,10 @@ impl Base {
     fn open(&self, tag: &str, name: &str) -> Result<Option<Box<dyn Read>>, Unread> {
         match self {
             Self::Url(url) => {
-                match crate::backend::get_unless_missing(&format!("{url}/{tag}/{name}")) {
-                    Ok(Some(response)) => Ok(Some(Box::new(response.into_reader()))),
+                // Every file is checked against the release keys before use (the module's doc),
+                // so it may come from Horizon's download mirror.
+                match crate::backend::get_signed_release_file(&format!("{url}/{tag}/{name}")) {
+                    Ok(Some(file)) => Ok(Some(file.reader)),
                     Ok(None) => Ok(None),
                     Err(why) if why.starts_with("No connection") => Err(Unread::Offline),
                     Err(why) => Err(Unread::Failed(why)),

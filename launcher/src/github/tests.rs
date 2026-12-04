@@ -337,6 +337,7 @@ fn a_corrupt_or_foreign_copy_is_ignored() {
         etag: "\"x\"".into(),
         saved: T0,
         body: list("x"),
+        mirror: false,
     };
     fs::write(
         cache.join(cache_name(RELEASES)),

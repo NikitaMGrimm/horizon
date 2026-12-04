@@ -1,0 +1,430 @@
+//! Horizon's download mirror (`dl.playhorizon.dev`, [`BASE`]): Horizon's releases as static files,
+//! laid out as GitHub's downloads are (`<tag>/<file>`), and `releases.json`, the release list in
+//! GitHub's REST shape. GitHub has hidden the horizon-rust organisation from signed-out visitors
+//! since 2026-11-24, so its API and its release downloads answer 404 to every launcher.
+//!
+//! The mirror is asked only while GitHub hides Horizon's repository ([`repo_hidden`]: its page
+//! answers 404, which the page of a repository GitHub shows never does). While GitHub shows it,
+//! GitHub's answer is the only one: a release or a file it no longer has stays gone, whatever the
+//! mirror still holds.
+//!
+//! The mirror serves only the releases in [`RELEASES`], an exact list built into the launcher with
+//! each release's checksums file and signature: the release list and a release by its tag
+//! (`github::json_with_sources`) show no other, and every byte read from the mirror is one of a
+//! listed release's files as those built-in checksums give it ([`signed_file`]), whatever source
+//! gave the checksums the caller checks against. So whatever reads it, the mirror can present only
+//! the builds GitHub had when this launcher was built: not an older one, not a newer one, not
+//! another build under a listed tag, nor a file of one mixed into another.
+//! `HORIZON_RELEASE_MIRROR` ([`BASE_VAR`]) replaces the base; an empty value turns the mirror off.
+use crate::backend::REPO;
+use crate::github::Answer;
+use std::io::Read;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+pub const BASE: &str = horizon_addresses::DOWNLOAD_MIRROR;
+pub const BASE_VAR: &str = "HORIZON_RELEASE_MIRROR";
+
+/// A release the mirror may serve: its tag, the identity its signature is for (a Nightly's version
+/// `nightly-<date>-<commit>`, as its title names it; any other release's tag), its `SHA256SUMS`
+/// and the signature the launcher reads for it (name and bytes), and when GitHub published it (the
+/// mirror's own time is never read).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Listed<'a> {
+    pub tag: &'a str,
+    pub identity: &'a str,
+    pub sums: &'a [u8],
+    pub signature: (&'a str, &'a [u8]),
+    pub published: &'a str,
+}
+
+macro_rules! pinned {
+    ($tag:literal, $file:literal) => {
+        include_bytes!(concat!("../release-mirror/", $tag, "/", $file)).as_slice()
+    };
+}
+
+/// The only releases this launcher takes from the mirror: the current Nightly, the last game
+/// release and the Nightly's mod SDK when GitHub hid the organisation, with GitHub's own
+/// `SHA256SUMS` and signature of each (`launcher/release-mirror/`, downloaded 2026-12-02). Launcher
+/// releases aren't listed: this build never updates itself from the mirror. A later mirror build
+/// carries a new list.
+pub(crate) const RELEASES: &[Listed<'static>] = &[
+    Listed {
+        tag: "nightly",
+        identity: "nightly-2026-11-22-f1bb66f",
+        sums: pinned!("nightly", "SHA256SUMS"),
+        signature: (
+            horizon_release_sign::SIGNATURE_V2,
+            pinned!("nightly", "SHA256SUMS.v2.sig"),
+        ),
+        published: "2026-11-22T21:01:10Z",
+    },
+    Listed {
+        tag: "v0.2.97",
+        identity: "v0.2.97",
+        sums: pinned!("v0.2.97", "SHA256SUMS"),
+        signature: (
+            horizon_release_sign::SIGNATURE,
+            pinned!("v0.2.97", "SHA256SUMS.sig"),
+        ),
+        published: "2026-10-28T20:57:32Z",
+    },
+    Listed {
+        tag: "sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7",
+        identity: "sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7",
+        sums: pinned!("sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7", "SHA256SUMS"),
+        signature: (
+            horizon_release_sign::SIGNATURE,
+            pinned!(
+                "sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7",
+                "SHA256SUMS.sig"
+            ),
+        ),
+        published: "2026-11-22T20:59:03Z",
+    },
+];
+
+/// What a file of a listed release must be when the mirror serves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Pin<'a> {
+    /// Exactly these bytes: the release's checksums or its signature.
+    Bytes(&'a [u8]),
+    /// Bytes with this SHA-256: any other file, as the built-in checksums list it.
+    Sha256(String),
+}
+
+/// What `file` of release `entry` must be, from the built-in copies; None for a file the release
+/// doesn't have, which is never read from the mirror. An SDK's slices are listed in its
+/// `SHA256SUMS` with the SHA-256s its `sdk.json` gives them, so they are bound there too.
+pub(crate) fn pin<'a>(entry: &Listed<'a>, file: &str) -> Option<Pin<'a>> {
+    if file == horizon_release_sign::SUMS {
+        return Some(Pin::Bytes(entry.sums));
+    }
+    if file == entry.signature.0 {
+        return Some(Pin::Bytes(entry.signature.1));
+    }
+    let sums = horizon_release_sign::parse_sums(std::str::from_utf8(entry.sums).ok()?).ok()?;
+    sums.into_iter()
+        .find(|(name, _)| name == file)
+        .map(|(_, sha256)| Pin::Sha256(sha256))
+}
+
+/// The releases a saved answer of the mirror holds that are still on [`RELEASES`], as
+/// [`api_answer`] would give them now: a saved list keeps those, a saved release by tag is None
+/// when it isn't one of them. A copy saved by another build, with another list, offers no more.
+pub(crate) fn still_listed(body: serde_json::Value) -> Option<serde_json::Value> {
+    match body {
+        serde_json::Value::Array(list) => Some(
+            list.iter()
+                .filter_map(|r| as_listed(r, RELEASES))
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        release => as_listed(&release, RELEASES),
+    }
+}
+
+fn listed_as<'l>(listed: &'l [Listed<'l>], tag: &str) -> Option<&'l Listed<'l>> {
+    listed.iter().find(|l| l.tag == tag)
+}
+
+/// `release` (GitHub's REST shape) as the mirror may show it: when it is on `listed` and its title
+/// names the listed build, with the listed publication time; else None.
+fn as_listed(release: &serde_json::Value, listed: &[Listed]) -> Option<serde_json::Value> {
+    let tag = release["tag_name"].as_str()?;
+    let entry = listed_as(listed, tag)?;
+    let identity = match horizon_release_sign::Channel::of(tag) {
+        Some(channel) => {
+            horizon_release_sign::build_title_version(channel, release["name"].as_str()?)?
+        }
+        None => tag.to_owned(),
+    };
+    (identity == entry.identity).then(|| {
+        let mut release = release.clone();
+        release["published_at"] = entry.published.into();
+        release
+    })
+}
+/// How long "GitHub hides the repository" is believed: briefly, so that the mirror stops answering
+/// soon after GitHub shows the repository again (a release deleted there stays gone).
+const HIDDEN_FOR: Duration = Duration::from_secs(30);
+/// How long "GitHub shows the repository" is believed: as long as a saved GitHub answer.
+const SHOWN_FOR: Duration = Duration::from_secs(crate::github::FRESH_SECS);
+
+/// The mirror's base, without a trailing `/`; None when [`BASE_VAR`] turns it off.
+pub fn base() -> Option<String> {
+    let base = std::env::var(BASE_VAR).unwrap_or_else(|_| BASE.to_owned());
+    let base = base.trim().trim_end_matches('/');
+    (!base.is_empty()).then(|| base.to_owned())
+}
+
+/// Whether GitHub hides Horizon's repository now: its page answers 404. "Hidden" is believed for
+/// [`HIDDEN_FOR`], "shown" for [`SHOWN_FOR`]. No connection, or any other failure, is "not hidden"
+/// and is asked again next time.
+pub fn repo_hidden() -> bool {
+    static KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    remembered(&mut known, Instant::now(), || {
+        let url = format!("{}/{REPO}", horizon_addresses::GITHUB);
+        // The web page, not the API: it doesn't spend the API's 60 anonymous calls an hour.
+        match crate::backend::agent(&url).head(&url).call() {
+            Ok(_) => Some(false),
+            Err(ureq::Error::Status(404, _)) => Some(true),
+            Err(_) => None,
+        }
+    })
+}
+
+/// [`repo_hidden`]'s answer at `now`: what `known` holds while it is believed, else what `probe`
+/// finds (None: it couldn't tell, "not hidden", not kept).
+pub(crate) fn remembered(
+    known: &mut Option<(Instant, bool)>,
+    now: Instant,
+    probe: impl FnOnce() -> Option<bool>,
+) -> bool {
+    if let Some((at, hidden)) = *known {
+        let believed = if hidden { HIDDEN_FOR } else { SHOWN_FOR };
+        if now.saturating_duration_since(at) < believed {
+            return hidden;
+        }
+    }
+    let Some(hidden) = probe() else {
+        return false;
+    };
+    *known = Some((now, hidden));
+    hidden
+}
+
+/// The mirror's address for `url` when it is a file of a release on `listed`
+/// (`https://github.com/<REPO>/releases/download/<tag>/<file>`), with that release and the file's
+/// name; else None.
+fn mapped<'u, 'l>(
+    url: &'u str,
+    base: &str,
+    listed: &'l [Listed<'l>],
+) -> Option<(String, &'l Listed<'l>, &'u str)> {
+    let rest = url.strip_prefix(&format!(
+        "{}/{REPO}/releases/download/",
+        horizon_addresses::GITHUB
+    ))?;
+    let (tag, file) = rest.split_once('/')?;
+    let entry = listed_as(listed, tag).filter(|_| !file.is_empty())?;
+    Some((format!("{base}/{rest}"), entry, file))
+}
+
+/// The mirror's address for `url` when it is a file of a release on `listed`, else None.
+#[cfg(test)]
+pub(crate) fn file_url(url: &str, base: &str, listed: &[Listed]) -> Option<String> {
+    mapped(url, base, listed).map(|(mirrored, ..)| mirrored)
+}
+
+/// A file of Horizon's releases as it is read: its bytes, and its length when the server says.
+pub(crate) struct Fetched {
+    pub reader: Box<dyn Read + Send>,
+    pub length: Option<u64>,
+}
+
+impl Fetched {
+    pub(crate) fn of(response: ureq::Response) -> Self {
+        let length = response
+            .header("Content-Length")
+            .and_then(|n| n.parse().ok());
+        Self {
+            reader: Box::new(response.into_reader()),
+            length,
+        }
+    }
+}
+
+/// A file the mirror served, as its caller reads it.
+pub(crate) trait Body: Sized {
+    /// The file bound to `pin`: what the caller reads is refused unless it is exactly that.
+    fn bound(self, pin: Pin, url: &str) -> Result<Self, String>;
+}
+
+impl Body for Vec<u8> {
+    fn bound(self, pin: Pin, url: &str) -> Result<Self, String> {
+        let holds = match pin {
+            Pin::Bytes(bytes) => self == bytes,
+            Pin::Sha256(sha256) => horizon_release_sign::sha256_hex(&self) == sha256,
+        };
+        holds.then_some(self).ok_or_else(|| refused(url))
+    }
+}
+
+impl Body for Fetched {
+    fn bound(self, pin: Pin, url: &str) -> Result<Self, String> {
+        match pin {
+            // Small: read whole and compared before the caller sees a byte.
+            Pin::Bytes(expected) => {
+                let mut bytes = Vec::new();
+                self.reader
+                    .take(expected.len() as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("Download interrupted: {e}"))?;
+                let bytes = bytes.bound(Pin::Bytes(expected), url)?;
+                Ok(Self {
+                    length: Some(bytes.len() as u64),
+                    reader: Box::new(std::io::Cursor::new(bytes)),
+                })
+            }
+            // An archive or a slice: hashed as it is read, and its end is an error unless the
+            // SHA-256 holds. Every reader here reads to the end, or refuses a file longer than it
+            // expects.
+            Pin::Sha256(expected) => Ok(Self {
+                length: self.length,
+                reader: Box::new(BoundReader {
+                    inner: self.reader,
+                    hash: Some(horizon_release_sign::Sha256::default()),
+                    expected,
+                    url: url.to_owned(),
+                    held: false,
+                }),
+            }),
+        }
+    }
+}
+
+/// [`Fetched`]'s reader bound to a SHA-256: the end of the file is an error unless it holds.
+struct BoundReader {
+    inner: Box<dyn Read + Send>,
+    /// Taken at the end, when it is compared.
+    hash: Option<horizon_release_sign::Sha256>,
+    expected: String,
+    url: String,
+    /// The end was reached and the SHA-256 held: later reads are the end again.
+    held: bool,
+}
+
+impl Read for BoundReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.held {
+            return Ok(0);
+        }
+        let Some(hash) = self.hash.as_mut() else {
+            return Err(std::io::Error::other(refused(&self.url)));
+        };
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            hash.update(&buf[..n]);
+            return Ok(n);
+        }
+        self.held = self.hash.take().map(|h| h.hex()).as_deref() == Some(self.expected.as_str());
+        match self.held {
+            true => Ok(0),
+            false => Err(std::io::Error::other(refused(&self.url))),
+        }
+    }
+}
+
+fn refused(url: &str) -> String {
+    crate::i18n::trf(
+        "{url} is not that file of the build this launcher knows by its tag, so nothing from \
+         Horizon's download mirror was installed.",
+        &[("url", url)],
+    )
+}
+
+/// A file of Horizon's releases that the caller checks against the built-in release keys before it
+/// uses it: GitHub's (`github`), else, only while GitHub hides the repository (`hidden`) and only
+/// for a file of a release on `listed` ([`pin`]), the mirror's (`mirror`), bound to what the
+/// built-in copies say it is. Each fetches one address (None: it answered 404). Any other URL is
+/// GitHub's answer alone.
+pub(crate) fn signed_file<T: Body>(
+    url: &str,
+    base: Option<&str>,
+    listed: &[Listed],
+    github: impl FnOnce(&str) -> Result<Option<T>, String>,
+    mirror: impl FnOnce(&str) -> Result<Option<T>, String>,
+    hidden: impl FnOnce() -> bool,
+) -> Result<Option<T>, String> {
+    if let Some(found) = github(url)? {
+        return Ok(Some(found));
+    }
+    let Some((mirrored, entry, file)) = base.and_then(|base| mapped(url, base, listed)) else {
+        return Ok(None);
+    };
+    let Some(pin) = pin(entry, file) else {
+        return Ok(None);
+    };
+    if !hidden() {
+        return Ok(None);
+    }
+    mirror(&mirrored)?
+        .map(|body| body.bound(pin, &mirrored))
+        .transpose()
+}
+
+/// The agent a mirror address is fetched with: [`crate::backend::agent`]'s, following no redirect.
+/// R2 never redirects, so a redirect would be the mirror pointing the launcher at another address
+/// (this computer, its network); it is refused ([`redirected`]).
+pub(crate) fn agent(url: &str) -> ureq::Agent {
+    crate::backend::agent_builder(url).redirects(0).build()
+}
+
+/// The mirror's file at `url` (None: it answered 404). No token is ever sent to it.
+pub(crate) fn get(url: &str) -> Result<Option<ureq::Response>, String> {
+    match crate::download_retry::get(&agent(url).get(url)).map_err(|e| *e) {
+        Ok(response) if (300..400).contains(&response.status()) => Err(redirected(url)),
+        Ok(response) => Ok(Some(response)),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Err(ureq::Error::Status(code, _)) => Err(format!("{url} answered {code}")),
+        Err(ureq::Error::Transport(t)) => Err(format!("No connection: {t}")),
+    }
+}
+
+/// Why a redirect from the mirror is refused.
+pub(crate) fn redirected(url: &str) -> String {
+    format!("{url} answered with a redirect, which Horizon's mirror never sends: refused")
+}
+
+/// The mirror's answer to a GitHub API read of Horizon's releases, from its `releases.json`
+/// (`fetch` reads it) with only the releases on `listed` ([`as_listed`]): the list (`/releases`;
+/// any page after the first is empty, since the file holds every release), or one release by its
+/// tag (`/releases/tags/<tag>`, absent when that list doesn't have it). None for any other read:
+/// the mirror has nothing for it.
+pub(crate) fn api_answer(
+    url: &str,
+    base: &str,
+    listed: &[Listed],
+    fetch: impl Fn(&str) -> Answer,
+) -> Option<Answer> {
+    let path = url.strip_prefix(&format!("{}/repos/{REPO}/releases", crate::github::API))?;
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let tag = match path {
+        "" => None,
+        _ => Some(
+            path.strip_prefix("/tags/")
+                .filter(|t| !t.is_empty() && !t.contains('/'))?,
+        ),
+    };
+    if tag.is_none()
+        && query
+            .split('&')
+            .any(|p| p.strip_prefix("page=").is_some_and(|n| n != "1"))
+    {
+        return Some(Answer::Fresh(serde_json::json!([]), None));
+    }
+    let index = format!("{base}/releases.json");
+    let list = match fetch(&index) {
+        Answer::Fresh(list, _) if list.is_array() => list,
+        Answer::Fresh(..) => return Some(Answer::Failed(format!("{index} is not a release list"))),
+        // The list missing is the mirror failing, never "no releases".
+        Answer::NotFound => return Some(Answer::Failed(format!("{index} answered 404"))),
+        other => return Some(other),
+    };
+    let list: Vec<serde_json::Value> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| as_listed(r, listed))
+        .collect();
+    Some(match tag {
+        None => Answer::Fresh(list.into(), None),
+        Some(tag) => list
+            .into_iter()
+            .find(|r| r["tag_name"].as_str() == Some(tag))
+            .map_or(Answer::NotFound, |r| Answer::Fresh(r, None)),
+    })
+}

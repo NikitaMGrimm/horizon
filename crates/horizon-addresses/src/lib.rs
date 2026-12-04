@@ -102,3 +102,11 @@ pub const SDK_RELEASES: &str = "https://github.com/horizon-rust/horizon/releases
 /// The fork's newest releases, which `cargo horizon-mod` reads to find the one SDK a short sha names.
 pub const SDK_RELEASE_LIST: &str =
     "https://api.github.com/repos/horizon-rust/horizon/releases?per_page=100";
+
+/// Horizon's download mirror: Horizon's releases, registry and native-build sources as static files,
+/// which the launcher reads while GitHub hides the repository (`HORIZON_RELEASE_MIRROR` overrides it).
+pub const DOWNLOAD_MIRROR: &str = "https://dl.playhorizon.dev";
+
+/// GitHub's web address: the launcher checks whether Horizon's repository page answers, and maps its
+/// release downloads to the download mirror's files.
+pub const GITHUB: &str = "https://github.com";

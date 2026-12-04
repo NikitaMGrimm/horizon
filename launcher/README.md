@@ -321,6 +321,20 @@ Horizon's own releases are read through Kira's read-only mirror
 off); when both fail the last saved answer is used, else the error names both. The release files
 themselves come from their download links, which that limit doesn't cover.
 
+While GitHub hides Horizon's repository from signed-out visitors (its page answers 404, as since
+2026-11-24), the release list, releases by tag and the signed release files (checksums, signatures,
+game archives, the mod SDK) come from Horizon's download mirror instead
+(`https://dl.playhorizon.dev`, `<tag>/<file>` and `releases.json`; `HORIZON_RELEASE_MIRROR` replaces
+it, empty turns it off). The mirror serves only the releases the launcher lists (`RELEASES` in
+`launcher/src/release_mirror.rs`): the Nightly of 2026-11-22 (f1bb66f), v0.2.97 and that Nightly's
+mod SDK. The launcher carries GitHub's own `SHA256SUMS` and signature of each
+(`launcher/release-mirror/`), and every file read from the mirror must be one of those or match its
+entry in them, whichever source gave the checksums an install checks against. Any other release it
+lists, also in an answer saved earlier, is ignored, and no other file is read from it, so it can't
+present an older or newer build, signed or not; everything from it is still checked against the
+built-in release keys like a download from GitHub. Launcher updates never come from it. While GitHub
+shows the repository, GitHub's answer is the only one.
+
 It also updates itself from GitHub releases tagged `launcher@X.Y.Z` (the game's are `nightly`, and
 `vX.Y.Z` before 2026-10-28; neither is ever taken for the other). Before 0.2 they were `launcher-vX.Y.Z` and `vYYYY.MM.DD`:
 every 0.2 tag counts as newer than all of those ([docs/versioning.md](../docs/versioning.md)). It downloads the new build, checks it

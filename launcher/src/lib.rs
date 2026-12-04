@@ -49,6 +49,7 @@ pub mod private_window;
 pub mod process;
 pub mod proxy;
 pub mod refusals;
+pub mod release_mirror;
 pub mod relocation;
 mod run_leases;
 pub mod rust_toolchain;

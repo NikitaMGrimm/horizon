@@ -469,6 +469,11 @@ pub(crate) const CLIENT: &str = if cfg!(windows) {
 /// The agent `url` is fetched with: the launcher's own user agent, through the player's proxy when
 /// one is set (`proxy`).
 pub(crate) fn agent(url: &str) -> ureq::Agent {
+    agent_builder(url).build()
+}
+
+/// [`agent`] before it is built, for one that differs (`release_mirror::agent`).
+pub(crate) fn agent_builder(url: &str) -> ureq::AgentBuilder {
     crate::proxy::agent(
         ureq::AgentBuilder::new()
             .user_agent(&format!("horizon-launcher/{VERSION}"))
@@ -477,7 +482,6 @@ pub(crate) fn agent(url: &str) -> ureq::Agent {
             .timeout_read(std::time::Duration::from_secs(60)),
         url,
     )
-    .build()
 }
 
 /// A file's body, from the network as the launcher reaches it.
@@ -492,6 +496,23 @@ pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
 
 pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
     get_unless_missing(url)?.ok_or_else(|| format!("{url} answered 404"))
+}
+
+/// [`get_unless_missing`] for a file of Horizon's releases that is checked against the built-in
+/// release keys before it is used: while GitHub hides the repository, from Horizon's download
+/// mirror ([`crate::release_mirror`]). Never for a file checked any other way.
+pub(crate) fn get_signed_release_file(
+    url: &str,
+) -> Result<Option<crate::release_mirror::Fetched>, String> {
+    use crate::release_mirror::Fetched;
+    crate::release_mirror::signed_file(
+        url,
+        crate::release_mirror::base().as_deref(),
+        crate::release_mirror::RELEASES,
+        |url| get_unless_missing(url).map(|r| r.map(Fetched::of)),
+        |url| crate::release_mirror::get(url).map(|r| r.map(Fetched::of)),
+        crate::release_mirror::repo_hidden,
+    )
 }
 
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
@@ -1194,14 +1215,11 @@ fn newest_first(tags: &mut [String], published: impl Fn(&str) -> Option<String>)
 
 /// A small release file (its checksums or their signature), whole; None when it has none.
 pub(crate) fn fetch_small(url: &str) -> Result<Option<Vec<u8>>, String> {
-    let response = match get(url) {
-        Ok(response) => response,
-        Err(e) if e.ends_with("answered 404") => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(file) = get_signed_release_file(url)? else {
+        return Ok(None);
     };
     let mut body = Vec::new();
-    response
-        .into_reader()
+    file.reader
         .take(1 << 20)
         .read_to_end(&mut body)
         .map_err(|e| format!("Download interrupted: {e}"))?;
@@ -1227,16 +1245,13 @@ pub(crate) fn download(
     to: &Path,
     progress: &impl Fn(f32),
 ) -> Result<(), String> {
-    let response = get(url)?;
+    let file = get_signed_release_file(url)?.ok_or_else(|| format!("{url} answered 404"))?;
     let size = match size {
-        0 => response
-            .header("Content-Length")
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(0),
+        0 => file.length.unwrap_or(0),
         n => n,
     };
     let name = url.rsplit('/').next().unwrap_or(url);
-    save_checked(response.into_reader(), size, name, sha256, to, progress)
+    save_checked(file.reader, size, name, sha256, to, progress)
 }
 
 /// Saves `reader` as `to` once all of it has arrived and its SHA-256 is `sha256`: until then it
@@ -4628,6 +4643,9 @@ pub use settings::{Appearance, Settings, WhilePlaying};
 #[cfg(test)]
 #[path = "backend/release_loading_tests.rs"]
 mod release_loading_tests;
+#[cfg(test)]
+#[path = "backend/release_mirror_tests.rs"]
+mod release_mirror_tests;
 
 #[cfg(test)]
 #[path = "backend/java_tests.rs"]
