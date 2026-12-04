@@ -191,15 +191,19 @@ pub(super) struct Package {
     pub(super) runtime: PathBuf,
     pub(super) api: PathBuf,
     pub(super) engine: PathBuf,
+    /// Where its SDK came from: what its build reads beside it (the mixins tool, the source) comes
+    /// from the same place.
+    pub(super) provenance: super::sdk_cache::Provenance,
 }
 
 impl Package {
-    /// The slices under the build folder `build`.
+    /// The slices under the build folder `build`, of an official SDK.
     pub(super) fn at(build: &Path) -> Self {
         Self {
             runtime: build.join("runtime"),
             api: build.join("api"),
             engine: build.join("engine"),
+            provenance: super::sdk_cache::Provenance::Official,
         }
     }
 
@@ -700,6 +704,7 @@ pub(super) fn compile(
             declared,
             resolution,
             super::registry_compile::Options {
+                provenance: package.provenance,
                 consent,
                 adapter: &std::env::current_exe().map_err(|e| e.to_string())?,
             },
@@ -795,6 +800,7 @@ pub(super) fn compile(
         &rlibs,
         &crate_names,
         &sdk,
+        package.provenance,
         |edition| rustc(rust, game, out, edition),
     )?;
     let mut installed = runtime_libraries(rust, &sdk, game)?;

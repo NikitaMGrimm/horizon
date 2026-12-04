@@ -8,9 +8,11 @@
 //!   (`launcher/release-mirror/mirror-launcher-keys.txt`, the keys that sign mirror launchers). The
 //!   message is [`DOMAIN`] and then the file's bytes. A release or launcher signature is over
 //!   `horizon release <tag>\n` and the release's checksums, so neither ever passes for the other.
-//! - **Never older.** Its `seq` is kept with the last catalog taken (in the launcher's data
-//!   folder); a lower one is refused, and so is the same one with other bytes. With none that
-//!   verifies, the last one taken stands, else the built-in table alone.
+//! - **Never older.** The last catalog taken is committed in the launcher's data folder: its seq
+//!   and the SHA-256 of its bytes in one file, moved into place under a lock only once its copy is
+//!   written ([`commit`]). A lower seq is refused, and so is the same seq with other bytes, whether
+//!   or not the kept copy still verifies. With none that verifies, the last one taken stands, else
+//!   the built-in table alone.
 //! - **Above the floor.** The built-in table stays and stays as it is: a catalog lists only tags
 //!   and addresses of its own, never a built-in release, and no game build dated on or before the
 //!   last built-in Nightly ([`FLOOR_DATE`], f1bb66f). The one built-in address it may give other
@@ -448,11 +450,13 @@ fn built_in_paths(floor: &Floor) -> BTreeMap<String, String> {
     paths
 }
 
-/// A catalog in use: it, and the bases its files are read from, the one it came from first.
+/// A catalog in use: it, the bases its files are read from (the one it came from first), and the
+/// SHA-256 of its bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Loaded {
     pub catalog: Catalog,
     pub bases: Vec<String>,
+    pub digest: String,
 }
 
 /// Where a listed file is, and what it must be.
@@ -464,14 +468,29 @@ pub(crate) struct Located {
 }
 
 impl Loaded {
+    #[cfg(test)]
     pub fn new(catalog: Catalog, from: &str) -> Self {
+        Self::taken(catalog, from, String::new())
+    }
+
+    /// The catalog whose bytes have the SHA-256 `digest`, read from the base `from`.
+    pub fn taken(catalog: Catalog, from: &str, digest: String) -> Self {
         let mut bases = vec![from.trim_end_matches('/').to_owned()];
         for base in &catalog.bases {
             if !bases.contains(base) {
                 bases.push(base.clone());
             }
         }
-        Self { catalog, bases }
+        Self {
+            catalog,
+            bases,
+            digest,
+        }
+    }
+
+    /// The commit this catalog is: its seq and digest.
+    fn mark(&self) -> Mark {
+        (self.catalog.seq, self.digest.clone())
     }
 
     fn located(&self, path: &str, size: u64, sha256: &str) -> Located {
@@ -534,21 +553,43 @@ fn build_json(release: &Release, build: &Build) -> serde_json::Value {
     })
 }
 
-/// Why the last read of the catalog wasn't taken, for `horizon-launcher mirror-catalog`.
-static REFUSED: Mutex<Option<String>> = Mutex::new(None);
-/// The last catalog read in this process, and when. Held only to look or to store, never across a
-/// read of the mirror, so [`held`] never waits on the network.
-static CURRENT: Mutex<Option<(Instant, Option<Arc<Loaded>>)>> = Mutex::new(None);
-/// Held across a read of the mirror, so one thread reads it while the others wait for that read.
-static READING: Mutex<()> = Mutex::new(());
+/// When the catalog was last read, what was taken, and the record of the commit on disk it was
+/// read at (as [`read_mark`] gave it).
+type Held = (Instant, Option<Arc<Loaded>>, Result<Option<Mark>, String>);
 
-fn fresh() -> Option<Option<Arc<Loaded>>> {
-    CURRENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .filter(|(at, _)| at.elapsed() < FRESH)
-        .map(|(_, loaded)| loaded.clone())
+/// What this process holds of the catalog.
+pub(crate) struct State {
+    /// The last catalog read, when, and the commit on disk it was read at. Held only to look or to
+    /// store, never across a read of the mirror, so [`held`] never waits on the network.
+    current: Mutex<Option<Held>>,
+    /// Held across a read of the mirror, so one thread reads it while the others wait for that read.
+    reading: Mutex<()>,
+    /// Why the last read of the catalog wasn't taken, for `horizon-launcher mirror-catalog`.
+    refused: Mutex<Option<String>>,
+}
+
+static STATE: State = State::new();
+
+impl State {
+    pub(crate) const fn new() -> Self {
+        Self {
+            current: Mutex::new(None),
+            reading: Mutex::new(()),
+            refused: Mutex::new(None),
+        }
+    }
+
+    /// The catalog read last, while it is the one committed in `dir` (another launcher may have
+    /// taken a newer one since); with `fresh`, only within [`FRESH`] of its read.
+    fn held(&self, dir: &Path, fresh: bool) -> Option<Option<Arc<Loaded>>> {
+        let mark = read_mark(dir);
+        self.current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(at, _, read_at)| *read_at == mark && (!fresh || at.elapsed() < FRESH))
+            .map(|(_, loaded, _)| loaded.clone())
+    }
 }
 
 /// Whether this launcher takes the mirror's catalog at all. Off until the catalog's bindings decide
@@ -581,34 +622,59 @@ pub(crate) fn current() -> Option<Arc<Loaded>> {
         return in_test();
     }
     let base = release_mirror::base()?;
-    if !release_mirror::gate_open() {
+    let dir = store();
+    current_in(&STATE, &dir, &release_mirror::gate_open, &|| {
+        load(
+            &base,
+            &dir,
+            &crate::mirror_update::keys(),
+            &Floor::built_in(),
+            &|url, cap| fetch(url, cap),
+        )
+    })
+}
+
+/// [`current`] with its state, its store `dir`, the gate and the read of the mirror given. The gate
+/// is asked again after a wait for another thread's read and after a read: a catalog is never
+/// handed out once the gate has shut.
+pub(crate) fn current_in(
+    state: &State,
+    dir: &Path,
+    gate: &dyn Fn() -> bool,
+    load: &dyn Fn() -> (Option<Loaded>, Option<String>),
+) -> Option<Arc<Loaded>> {
+    if !gate() {
         return None;
     }
-    if let Some(loaded) = fresh() {
+    if let Some(loaded) = state.held(dir, true) {
         return loaded;
     }
-    let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = state.reading.lock().unwrap_or_else(PoisonError::into_inner);
     // Read by another thread while this one waited.
-    if let Some(loaded) = fresh() {
-        return loaded;
+    let loaded = match state.held(dir, true) {
+        Some(loaded) => loaded,
+        None => {
+            let (loaded, refused) = load();
+            *state.refused.lock().unwrap_or_else(PoisonError::into_inner) = refused;
+            let loaded = loaded.map(Arc::new);
+            let mark = loaded
+                .as_ref()
+                .map_or_else(|| read_mark(dir), |l| Ok(Some(l.mark())));
+            *state.current.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((Instant::now(), loaded.clone(), mark));
+            loaded
+        }
+    };
+    drop(reading);
+    if !gate() {
+        return None;
     }
-    let (loaded, refused) = load(
-        &base,
-        &store(),
-        &crate::mirror_update::keys(),
-        &Floor::built_in(),
-        &|url, cap| fetch(url, cap),
-    );
-    *REFUSED.lock().unwrap_or_else(PoisonError::into_inner) = refused;
-    let loaded = loaded.map(Arc::new);
-    *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some((Instant::now(), loaded.clone()));
     loaded
 }
 
 /// The catalog already held, without asking the network or GitHub: the one read last in this
-/// process, else the one kept on disk (checked again). For callers that must not wait, which apply
-/// the gate as they remember it.
+/// process while it is the one committed, else the one kept on disk (checked again). For callers
+/// that must not wait, which apply the gate as they remember it.
 pub(crate) fn held() -> Option<Arc<Loaded>> {
     if !in_use() {
         return None;
@@ -617,15 +683,27 @@ pub(crate) fn held() -> Option<Arc<Loaded>> {
         return in_test();
     }
     let base = release_mirror::base()?;
-    if let Some((_, loaded)) = CURRENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-    {
-        return loaded.clone();
+    held_in(
+        &STATE,
+        &store(),
+        &base,
+        &crate::mirror_update::keys(),
+        &Floor::built_in(),
+    )
+}
+
+/// [`held`] with its state, store, base, keys and floor given.
+pub(crate) fn held_in(
+    state: &State,
+    dir: &Path,
+    base: &str,
+    keys: &[PublicKey],
+    floor: &Floor,
+) -> Option<Arc<Loaded>> {
+    if let Some(loaded) = state.held(dir, false) {
+        return loaded;
     }
-    let (_, catalog) = read_kept(&store(), &crate::mirror_update::keys(), &Floor::built_in())?;
-    Some(Arc::new(Loaded::new(catalog, &base)))
+    read_kept(dir, keys, floor, base).ok()?.map(Arc::new)
 }
 
 #[cfg(test)]
@@ -646,7 +724,8 @@ fn in_test() -> Option<Arc<Loaded>> {
 
 /// Why the last catalog read was refused, if it was.
 pub(crate) fn refused() -> Option<String> {
-    REFUSED
+    STATE
+        .refused
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
@@ -672,9 +751,10 @@ fn fetch(url: &str, cap: u64) -> Result<Option<Vec<u8>>, String> {
 /// One read of the mirror's file (None: 404), at most this many bytes.
 pub(crate) type Fetch<'a> = dyn Fn(&str, u64) -> Result<Option<Vec<u8>>, String> + 'a;
 
-/// The catalog to use, read from the mirror at `base` and checked against the one kept in `dir`
-/// (and kept there when it is newer), with why the mirror's was refused, if it was. The kept one
-/// stands when the mirror's can't be read or is refused; None when neither holds.
+/// The catalog to use, read from the mirror at `base` and checked against the one committed in
+/// `dir` (and committed there when it is newer), with why the mirror's was refused, if it was. The
+/// kept one stands when the mirror's can't be read, is refused or can't be committed; None when
+/// neither holds.
 pub(crate) fn load(
     base: &str,
     dir: &Path,
@@ -682,92 +762,250 @@ pub(crate) fn load(
     floor: &Floor,
     fetch: &Fetch,
 ) -> (Option<Loaded>, Option<String>) {
-    let _lock = lock(dir);
-    let kept = read_kept(dir, keys, floor);
-    let highest = read_seq(dir).max(kept.as_ref().map_or(0, |(_, c)| c.seq));
-    let read = (|| -> Result<Option<(Vec<u8>, String, Catalog)>, String> {
-        let Some(bytes) = fetch(&format!("{base}/{FILE}"), MAX_BYTES)? else {
-            return Ok(None);
-        };
-        let signature = fetch(&format!("{base}/{SIGNATURE}"), MAX_SIGNATURE)?
-            .ok_or_else(|| format!("{base}/{SIGNATURE} answered 404"))?;
-        let signature = String::from_utf8_lossy(&signature).into_owned();
-        if !signed(&bytes, &signature, keys) {
-            return Err(
-                "Horizon's mirror catalog was refused: it isn't signed by a mirror key this \
-                 launcher knows."
-                    .into(),
-            );
-        }
-        let catalog = parse(&bytes, floor)?;
-        if catalog.seq < highest {
-            return Err(format!(
-                "Horizon's mirror catalog was refused: its seq {} is older than {highest}, which \
-                 this launcher already took.",
-                catalog.seq
-            ));
-        }
-        if catalog.seq == highest && kept.as_ref().is_some_and(|(k, _)| *k != bytes) {
-            return Err(format!(
-                "Horizon's mirror catalog was refused: seq {highest} was taken with other bytes."
-            ));
-        }
-        Ok(Some((bytes, signature, catalog)))
-    })();
-    let (taken, refused) = match read {
-        Ok(Some((bytes, signature, catalog))) => {
-            if kept.as_ref().is_none_or(|(k, _)| *k != bytes) {
-                keep(dir, &bytes, &signature, catalog.seq);
-            }
-            (Some(catalog), None)
-        }
-        Ok(None) => (kept.map(|(_, c)| c), None),
-        Err(why) => (kept.map(|(_, c)| c), Some(why)),
-    };
-    (taken.map(|c| Loaded::new(c, base)), refused)
+    load_with(base, dir, keys, floor, fetch, &write_durable)
 }
 
-/// The lock the catalog's folder is read and written under, so two launchers keep the highest.
-fn lock(dir: &Path) -> Option<std::fs::File> {
-    std::fs::create_dir_all(dir).ok()?;
+/// One file written whole, durably, in place of what was there.
+pub(crate) type Put<'a> = dyn Fn(&Path, &[u8]) -> std::io::Result<()> + 'a;
+
+/// [`load`], with how a file is written given.
+pub(crate) fn load_with(
+    base: &str,
+    dir: &Path,
+    keys: &[PublicKey],
+    floor: &Floor,
+    fetch: &Fetch,
+    put: &Put,
+) -> (Option<Loaded>, Option<String>) {
+    // A record of the last commit that can't be read refuses every catalog, kept or new.
+    let kept = |why: Option<String>| match read_kept(dir, keys, floor, base) {
+        Ok(kept) => (kept, why),
+        Err(bad) => (None, Some(bad)),
+    };
+    // Read and checked without the lock: no launcher waits on another's download.
+    let (bytes, signature, catalog) = match read_mirror(base, keys, floor, fetch) {
+        Ok(Some(read)) => read,
+        Ok(None) => return kept(None),
+        Err(why) => return kept(Some(why)),
+    };
+    let mark = (catalog.seq, horizon_release_sign::sha256_hex(&bytes));
+    let committed = match read_mark(dir) {
+        Ok(committed) => committed,
+        Err(bad) => return (None, Some(bad)),
+    };
+    if let Err(why) = admissible(&mark, committed.as_ref()) {
+        return kept(Some(why));
+    }
+    // The one committed: the mirror's copy is that one, checked now, even when the kept copy is
+    // gone or no longer signed by a key this launcher knows.
+    if committed.as_ref() != Some(&mark) {
+        if let Err(why) = commit(dir, &bytes, &signature, &mark, put) {
+            return kept(Some(why));
+        }
+    }
+    (Some(Loaded::taken(catalog, base, mark.1)), None)
+}
+
+/// The catalog at `base` (None: 404), with its signature, when one of `keys` signs it and it holds
+/// against `floor`.
+fn read_mirror(
+    base: &str,
+    keys: &[PublicKey],
+    floor: &Floor,
+    fetch: &Fetch,
+) -> Result<Option<(Vec<u8>, String, Catalog)>, String> {
+    let Some(bytes) = fetch(&format!("{base}/{FILE}"), MAX_BYTES)? else {
+        return Ok(None);
+    };
+    let signature = fetch(&format!("{base}/{SIGNATURE}"), MAX_SIGNATURE)?
+        .ok_or_else(|| format!("{base}/{SIGNATURE} answered 404"))?;
+    let signature = String::from_utf8_lossy(&signature).into_owned();
+    if !signed(&bytes, &signature, keys) {
+        return Err(
+            "Horizon's mirror catalog was refused: it isn't signed by a mirror key this launcher \
+             knows."
+                .into(),
+        );
+    }
+    let catalog = parse(&bytes, floor)?;
+    Ok(Some((bytes, signature, catalog)))
+}
+
+/// A committed catalog: its seq and the SHA-256 of its bytes.
+pub(crate) type Mark = (u64, String);
+
+/// The file that holds the [`Mark`] of the catalog taken last, one line: what commits it.
+const COMMITTED: &str = "committed";
+
+/// Whether a catalog `mark` may follow the one `committed`: a higher seq, or the same one exactly.
+fn admissible(mark: &Mark, committed: Option<&Mark>) -> Result<(), String> {
+    let Some((seq, digest)) = committed else {
+        return Ok(());
+    };
+    if mark.0 < *seq {
+        return Err(format!(
+            "Horizon's mirror catalog was refused: its seq {} is older than {seq}, which this \
+             launcher already took.",
+            mark.0
+        ));
+    }
+    if mark.0 == *seq && mark.1 != *digest {
+        return Err(format!(
+            "Horizon's mirror catalog was refused: seq {seq} was taken with other bytes."
+        ));
+    }
+    Ok(())
+}
+
+/// The lock a commit in the catalog's folder is made under, so two launchers keep the highest.
+fn lock(dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(dir.join(".lock"))
-        .ok()?;
-    file.lock().ok()?;
-    Some(file)
+        .map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
-fn read_seq(dir: &Path) -> u64 {
-    std::fs::read_to_string(dir.join("seq"))
-        .ok()
-        .and_then(|t| t.trim().parse().ok())
-        .unwrap_or(0)
-}
-
-/// The kept catalog's bytes and what it says, when it still verifies and checks.
-fn read_kept(dir: &Path, keys: &[PublicKey], floor: &Floor) -> Option<(Vec<u8>, Catalog)> {
-    let bytes = std::fs::read(dir.join(FILE)).ok()?;
-    let signature = std::fs::read_to_string(dir.join(SIGNATURE)).ok()?;
-    signed(&bytes, &signature, keys).then_some(())?;
-    let catalog = parse(&bytes, floor).ok()?;
-    Some((bytes, catalog))
-}
-
-/// Keeps a catalog taken: its signature, then its bytes, then the seq, each written beside its
-/// file and moved into place. The seq only rises.
-fn keep(dir: &Path, bytes: &[u8], signature: &str, seq: u64) {
-    let put = |name: &str, data: &[u8]| {
-        let part = dir.join(format!(".{name}.part"));
-        let _ = std::fs::write(&part, data).and_then(|()| std::fs::rename(&part, dir.join(name)));
+/// The catalog committed last in `dir`; Ok(None) only when none ever was (no record). A record
+/// that can't be read or doesn't parse is an error, never a first run: that would let an older
+/// catalog in again.
+pub(crate) fn read_mark(dir: &Path) -> Result<Option<Mark>, String> {
+    let path = dir.join(COMMITTED);
+    let bad = |why: &dyn std::fmt::Display| {
+        format!(
+            "Horizon's mirror catalog was refused: the record of the one taken last ({}) can't \
+             be read ({why}).",
+            path.display()
+        )
     };
-    put(SIGNATURE, signature.as_bytes());
-    put(FILE, bytes);
-    if seq > read_seq(dir) {
-        put("seq", seq.to_string().as_bytes());
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(bad(&e)),
+    };
+    let mark = text.trim().split_once(' ').and_then(|(seq, digest)| {
+        let seq = seq.parse().ok().filter(|s| *s > 0)?;
+        is_sha256(digest).then(|| (seq, digest.to_owned()))
+    });
+    mark.map(Some).ok_or_else(|| bad(&"it is garbled"))
+}
+
+/// Whether the mirror is on and the record of the catalog taken last can't be read: no catalog is
+/// used then ([`read_mark`]), and what one would bind stays withheld rather than let go.
+pub(crate) fn record_unreadable() -> bool {
+    in_use() && !cfg!(test) && release_mirror::base().is_some() && read_mark(&store()).is_err()
+}
+
+/// Where the catalog whose bytes have the SHA-256 `digest` is kept, and its signature.
+fn generation(dir: &Path, digest: &str) -> (PathBuf, PathBuf) {
+    (
+        dir.join(format!("catalog-{digest}.json")),
+        dir.join(format!("catalog-{digest}.json.sig")),
+    )
+}
+
+/// The committed catalog's kept copy, read from `base`, when it is the committed bytes, still
+/// verifies by `keys` and checks against `floor`; Err when the commit's record can't be read.
+fn read_kept(
+    dir: &Path,
+    keys: &[PublicKey],
+    floor: &Floor,
+    base: &str,
+) -> Result<Option<Loaded>, String> {
+    read_kept_with(dir, keys, floor, base, &|path| std::fs::read(path))
+}
+
+/// [`read_kept`], with how the kept copy is read given.
+fn read_kept_with(
+    dir: &Path,
+    keys: &[PublicKey],
+    floor: &Floor,
+    base: &str,
+    read: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<Option<Loaded>, String> {
+    let kept = |(seq, digest): Mark| {
+        let (file, sig) = generation(dir, &digest);
+        let bytes = read(&file).ok()?;
+        (horizon_release_sign::sha256_hex(&bytes) == digest).then_some(())?;
+        let signature = std::fs::read_to_string(sig).ok()?;
+        signed(&bytes, &signature, keys).then_some(())?;
+        let catalog = parse(&bytes, floor).ok().filter(|c| c.seq == seq)?;
+        Some(Loaded::taken(catalog, base, digest))
+    };
+    let mut mark = read_mark(dir)?;
+    // Another launcher's commit may replace the generation read and delete its copy meanwhile:
+    // then the new one is read. A few tries, so commits in a row can't hold a reader forever.
+    for _ in 0..4 {
+        let Some(at) = mark else { return Ok(None) };
+        if let Some(loaded) = kept(at.clone()) {
+            return Ok(Some(loaded));
+        }
+        let now = read_mark(dir)?;
+        if now.as_ref() == Some(&at) {
+            return Ok(None);
+        }
+        mark = now;
     }
+    Ok(None)
+}
+
+/// Commits a catalog taken, under the folder's lock, which it must get: its copy and signature are
+/// written first, then its [`Mark`] is moved into place, which is the commit. Checked again under
+/// the lock against what another launcher may have committed meanwhile. Any failure leaves the
+/// last commit as it was, and the catalog is not used.
+fn commit(dir: &Path, bytes: &[u8], signature: &str, mark: &Mark, put: &Put) -> Result<(), String> {
+    let not_kept = |why: String| {
+        format!(
+            "Horizon's mirror catalog seq {} was not taken: it couldn't be kept ({why}).",
+            mark.0
+        )
+    };
+    let _lock = lock(dir).map_err(not_kept)?;
+    let committed = read_mark(dir)?;
+    admissible(mark, committed.as_ref())?;
+    if committed.as_ref() == Some(mark) {
+        return Ok(());
+    }
+    let (file, sig) = generation(dir, &mark.1);
+    let put = |path: &Path, data: &[u8]| {
+        put(path, data).map_err(|e| not_kept(format!("{}: {e}", path.display())))
+    };
+    put(&sig, signature.as_bytes())?;
+    put(&file, bytes)?;
+    put(
+        &dir.join(COMMITTED),
+        format!("{} {}\n", mark.0, mark.1).as_bytes(),
+    )?;
+    // Earlier copies are done with.
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let named = entry.file_name().to_string_lossy().starts_with("catalog-");
+        if named && path != file && path != sig {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+/// Writes `data` to `path` whole and durably: beside it, synced, then moved into place.
+fn write_durable(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.part"));
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&part, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// The SHA-256 the catalog in use gives `name` of the listed release `tag`: the digest a game
@@ -800,6 +1038,15 @@ pub(crate) fn release_file(url: &str) -> Result<Option<release_mirror::Fetched>,
     let Some((tag, name)) = rest.split_once('/') else {
         return Ok(None);
     };
+    listed_file(tag, name)
+}
+
+/// The release `tag`'s file `name` when the catalog in use lists it, read as [`release_file`]
+/// reads it; Ok(None): not listed, or no base has it.
+pub(crate) fn listed_file(
+    tag: &str,
+    name: &str,
+) -> Result<Option<release_mirror::Fetched>, String> {
     let Some(located) = current().and_then(|c| c.file(tag, name)) else {
         return Ok(None);
     };
@@ -911,6 +1158,23 @@ pub(crate) fn with_builds(
     Answer::Fresh(list.into(), None)
 }
 
+/// The release list `list` (GitHub's REST shape, from any source: GitHub, Kira's mirror, the
+/// download mirror, a copy saved earlier) with the game builds of ours that `catalog` (the one in
+/// use, verified) lists, as it lists them, and no other entry of that form: a tag of our builds'
+/// form is never offered on any other answer's word.
+pub(crate) fn offered(list: &serde_json::Value, catalog: Option<&Loaded>) -> serde_json::Value {
+    let Some(entries) = list.as_array() else {
+        return list.clone();
+    };
+    let mut out: Vec<serde_json::Value> = entries
+        .iter()
+        .filter(|r| !r["tag_name"].as_str().is_some_and(is_build_tag))
+        .cloned()
+        .collect();
+    out.extend(catalog.map(Loaded::builds_json).unwrap_or_default());
+    out.into()
+}
+
 /// `release` (GitHub's REST shape, from a copy saved earlier) as the catalog in use lists it now:
 /// one of its game builds, by its tag, as it is listed now; else None.
 pub(crate) fn listed(
@@ -935,7 +1199,11 @@ pub fn status() -> String {
         return "The mirror's gate is shut (GitHub shows Horizon): no catalog is used.".into();
     }
     let loaded = current();
-    let mut out = format!("mirror: {base}\nkept seq: {}\n", read_seq(&store()));
+    let kept = match read_mark(&store()) {
+        Ok(mark) => mark.map_or(0, |(seq, _)| seq).to_string(),
+        Err(_) => "unreadable".into(),
+    };
+    let mut out = format!("mirror: {base}\nkept seq: {kept}\n");
     match &loaded {
         Some(loaded) => {
             let c = &loaded.catalog;
@@ -956,7 +1224,9 @@ pub fn status() -> String {
 
 /// A staged catalog checked as this launcher would take it, for `horizon-launcher mirror-catalog
 /// --verify`: signed by a key it knows, its rules against the built-in floor, its seq above
-/// `above`, and each file it lists that the stage folder holds exactly the listed bytes.
+/// `above`, and each file it lists that the stage folder holds exactly the listed bytes. Files listed
+/// but not staged are counted, not checked: whether they were published before is the signer's record's
+/// to say (`tools/mirror/verify_catalog.py --state`).
 pub fn verify_staged(file: &Path, above: u64) -> Result<String, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let signature = std::fs::read_to_string(file.with_file_name(SIGNATURE)).unwrap_or_default();
@@ -968,7 +1238,7 @@ pub fn verify_staged(file: &Path, above: u64) -> Result<String, String> {
         return Err(format!("seq {} is not above {above}", catalog.seq));
     }
     let stage = file.parent().unwrap_or(Path::new("."));
-    let mut checked = 0;
+    let (mut checked, mut unstaged) = (0, 0);
     let listed = catalog
         .releases
         .iter()
@@ -977,6 +1247,7 @@ pub fn verify_staged(file: &Path, above: u64) -> Result<String, String> {
     for (path, size, sha256) in listed {
         let local = stage.join(path);
         if !local.is_file() {
+            unstaged += 1;
             continue;
         }
         let held = std::fs::metadata(&local).map(|m| m.len()).ok() == Some(size)
@@ -987,8 +1258,8 @@ pub fn verify_staged(file: &Path, above: u64) -> Result<String, String> {
         checked += 1;
     }
     Ok(format!(
-        "catalog seq {} holds: signed, its rules hold, {} releases, {} objects, {checked} staged files checked
-",
+        "catalog seq {} holds: signed, its rules hold, {} releases, {} objects, {checked} staged \
+         files checked, {unstaged} listed but not staged\n",
         catalog.seq,
         catalog.releases.len(),
         catalog.objects.len()

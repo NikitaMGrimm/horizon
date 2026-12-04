@@ -170,28 +170,79 @@ pub fn base() -> Option<String> {
 /// [`HIDDEN_FOR`], "shown" for [`SHOWN_FOR`]. No connection, or any other failure, is "not hidden"
 /// and is asked again next time.
 pub fn repo_hidden() -> bool {
-    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    remembered(&mut known, Instant::now(), probe_hidden)
+    HIDDEN
+        .ask(Instant::now(), false, probe_hidden)
+        .unwrap_or(false)
 }
 
 /// [`repo_hidden`] asked now, whatever is remembered (and remembered from now on).
 pub fn repo_hidden_now() -> bool {
-    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    *known = None;
-    remembered(&mut known, Instant::now(), probe_hidden)
+    HIDDEN
+        .ask(Instant::now(), true, probe_hidden)
+        .unwrap_or(false)
 }
 
 /// [`repo_hidden`] with "couldn't tell" kept apart: Some(hidden) when GitHub answered (now, or
 /// within what is remembered), None when it couldn't be asked.
 pub fn repo_hidden_known() -> Option<bool> {
-    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    remembered_known(&mut known, Instant::now(), probe_hidden)
+    HIDDEN.ask(Instant::now(), false, probe_hidden)
 }
 
 /// What is remembered of [`repo_hidden`], without asking: None when nothing is believed now.
 pub fn repo_hidden_remembered() -> Option<bool> {
-    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    remembered_known(&mut known, Instant::now(), || None)
+    HIDDEN.believed(Instant::now())
+}
+
+/// What is believed of GitHub's answer ([`repo_hidden`]), and when it was asked.
+pub(crate) struct Visibility {
+    /// Held only to look or to store, never across a probe: [`Visibility::believed`] (the moment
+    /// before the game starts) never waits on the network.
+    known: Mutex<Option<(Instant, bool)>>,
+    /// Held across a probe, so one thread asks GitHub while the others wait for its answer.
+    probing: Mutex<()>,
+}
+
+static HIDDEN: Visibility = Visibility::new();
+
+impl Visibility {
+    pub(crate) const fn new() -> Self {
+        Self {
+            known: Mutex::new(None),
+            probing: Mutex::new(()),
+        }
+    }
+
+    /// What is believed at `now`, never asking.
+    pub(crate) fn believed(&self, now: Instant) -> Option<bool> {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        remembered_known(&mut known, now, || None)
+    }
+
+    /// What is believed at `now`, else (or with `fresh`, whatever is believed) what `probe` finds.
+    /// What was believed stays until the probe answers; one that can't tell forgets it.
+    pub(crate) fn ask(
+        &self,
+        now: Instant,
+        fresh: bool,
+        probe: impl FnOnce() -> Option<bool>,
+    ) -> Option<bool> {
+        if !fresh {
+            if let Some(hidden) = self.believed(now) {
+                return Some(hidden);
+            }
+        }
+        let _probing = self.probing.lock().unwrap_or_else(PoisonError::into_inner);
+        // Asked by another thread while this one waited.
+        if !fresh {
+            if let Some(hidden) = self.believed(now) {
+                return Some(hidden);
+            }
+        }
+        let hidden = probe();
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        *known = hidden.map(|hidden| (now, hidden));
+        hidden
+    }
 }
 
 /// The gate: whether Horizon's download mirror stands in for GitHub now. Every use of the mirror
@@ -228,8 +279,6 @@ pub fn gate_remembered() -> Option<bool> {
     repo_hidden_remembered()
 }
 
-static HIDDEN_KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-
 fn probe_hidden() -> Option<bool> {
     let url = format!("{}/{REPO}", horizon_addresses::GITHUB);
     // The web page, not the API: it doesn't spend the API's 60 anonymous calls an hour.
@@ -242,6 +291,7 @@ fn probe_hidden() -> Option<bool> {
 
 /// [`repo_hidden`]'s answer at `now`: what `known` holds while it is believed, else what `probe`
 /// finds (None: it couldn't tell, "not hidden", not kept).
+#[cfg(test)]
 pub(crate) fn remembered(
     known: &mut Option<(Instant, bool)>,
     now: Instant,
@@ -704,6 +754,12 @@ pub(crate) fn frozen_copy(url: &str) -> Result<Option<Vec<u8>>, String> {
     if let Some(bytes) = crate::mirror_catalog::object_copy(url)? {
         return Ok(Some(bytes));
     }
+    frozen_copy_built_in(url)
+}
+
+/// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects alone, its mirror and the gate now:
+/// never a signed catalog's object.
+pub(crate) fn frozen_copy_built_in(url: &str) -> Result<Option<Vec<u8>>, String> {
     frozen_copy_with(FROZEN, url, base().as_deref(), gate_open, |at| {
         Ok(get(at)?.map(|r| Box::new(r.into_reader()) as Box<dyn Read + Send>))
     })

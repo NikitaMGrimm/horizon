@@ -15,7 +15,7 @@ fn the_frozen_sources_build_the_tool_and_unpack_the_game_source() {
         .find_map(|r| r.tag.strip_prefix("sdk-"))
         .unwrap();
     let rust = rust_toolchain::install(|_| {}).unwrap();
-    let tool = mixins_patch::tool(&rust, &|_| {});
+    let tool = mixins_patch::tool(&rust, sdk_cache::Provenance::Official, &|_| {});
     let source = source(sdk);
     eprintln!("tool: {tool:?}\nsource: {source:?}");
     if tampered {

@@ -181,12 +181,14 @@ pub fn shown(commit: &str, nightly: Option<&str>) -> String {
     }
 }
 
-/// Build `commit`'s Nightly name, from its kept index or an installed version made from it.
+/// Build `commit`'s Nightly name, from its kept index or an installed version made from it. Only a
+/// name to show and to order by date: it reads a catalog's kept index too, but never picks an SDK.
 fn nightly_of(commit: &str) -> Option<String> {
     if !super::is_revision(commit) {
         return None;
     }
     fs::read(root().join(commit).join(INDEX))
+        .or_else(|_| fs::read(root().join(Provenance::Catalog.keyed(commit)).join(INDEX)))
         .ok()
         .and_then(|bytes| Index::build_of(&bytes).ok())
         .and_then(|build| build.nightly)
@@ -280,13 +282,30 @@ impl Base {
 
     /// The file `name` of the release `tag`, open, with its length when the base says it;
     /// `Ok(None)` when the base has no such file. `tag` and `name` are plain names: a tag this
-    /// module makes, and a name `sdk.json` lists (`Asset::parts_of` accepts only plain ones).
-    fn open(&self, tag: &str, name: &str) -> Result<Option<Box<dyn Read>>, Unread> {
+    /// module makes, and a name `sdk.json` lists (`Asset::parts_of` accepts only plain ones). For
+    /// a build of ours (`provenance`), the signed mirror catalog in use serves what the base
+    /// doesn't; an official build's never comes from it.
+    fn open(
+        &self,
+        tag: &str,
+        name: &str,
+        provenance: Provenance,
+    ) -> Result<Option<Box<dyn Read>>, Unread> {
         match self {
             Self::Url(url) => {
                 // Every file is checked against the release keys before use (the module's doc),
                 // so it may come from Horizon's download mirror.
-                match crate::backend::get_signed_release_file(&format!("{url}/{tag}/{name}")) {
+                let read = crate::backend::get_signed_release_file_as(
+                    &format!("{url}/{tag}/{name}"),
+                    false,
+                );
+                let read = match read {
+                    Ok(None) if provenance == Provenance::Catalog => {
+                        crate::mirror_catalog::listed_file(tag, name)
+                    }
+                    read => read,
+                };
+                match read {
                     Ok(Some(file)) => Ok(Some(file.reader)),
                     Ok(None) => Ok(None),
                     Err(why) if why.starts_with("No connection") => Err(Unread::Offline),
@@ -305,8 +324,13 @@ impl Base {
     }
 
     /// A small file whole (at most [`SMALL`] bytes; a larger one is refused, never cut).
-    fn small(&self, tag: &str, name: &str) -> Result<Option<Vec<u8>>, Unread> {
-        let Some(body) = self.open(tag, name)? else {
+    fn small(
+        &self,
+        tag: &str,
+        name: &str,
+        provenance: Provenance,
+    ) -> Result<Option<Vec<u8>>, Unread> {
+        let Some(body) = self.open(tag, name, provenance)? else {
             return Ok(None);
         };
         let mut bytes = Vec::new();
@@ -327,6 +351,37 @@ impl Base {
         match self {
             Self::Folder(folder) => Some(folder.join(tag).join(name)),
             Self::Url(_) => None,
+        }
+    }
+}
+
+/// Where a build's SDK comes from: Horizon's releases, signed with the release keys (`Official`),
+/// or the signed mirror catalog, for a game build of ours (`Catalog`,
+/// [`crate::mirror_catalog::is_build_tag`]). Both name an SDK `sdk-<commit>`, so every cache the
+/// SDK fills (its index, the prebuilt game, the mixins tool, the source) is kept apart by it: an
+/// official build never uses what a catalog gave, and a catalog's SDK is used only while the
+/// catalog in use lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Provenance {
+    Official,
+    Catalog,
+}
+
+impl Provenance {
+    /// The provenance of the installed release or Nightly `version`.
+    pub(crate) fn of(version: &str) -> Self {
+        if crate::mirror_catalog::is_build_tag(version) {
+            Self::Catalog
+        } else {
+            Self::Official
+        }
+    }
+
+    /// `name` (a commit, or a folder named from one) as this provenance's caches name it.
+    pub(crate) fn keyed(self, name: &str) -> String {
+        match self {
+            Self::Official => name.to_owned(),
+            Self::Catalog => format!("{name}-mirror"),
         }
     }
 }
@@ -375,8 +430,10 @@ pub(super) struct Sdk {
     pub(super) index: Index,
     /// The SHA-256 of `sdk.json` as signed: what a stamp names.
     sha256: String,
-    /// `sdk/<build id>/`.
+    /// `sdk/<build id>/` (`sdk/<build id>-mirror/` for a catalog's).
     dir: PathBuf,
+    /// Where it came from.
+    pub(super) provenance: Provenance,
 }
 
 impl Sdk {
@@ -390,13 +447,26 @@ impl Sdk {
     }
 }
 
-/// The verified index of build `commit`: the one kept when there is one, else fetched from
-/// `base` and checked against the release's signed checksums with `keys`, then kept.
-pub(super) fn index(base: &Base, commit: &str, keys: &[PublicKey]) -> Result<Sdk, Refusal> {
-    index_in(&root(), base, commit, keys)
+/// The verified index of build `commit` for a build of `provenance`: the one kept when there is
+/// one, else fetched from `base` and checked against the release's signed checksums with `keys`
+/// (an official build's), or the SHA-256 the signed mirror catalog in use lists for it (a
+/// catalog's), then kept.
+pub(super) fn index(
+    base: &Base,
+    commit: &str,
+    keys: &[PublicKey],
+    provenance: Provenance,
+) -> Result<Sdk, Refusal> {
+    index_in(&root(), base, commit, keys, provenance)
 }
 
-fn index_in(root: &Path, base: &Base, commit: &str, keys: &[PublicKey]) -> Result<Sdk, Refusal> {
+fn index_in(
+    root: &Path,
+    base: &Base,
+    commit: &str,
+    keys: &[PublicKey],
+    provenance: Provenance,
+) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     if !super::is_revision(commit) {
         return Err(Refusal::Refused {
@@ -404,34 +474,44 @@ fn index_in(root: &Path, base: &Base, commit: &str, keys: &[PublicKey]) -> Resul
             why: trf("{commit} is not a build id", &[("commit", commit)]),
         });
     }
-    let dir = root.join(commit);
+    let dir = root.join(provenance.keyed(commit));
     crate::native_cache::checked_tree(&crate::backend::build_dir(), &dir)
         .map_err(|error| Refusal::Cache(super::cache_error(error)))?;
     let kept = dir.join(INDEX);
     let tag = tag(commit);
-    // The SDK of a game build of ours: the signed mirror catalog gives its index's SHA-256. A later
-    // catalog may give it a newer index (another system's packages added), and the kept copy then
-    // gives way to it.
-    let listed = crate::mirror_catalog::digest(&tag, INDEX);
+    // The SDK of a game build of ours: the signed mirror catalog in use gives its index's
+    // SHA-256, and without that listing there is none to use, kept or not. A later catalog may
+    // give it a newer index (another system's packages added), and the kept copy then gives way.
+    // An official build's never asks the catalog.
+    let listed = match provenance {
+        Provenance::Official => None,
+        Provenance::Catalog => Some(crate::mirror_catalog::digest(&tag, INDEX).ok_or_else(
+            || Refusal::Refused {
+                build: build.clone(),
+                why: tr("Horizon's mirror catalog doesn't list its SDK now").to_owned(),
+            },
+        )?),
+    };
     if let Ok(bytes) = fs::read(&kept) {
         // Written only once verified: read as the same checks would, without the signature.
         if listed.as_ref().is_none_or(|l| *l == sha256(&bytes)) {
-            if let Ok(sdk) = checked(&bytes, commit, dir.clone()) {
+            if let Ok(sdk) = checked(&bytes, commit, dir.clone(), provenance) {
                 return Ok(sdk);
             }
         }
     }
     let read = |name: &str| {
-        base.small(&tag, name).map_err(|unread| match unread {
-            Unread::Offline => Refusal::Offline {
-                build: build.clone(),
-                bytes: None,
-            },
-            Unread::Failed(why) => Refusal::Refused {
-                build: build.clone(),
-                why,
-            },
-        })
+        base.small(&tag, name, provenance)
+            .map_err(|unread| match unread {
+                Unread::Offline => Refusal::Offline {
+                    build: build.clone(),
+                    bytes: None,
+                },
+                Unread::Failed(why) => Refusal::Refused {
+                    build: build.clone(),
+                    why,
+                },
+            })
     };
     // The index first: a build without one has no SDK, whatever else its release holds.
     let bytes = read(INDEX)?.ok_or_else(|| Refusal::NoSdk {
@@ -460,13 +540,18 @@ fn index_in(root: &Path, base: &Base, commit: &str, keys: &[PublicKey]) -> Resul
         }
     };
     horizon_release_sign::check(INDEX, &signed, &sha256(&bytes)).map_err(unsigned)?;
-    let sdk = checked(&bytes, commit, dir)?;
+    let sdk = checked(&bytes, commit, dir, provenance)?;
     write_whole(&kept, &bytes)?;
     Ok(sdk)
 }
 
 /// `bytes` read as build `commit`'s index, its toolchain this launcher's.
-fn checked(bytes: &[u8], commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
+fn checked(
+    bytes: &[u8],
+    commit: &str,
+    dir: PathBuf,
+    provenance: Provenance,
+) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     let index = Index::read(bytes, commit).map_err(|refusal| match refusal {
         sdk::Refusal::Schema(schema) => Refusal::UpdateLauncher {
@@ -506,6 +591,7 @@ fn checked(bytes: &[u8], commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
         index,
         sha256: sha256(bytes),
         dir,
+        provenance,
     })
 }
 
@@ -529,12 +615,13 @@ pub(super) fn surface(sdk: &Sdk, base: &Base) -> Result<mod_surface::Surface, Re
     let kept = sdk.dir.join(NAME);
     let listed = sdk.index.asset(NAME).map_err(|r| refused(r.to_string()))?;
     let bytes = match fs::read(&kept) {
-        // Kept only once verified; a size that changed since is fetched again.
-        Ok(bytes) if bytes.len() as u64 == listed.size => bytes,
+        // Kept only once verified, and used only while it is the one the index lists now (a
+        // catalog's newer listing may give the same size other bytes).
+        Ok(bytes) if sdk.index.verify(NAME, bytes.as_slice()).is_ok() => bytes,
         _ => {
             let tag = tag(sdk.commit());
             let body = base
-                .open(&tag, NAME)
+                .open(&tag, NAME, sdk.provenance)
                 .map_err(|unread| match unread {
                     Unread::Offline => Refusal::Offline {
                         build: build.clone(),
@@ -596,7 +683,8 @@ pub(super) fn slices(
         progress,
         stop,
     )?;
-    crate::storage::mark_used(&prebuilt.join(unit(sdk.commit(), host.target, side)))
+    let commit = sdk.provenance.keyed(sdk.commit());
+    crate::storage::mark_used(&prebuilt.join(unit(&commit, host.target, side)))
         .map_err(|error| Refusal::Cache(super::cache_error(error)))?;
     Ok(package)
 }
@@ -632,8 +720,11 @@ fn slices_in(
             sdk::Refusal::Missing(_) => Refusal::Host,
             other => refused(other.to_string()),
         })?;
-    let dir = prebuilt.join(unit(sdk.commit(), triple, side));
-    let package = Package::at(&dir);
+    let dir = prebuilt.join(unit(&sdk.provenance.keyed(sdk.commit()), triple, side));
+    let package = Package {
+        provenance: sdk.provenance,
+        ..Package::at(&dir)
+    };
     let folder = |kind: Kind| match kind {
         Kind::Runtime => Ok(package.runtime.clone()),
         Kind::Api => Ok(package.api.clone()),
@@ -768,7 +859,7 @@ fn fetch_into(
     let (archive, downloaded) = match base.local(&tag, name) {
         Some(path) => (path, None),
         None => {
-            let opened = base.open(&tag, name);
+            let opened = base.open(&tag, name, sdk.provenance);
             // A request that failed while Stop was pending ends as the stop, not as its error.
             if !matches!(opened, Ok(Some(_))) && stopped() {
                 return Err(Refusal::Cancelled);
@@ -922,10 +1013,21 @@ fn build_of_in(
             &[("version", version)],
         )));
     }
+    // A game build of ours names the commit the catalog in use lists for it; without that
+    // listing it has none, kept or not.
+    let listed = match Provenance::of(version) {
+        Provenance::Official => None,
+        Provenance::Catalog => {
+            Some(crate::mirror_catalog::build_commit(version).ok_or_else(|| {
+                refused(tr("Horizon's mirror catalog doesn't list it now").to_owned())
+            })?)
+        }
+    };
     let file = kept.join(version);
     if let Ok(text) = fs::read_to_string(&file) {
-        if super::is_revision(text.trim()) {
-            return Ok(text.trim().to_owned());
+        let text = text.trim();
+        if super::is_revision(text) && listed.as_deref().is_none_or(|l| l == text) {
+            return Ok(text.to_owned());
         }
     }
     // A build of a channel (a Nightly, or a snapshot installed by its tag) is read from its
@@ -975,7 +1077,7 @@ fn build_of_in(
     })?;
     let commit = build.commit;
     // A game build of ours is the commit the catalog lists for it, exactly.
-    if let Some(listed) = crate::mirror_catalog::build_commit(version) {
+    if let Some(listed) = listed {
         if commit != listed {
             return Err(refused(trf(
                 "its index names build {commit}, not {version}'s",
@@ -1004,17 +1106,19 @@ fn signed_game_index(
     channel: Option<horizon_release_sign::Channel>,
     keys: &[PublicKey],
 ) -> Result<Vec<u8>, Refusal> {
+    let provenance = Provenance::of(version);
     let read = |name: &str| {
-        base.small(tag, name).map_err(|unread| match unread {
-            Unread::Offline => Refusal::Offline {
-                build: version.to_owned(),
-                bytes: None,
-            },
-            Unread::Failed(why) => Refusal::Refused {
-                build: version.to_owned(),
-                why,
-            },
-        })
+        base.small(tag, name, provenance)
+            .map_err(|unread| match unread {
+                Unread::Offline => Refusal::Offline {
+                    build: version.to_owned(),
+                    bytes: None,
+                },
+                Unread::Failed(why) => Refusal::Refused {
+                    build: version.to_owned(),
+                    why,
+                },
+            })
     };
     let bytes = read(INDEX)?.ok_or_else(|| Refusal::NoSdk {
         build: version.to_owned(),
@@ -1023,8 +1127,13 @@ fn signed_game_index(
         build: version.to_owned(),
         why,
     };
-    // A game build of ours: the signed mirror catalog gives its copy of the index's SHA-256.
-    if let Some(listed) = crate::mirror_catalog::digest(tag, INDEX) {
+    // A game build of ours: the signed mirror catalog gives its copy of the index's SHA-256. An
+    // official build's never asks the catalog.
+    let listed = match Provenance::of(version) {
+        Provenance::Official => None,
+        Provenance::Catalog => crate::mirror_catalog::digest(tag, INDEX),
+    };
+    if let Some(listed) = listed {
         horizon_release_sign::check(INDEX, &listed, &sha256(&bytes)).map_err(unsigned)?;
         return Ok(bytes);
     }

@@ -160,9 +160,10 @@ pub(super) fn build(
     rlibs: &HashMap<&str, PathBuf>,
     crates: &HashMap<&str, String>,
     sdk: &Identity,
+    provenance: super::sdk_cache::Provenance,
     rustc: impl Fn(&str) -> std::process::Command,
 ) -> Result<Option<Patch>, String> {
-    let Some(prepared) = prepare(rust, game, out, projects, sdk)? else {
+    let Some(prepared) = prepare(rust, game, out, projects, sdk, provenance)? else {
         return Ok(None);
     };
     // The patched crates, against the prebuilt game and the mods.
@@ -455,6 +456,7 @@ pub(super) fn prepare<'a>(
     out: &Path,
     projects: &[api::Project<'a>],
     sdk: &Identity,
+    provenance: super::sdk_cache::Provenance,
 ) -> Result<Option<Prepared<'a>>, String> {
     let bundles: Vec<&Bundle> = projects
         .iter()
@@ -493,9 +495,9 @@ pub(super) fn prepare<'a>(
     let tool = if rows.is_empty() {
         None
     } else {
-        Some(super::mixins_patch::tool(rust, &|_| {})?)
+        Some(super::mixins_patch::tool(rust, provenance, &|_| {})?)
     };
-    let source = super::source_until(sdk.commit(), &super::check_cancelled)?;
+    let source = super::source_until(sdk.commit(), provenance, &super::check_cancelled)?;
     let started = std::time::Instant::now();
     let index = function_index(game, sdk.commit())?;
     check_overwrite_fingerprints(&bundles, &index)?;

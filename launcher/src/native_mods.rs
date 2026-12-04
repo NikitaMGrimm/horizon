@@ -1602,28 +1602,65 @@ fn read_lock(dir: &Path) -> Result<String, String> {
 }
 
 fn source(revision: &str) -> Result<PathBuf, String> {
-    source_until(revision, &|| Ok(()))
+    source_until(revision, sdk_cache::Provenance::Official, &|| Ok(()))
 }
 
 /// [`source`] that asks `stop` before the download and for each file unpacked (a build passes
 /// [`check_cancelled`]; internals sync, outside a build, never stops).
-fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result<PathBuf, String> {
-    let dir = root().join("source").join(revision);
-    if dir.join(".horizon-revision").is_file() {
-        crate::storage::mark_used(&dir).map_err(cache_error)?;
-        return Ok(dir);
-    }
+/// The source is kept apart by `provenance` ([`sdk_cache::Provenance`]): an official build's is
+/// read from GitHub or the built-in table, never a catalog's object.
+fn source_until(
+    revision: &str,
+    provenance: sdk_cache::Provenance,
+    stop: &dyn Fn() -> Result<(), String>,
+) -> Result<PathBuf, String> {
     let archive = format!(
         "https://codeload.github.com/{}/tar.gz/{revision}",
         horizon_platform::mod_package::index::native::PREBUILT_REPO
     );
-    let partial = root().join("source").join(format!(".{revision}.partial"));
-    let top = unpack_archive_until(&archive, &partial, u64::MAX, stop)?;
+    let catalog = provenance == sdk_cache::Provenance::Catalog;
+    // A build of ours: what the catalog in use lists for the archive now (nothing when it lists
+    // none); the tree kept from another listing is done with.
+    let listed = match catalog {
+        true => crate::mirror_catalog::object_sha256(&archive).unwrap_or_default(),
+        false => String::new(),
+    };
+    let dir = kept_source(
+        &root().join("source"),
+        &provenance.keyed(revision),
+        revision,
+        &listed,
+        |partial| unpack_archive_as(&archive, partial, u64::MAX, catalog, stop),
+    )?;
+    crate::storage::mark_used(&dir).map_err(cache_error)?;
+    Ok(dir)
+}
+
+/// The source tree `name` under `sources`, of `revision`: the one kept when it was made from the
+/// catalog listing `listed` (an object's SHA-256; empty for none), else unpacked anew by `unpack`
+/// into the partial folder it is given, which returns the tree's top folder.
+fn kept_source(
+    sources: &Path,
+    name: &str,
+    revision: &str,
+    listed: &str,
+    unpack: impl FnOnce(&Path) -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    const LISTED: &str = ".horizon-listed";
+    let dir = sources.join(name);
+    let made_from = fs::read_to_string(dir.join(LISTED)).unwrap_or_default();
+    if dir.join(".horizon-revision").is_file() && made_from == listed {
+        return Ok(dir);
+    }
+    let partial = sources.join(format!(".{name}.partial"));
+    let top = unpack(&partial)?;
     fs::write(top.join(".horizon-revision"), revision).map_err(|e| e.to_string())?;
+    if !listed.is_empty() {
+        fs::write(top.join(LISTED), listed).map_err(|e| e.to_string())?;
+    }
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&top, &dir).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&partial);
-    crate::storage::mark_used(&dir).map_err(cache_error)?;
     Ok(dir)
 }
 
@@ -1670,11 +1707,28 @@ pub(super) fn unpack_archive_until(
     limit: u64,
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<PathBuf, String> {
+    unpack_archive_as(url, partial, limit, true, stop)
+}
+
+/// [`unpack_archive_until`], from GitHub or the built-in table only unless `catalog` (a game build
+/// of ours) lets the signed mirror catalog's objects serve it too.
+fn unpack_archive_as(
+    url: &str,
+    partial: &Path,
+    limit: u64,
+    catalog: bool,
+    stop: &dyn Fn() -> Result<(), String>,
+) -> Result<PathBuf, String> {
     use std::io::Read;
     stop()?;
     let _ = fs::remove_dir_all(partial);
     fs::create_dir_all(partial).map_err(|e| e.to_string())?;
-    let unpacked = backend::get_or_frozen(url).and_then(|body| {
+    let body = if catalog {
+        backend::get_or_frozen(url)
+    } else {
+        backend::get_or_built_in(url)
+    };
+    let unpacked = body.and_then(|body| {
         let reader = flate2::read::GzDecoder::new(body).take(limit);
         unpack_source(reader, partial, stop)
     });
@@ -2182,7 +2236,11 @@ fn pipeline(
         None
     } else {
         check_cancelled()?;
-        Some(sdk_cache::index(&sdk_base, &revision, &keys).map_err(refused_unless_stopped)?)
+        let provenance = sdk_cache::Provenance::of(origin);
+        Some(
+            sdk_cache::index(&sdk_base, &revision, &keys, provenance)
+                .map_err(refused_unless_stopped)?,
+        )
     };
     let mut fitted: Vec<String> = Vec::new();
     if let Some(sdk) = &sdk {
@@ -2351,7 +2409,8 @@ fn pipeline(
                     Some(sdk) => sdk,
                     None => {
                         check_cancelled()?;
-                        fetched = sdk_cache::index(&sdk_base, &revision, &keys)
+                        let provenance = sdk_cache::Provenance::of(origin);
+                        fetched = sdk_cache::index(&sdk_base, &revision, &keys, provenance)
                             .map_err(refused_unless_stopped)?;
                         &fetched
                     }
@@ -2982,6 +3041,33 @@ fn carried_over(name: &std::ffi::OsStr, target: Target) -> bool {
 mod tests {
 
     use super::*;
+
+    /// A source tree kept from one catalog listing is used while that listing stands, and
+    /// unpacked anew once the catalog lists other bytes or none.
+    #[test]
+    fn a_kept_source_from_another_listing_is_unpacked_again() {
+        let sources = tempfile::tempdir().unwrap();
+        let unpacked = std::cell::Cell::new(0);
+        let unpack = |partial: &Path| {
+            unpacked.set(unpacked.get() + 1);
+            let top = partial.join("horizon-x");
+            fs::create_dir_all(&top).unwrap();
+            fs::write(top.join("lib.rs"), unpacked.get().to_string()).unwrap();
+            Ok(top)
+        };
+        let take = |listed: &str| kept_source(sources.path(), "x-mirror", "x", listed, unpack);
+        let first = take("a").unwrap();
+        assert_eq!(take("a").unwrap(), first);
+        assert_eq!(unpacked.get(), 1);
+        take("b").unwrap();
+        assert_eq!(unpacked.get(), 2);
+        take("").unwrap();
+        assert_eq!(unpacked.get(), 3);
+        assert_eq!(fs::read_to_string(first.join("lib.rs")).unwrap(), "3");
+        // An official tree (no listing) is kept as before.
+        take("").unwrap();
+        assert_eq!(unpacked.get(), 3);
+    }
 
     #[test]
     fn nothing_to_build_says_so() {

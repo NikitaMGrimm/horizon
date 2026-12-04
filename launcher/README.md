@@ -388,8 +388,13 @@ without a launcher rebuild:
 - **Signature:** `catalog.json` at the mirror's root counts only when `catalog.json.sig` holds a
   signature over `horizon mirror catalog v1\n` and its bytes by a mirror key, the same list that
   signs mirror launchers. A release or launcher signature never passes for it, nor the reverse.
-- **Seq:** its `seq` only rises. The last catalog taken is kept in the launcher's data folder
-  (`mirror-catalog/`), and an older one, or the same seq with other bytes, is refused.
+- **Seq:** its `seq` only rises. A catalog is used only once its seq, its SHA-256 and its bytes
+  are committed together in the launcher's data folder (`mirror-catalog/`, under a lock; no lock,
+  no catalog). An older one, or the same seq with other bytes, is refused, even after its key is
+  taken off the list. A record there that can't be read or doesn't parse refuses every catalog
+  until it is removed.
+- **What it offers:** our game builds are offered only from the catalog in use, never from the
+  release list the mirror serves.
 - **What every file must be:** each is listed with its relative path, size and SHA-256. A read stops
   at the listed size and is refused unless the SHA-256 holds. A game build's, SDK's or tool's
   files are checked against those instead of a release signature. Nothing unlisted is ever asked
@@ -398,11 +403,16 @@ without a launcher rebuild:
   - no built-in tag, no build dated 2026-11-22 or earlier, one build per date;
   - no built-in path with other bytes;
   - the registry's index is the only built-in address it may give newer bytes. Once it does, the
-    built-in copy is never the fallback, so the newer index's takedowns hold.
+    built-in copy is never the fallback, so the newer index's takedowns hold. While the index it
+    names can't be read, nothing from the registry is installed or turned on.
+- **Native builds:** a catalog's SDK, mixins tool and source serve only our game builds, and only
+  while the catalog in use lists them. They are kept apart (`-mirror` folders); an official build
+  never uses them.
 - **Only through the gate:** read and used only while the gate is open (`release_mirror::gate_open`,
   the one place that rule lives).
 - **Tools:** `horizon-launcher mirror-catalog` shows the catalog in use, and `--verify` checks a
-  staged one. The publishing tools and their runbook are in `tools/mirror/`.
+  staged one. The publishing tools and their runbook are in `tools/mirror/`. They build each
+  catalog on the signer's own record of the last one published, never on the mirror's copy.
 
 It also updates itself from GitHub releases tagged `launcher@X.Y.Z` (the game's are `nightly`, and
 `vX.Y.Z` before 2026-10-28; neither is ever taken for the other). Before 0.2 they were `launcher-vX.Y.Z` and `vYYYY.MM.DD`:

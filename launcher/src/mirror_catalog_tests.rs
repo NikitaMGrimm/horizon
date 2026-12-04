@@ -13,6 +13,8 @@ const INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json"
 type Change = Box<dyn Fn(&mut serde_json::Value)>;
 /// Signature lines for a catalog's bytes.
 type Signer<'a> = Box<dyn Fn(&[u8]) -> String + 'a>;
+/// One way to break a file.
+type Break<'a> = &'a dyn Fn(&Path);
 
 fn sha(bytes: &[u8]) -> String {
     sha256_hex(bytes)
@@ -309,7 +311,7 @@ fn the_seq_only_rises_and_a_refused_catalog_leaves_the_kept_one() {
     // Nothing kept, the mirror's seq 5: taken and kept.
     let (taken, why) = load_from(&served(5, &good));
     assert_eq!((taken.unwrap().catalog.seq, why), (5, None));
-    assert_eq!(read_seq(&dir), 5);
+    assert_eq!(read_mark(&dir).unwrap().unwrap().0, 5);
     // Seq 4, signed: older, refused; the kept 5 stands.
     let (taken, why) = load_from(&served(4, &good));
     assert_eq!(taken.unwrap().catalog.seq, 5);
@@ -346,20 +348,24 @@ fn the_seq_only_rises_and_a_refused_catalog_leaves_the_kept_one() {
             "{what}"
         );
     }
-    assert_eq!(read_seq(&dir), 5);
+    assert_eq!(read_mark(&dir).unwrap().unwrap().0, 5);
     // The mirror has none (404): the kept one.
     let (taken, why) = load_from(&mirror(vec![]));
     assert_eq!((taken.unwrap().catalog.seq, why), (5, None));
     // Seq 6: taken; and the seq survives the kept catalog being deleted.
     let (taken, _) = load_from(&served(6, &good));
     assert_eq!(taken.unwrap().catalog.seq, 6);
-    std::fs::remove_file(dir.join(FILE)).unwrap();
+    std::fs::remove_file(generation(&dir, &read_mark(&dir).unwrap().unwrap().1).0).unwrap();
     let (taken, why) = load_from(&served(5, &good));
     assert!(taken.is_none());
     assert!(why.unwrap().contains("older than 6"));
     // A kept catalog whose bytes were changed on disk is not used.
     load_from(&served(7, &good));
-    std::fs::write(dir.join(FILE), bytes(&catalog(8))).unwrap();
+    std::fs::write(
+        generation(&dir, &read_mark(&dir).unwrap().unwrap().1).0,
+        bytes(&catalog(8)),
+    )
+    .unwrap();
     let (taken, _) = load_from(&mirror(vec![]));
     assert!(taken.is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -575,6 +581,391 @@ fn a_catalog_in_use_gives_the_index_its_bytes_and_never_falls_back_to_the_built_
     assert_eq!(build_commit(BUILD).as_deref(), Some(COMMIT));
     IN_TEST.with(|c| *c.borrow_mut() = None);
     assert_eq!(digest(BUILD, GAME), None);
+}
+
+/// A mirror serving `value` signed by `key`.
+fn signed_mirror(
+    value: &serde_json::Value,
+    key: &SigningKey,
+) -> impl Fn(&str, u64) -> Result<Option<Vec<u8>>, String> {
+    let body = bytes(value);
+    let sig = key.sign_bytes(&message(&body)).into_bytes();
+    mirror(vec![(FILE, body), (SIGNATURE, sig)])
+}
+
+#[test]
+fn a_catalog_is_used_only_once_it_is_committed() {
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("commit");
+    let (taken, _) = load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(5), &key),
+    );
+    assert_eq!(taken.unwrap().catalog.seq, 5);
+    // The commit of seq 6 is cut short at its last step: its copy is written, but it is not taken,
+    // and the commit is still 5's.
+    let cut: &Put = &|path, data| {
+        if path.ends_with(COMMITTED) {
+            return Err(std::io::Error::other("cut short"));
+        }
+        write_durable(path, data)
+    };
+    let (taken, why) = load_with(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(6), &key),
+        cut,
+    );
+    assert_eq!(taken.unwrap().catalog.seq, 5);
+    assert!(why.unwrap().contains("couldn't be kept"));
+    assert_eq!(read_mark(&dir).unwrap().unwrap().0, 5);
+    // A launcher stopped after writing a copy (seq 7's) but before its commit: still 5.
+    let seven = bytes(&catalog(7));
+    let (file, sig) = generation(&dir, &sha(&seven));
+    std::fs::write(&file, &seven).unwrap();
+    std::fs::write(&sig, key.sign_bytes(&message(&seven))).unwrap();
+    let (taken, why) = load("https://m.test", &dir, &keys, &floor(), &mirror(vec![]));
+    assert_eq!((taken.unwrap().catalog.seq, why), (5, None));
+    // Without the lock (its file can't be opened), nothing is taken either.
+    let locked = store("commit-lock");
+    std::fs::create_dir_all(locked.join(".lock")).unwrap();
+    let (taken, why) = load(
+        "https://m.test",
+        &locked,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(6), &key),
+    );
+    assert!(taken.is_none());
+    assert!(why.unwrap().contains("couldn't be kept"));
+    assert_eq!(read_mark(&locked), Ok(None));
+    // Seq 8, written whole: taken, and the earlier copies are gone.
+    let (taken, why) = load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(8), &key),
+    );
+    assert_eq!((taken.unwrap().catalog.seq, why), (8, None));
+    let copies = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("catalog-")
+        })
+        .count();
+    assert_eq!(copies, 2, "seq 8's copy and its signature");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&locked);
+}
+
+/// Two launchers reading two mirrors with a seq 7 each, other bytes, at once: one commit holds, and
+/// both end with it.
+#[test]
+fn two_launchers_taking_one_seq_at_once_keep_one() {
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("race");
+    let mut other = catalog(7);
+    other["issued_at"] = "2026-12-04T00:00:00Z".into();
+    let mirrors = [
+        signed_mirror(&catalog(7), &key),
+        signed_mirror(&other, &key),
+    ];
+    for _ in 0..20 {
+        let _ = std::fs::remove_dir_all(&dir);
+        let start = std::sync::Barrier::new(2);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let runs: Vec<_> = mirrors
+                .iter()
+                .map(|m| {
+                    let (dir, start, keys) = (&dir, &start, &keys);
+                    scope.spawn(move || {
+                        start.wait();
+                        load("https://m.test", dir, keys, &floor(), m)
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let mark = read_mark(&dir).unwrap().unwrap();
+        let refused = results.iter().filter(|(_, why)| why.is_some()).count();
+        assert_eq!(refused, 1, "{results:?}");
+        for (taken, _) in &results {
+            assert_eq!(taken.as_ref().unwrap().mark(), mark);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A key taken off the list: the catalog it signed is no longer used, and its seq stays taken, so
+/// no other catalog of that seq is.
+#[test]
+fn a_key_taken_off_the_list_leaves_its_seq_taken() {
+    let (old, _) = SigningKey::generate().unwrap();
+    let (new, _) = SigningKey::generate().unwrap();
+    let dir = store("key-removed");
+    let (taken, _) = load(
+        "https://m.test",
+        &dir,
+        &[old.public(), new.public()],
+        &floor(),
+        &signed_mirror(&catalog(5), &old),
+    );
+    assert_eq!(taken.unwrap().catalog.seq, 5);
+    // A launcher that knows only the new key.
+    let keys = [new.public()];
+    let (taken, why) = load("https://m.test", &dir, &keys, &floor(), &mirror(vec![]));
+    assert_eq!((taken, why), (None, None));
+    let mut other = catalog(5);
+    other["issued_at"] = "2026-12-04T00:00:00Z".into();
+    let (taken, why) = load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&other, &new),
+    );
+    assert!(taken.is_none());
+    assert!(why.unwrap().contains("taken with other bytes"));
+    // The same seq 5 bytes, signed by the new key too: they are the commit, so they are used.
+    let (taken, why) = load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(5), &new),
+    );
+    assert_eq!((taken.unwrap().catalog.seq, why), (5, None));
+    let (taken, why) = load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(6), &new),
+    );
+    assert_eq!((taken.unwrap().catalog.seq, why), (6, None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The gate shuts while a slow read of the mirror is in flight: what it read is not handed out,
+/// nor to a caller that waited for it.
+#[test]
+fn a_catalog_is_never_handed_out_once_the_gate_shuts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("gate");
+    let state = State::new();
+    let open = AtomicBool::new(true);
+    let gate = || open.load(Ordering::SeqCst);
+    let (in_read, read_started) = std::sync::mpsc::channel();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let finished = Mutex::new(finished);
+    let read = || {
+        in_read.send(()).unwrap();
+        finished.lock().unwrap().recv().unwrap();
+        let served = signed_mirror(&catalog(3), &key);
+        load("https://m.test", &dir, &keys, &floor(), &served)
+    };
+    let again = || -> (Option<Loaded>, Option<String>) { panic!("read twice") };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| current_in(&state, &dir, &gate, &read));
+        read_started.recv().unwrap();
+        let waiting = scope.spawn(|| current_in(&state, &dir, &gate, &again));
+        // GitHub shows Horizon again while the read is in flight.
+        std::thread::sleep(Duration::from_millis(50));
+        open.store(false, Ordering::SeqCst);
+        finish.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), None);
+        assert_eq!(waiting.join().unwrap(), None);
+    });
+    // The gate opens again: the catalog read is used.
+    open.store(true, Ordering::SeqCst);
+    let got = current_in(&state, &dir, &gate, &again);
+    assert_eq!(got.unwrap().catalog.seq, 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The moment before the game starts (`browser::horizon::before_play`) reads the catalog held
+/// ([`held`]) and the gate as remembered (`release_mirror::gate_remembered`). With a read of the
+/// mirror and a visibility probe both in flight, neither waits on the network.
+#[test]
+fn the_pre_play_lookup_never_waits_on_a_refresh_in_flight() {
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("pre-play");
+    load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(5), &key),
+    );
+    let state = State::new();
+    let visibility = release_mirror::Visibility::new();
+    let start = Instant::now();
+    visibility.ask(start, false, || Some(true));
+    let (started, in_flight) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let wait = || {
+        started.send(()).unwrap();
+        released.lock().unwrap().recv().unwrap();
+    };
+    std::thread::scope(|scope| {
+        // A refresh of the catalog: the gate open, the mirror slow to answer.
+        scope.spawn(|| {
+            current_in(&state, &dir, &|| true, &|| {
+                wait();
+                (None, None)
+            })
+        });
+        // A visibility probe made afresh, GitHub slow to answer.
+        scope.spawn(|| {
+            visibility.ask(start, true, || {
+                wait();
+                Some(true)
+            })
+        });
+        in_flight.recv().unwrap();
+        in_flight.recv().unwrap();
+        let (said, heard) = std::sync::mpsc::channel();
+        let (state, dir, keys, visibility) = (&state, &dir, &keys, &visibility);
+        scope.spawn(move || {
+            let catalog = held_in(state, dir, "https://m.test", keys, &floor());
+            let gate = visibility.believed(start);
+            said.send((catalog.map(|c| c.catalog.seq), gate)).unwrap();
+        });
+        let got = heard.recv_timeout(Duration::from_secs(5));
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        assert_eq!(
+            got.expect("the pre-play lookup waited on the network"),
+            (Some(5), Some(true))
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release list from GitHub, Kira's mirror or a saved copy that names tags of our builds' form
+/// (one below the floor, one no catalog lists, one the catalog lists with other fields): only the
+/// active catalog's builds are offered, as it lists them; with no catalog, none.
+#[test]
+fn only_the_catalog_in_use_offers_our_builds() {
+    let crafted = |tag: &str| {
+        serde_json::json!({"tag_name": tag, "name": "crafted", "draft": false, "prerelease": false,
+                           "published_at": "2026-12-05T00:00:00Z",
+                           "assets": [{"name": GAME, "size": 1}]})
+    };
+    let list = serde_json::json!([
+        {"tag_name": "nightly", "name": "Nightly 2026-11-22 · f1bb66f", "draft": false,
+         "prerelease": false, "assets": []},
+        crafted("nightly-2026-11-20-f1bb66f-mirror.1"),
+        crafted("nightly-2026-12-05-abcdef1-mirror.1"),
+        crafted(BUILD),
+    ]);
+    let tags = |list: &serde_json::Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["tag_name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let l = loaded();
+    let offered_now = offered(&list, Some(&l));
+    assert_eq!(tags(&offered_now), ["nightly", BUILD]);
+    let build = &offered_now[1];
+    assert_eq!(
+        build["name"],
+        "Nightly 2026-12-03 · 8c40222 (mirror build 1)"
+    );
+    assert_eq!(build["assets"][0]["size"], ARCHIVE.len());
+    assert_eq!(tags(&offered(&list, None)), ["nightly"]);
+}
+
+/// A record of the last commit that is garbled, empty or can't be read is never a first run: no
+/// catalog is taken (an older one would undo a takedown), the kept one isn't used, and the record
+/// is left as it is.
+#[test]
+fn an_unreadable_or_garbled_record_is_never_a_first_run() {
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let garble = |p: &Path| std::fs::write(p, "seq five\n").unwrap();
+    let empty = |p: &Path| std::fs::write(p, "").unwrap();
+    let unreadable = |p: &Path| {
+        std::fs::remove_file(p).unwrap();
+        std::fs::create_dir(p).unwrap();
+    };
+    let breaks: [(&str, Break); 3] = [
+        ("garbled", &garble),
+        ("empty", &empty),
+        ("unreadable", &unreadable),
+    ];
+    let (older, newer, none) = (
+        signed_mirror(&catalog(3), &key),
+        signed_mirror(&catalog(6), &key),
+        mirror(vec![]),
+    );
+    let mirrors: [&Fetch; 3] = [&older, &newer, &none];
+    for (what, break_it) in breaks {
+        let dir = store(&format!("record-{what}"));
+        let (taken, _) = load(
+            "https://m.test",
+            &dir,
+            &keys,
+            &floor(),
+            &signed_mirror(&catalog(5), &key),
+        );
+        assert_eq!(taken.unwrap().catalog.seq, 5);
+        break_it(&dir.join(COMMITTED));
+        for fetch in mirrors {
+            let (taken, why) = load("https://m.test", &dir, &keys, &floor(), fetch);
+            assert!(taken.is_none(), "{what}");
+            assert!(why.unwrap().contains("can't be read"), "{what}");
+        }
+        let held = held_in(&State::new(), &dir, "https://m.test", &keys, &floor());
+        assert!(held.is_none(), "{what}");
+        assert!(read_mark(&dir).is_err(), "{what}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Another launcher commits seq 6, deleting seq 5's copy, between this one's read of the record
+/// (5's) and of the copy: the read follows the new record instead of finding no catalog.
+#[test]
+fn a_kept_read_while_another_launcher_commits_reads_the_new_one() {
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("cleanup");
+    let (taken, _) = load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(5), &key),
+    );
+    assert_eq!(taken.unwrap().catalog.seq, 5);
+    let six = bytes(&catalog(6));
+    let sig = key.sign_bytes(&message(&six));
+    let mark = (6, sha(&six));
+    let first = std::cell::Cell::new(true);
+    let read = |path: &Path| {
+        if first.replace(false) {
+            commit(&dir, &six, &sig, &mark, &write_durable).unwrap();
+        }
+        std::fs::read(path)
+    };
+    let kept = read_kept_with(&dir, &keys, &floor(), "https://m.test", &read).unwrap();
+    assert_eq!(kept.unwrap().catalog.seq, 6);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A launcher built while the catalog is switched off takes none: one put in use is ignored, and

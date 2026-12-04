@@ -2749,17 +2749,12 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             let id = horizon::mod_id(&e)
                 .filter(|_| e.kind == Kind::Mod)
                 .ok_or_else(|| format!("{} isn't a mod: only mods turn on and off.", e.title))?;
-            if on {
-                if let Some(r) = horizon::index()
-                    .ok()
-                    .filter(|_| e.source == SourceId::Horizon)
-                    .and_then(|i| {
-                        i.revoked(&e.project, e.checksum.trim_start_matches("SHA-256:"))
-                            .cloned()
-                    })
-                {
-                    return Err(format!("{} was taken down: {}", e.title, r.reason));
-                }
+            if on && e.source == SourceId::Horizon {
+                horizon::may_turn_on(
+                    &e.title,
+                    &e.project,
+                    e.checksum.trim_start_matches("SHA-256:"),
+                )?;
             }
             horizon_launcher::browser::java::set_enabled(&home, id, on)?;
             println!("{} is {}.", e.title, if on { "on" } else { "off" });

@@ -953,12 +953,14 @@ impl Launcher {
             self.pending_consent = Some(PendingConsent::Toggle(e.clone()));
             return;
         }
-        let revoked = horizon::known_index().and_then(|index| {
-            let hash = e.checksum.trim_start_matches("SHA-256:");
-            index.revoked(&e.project, hash).map(|r| r.reason.clone())
-        });
-        self.mods.message = Some(match revoked.filter(|_| on) {
-            Some(reason) => Err(format!("{} was taken down: {reason}", e.title)),
+        let refused = (on && e.source == SourceId::Horizon)
+            .then(|| {
+                let hash = e.checksum.trim_start_matches("SHA-256:");
+                horizon::may_turn_on_known(&e.title, &e.project, hash).err()
+            })
+            .flatten();
+        self.mods.message = Some(match refused {
+            Some(why) => Err(why),
             None => java::set_enabled(&home, id, on).map(|()| {
                 format!(
                     "{} is {}. The game reads this when it starts.",

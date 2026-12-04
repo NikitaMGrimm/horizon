@@ -56,8 +56,12 @@ pub fn local() -> bool {
     !location().starts_with("https://")
 }
 
-/// The index read last in this run: when, the index, and whether it is the mirror's copy.
-static LOADED: Mutex<Option<(Instant, Arc<Index>, bool)>> = Mutex::new(None);
+/// An index read in this run: when, the index, whether it is the mirror's copy, and the SHA-256 of
+/// its text.
+type IndexRead = (Instant, Arc<Index>, bool, String);
+
+/// The index read last in this run.
+static LOADED: Mutex<Option<IndexRead>> = Mutex::new(None);
 
 /// The index read last in this run, without asking the network: for what must not wait.
 pub fn known_index() -> Option<Arc<Index>> {
@@ -65,7 +69,60 @@ pub fn known_index() -> Option<Arc<Index>> {
         .lock()
         .unwrap()
         .as_ref()
-        .map(|(_, index, _)| index.clone())
+        .map(|(_, index, _, _)| index.clone())
+}
+
+/// The SHA-256 the signed mirror catalog gives the registry's index: then that index exactly is the
+/// one installs and turning mods on use, so a takedown it carries can't be dodged by withholding it
+/// ([`crate::mirror_catalog`]). Only GitHub known to show Horizon lifts it ([`bound_by`]).
+fn bound() -> Option<String> {
+    bound_by(
+        crate::release_mirror::gate_known(),
+        crate::mirror_catalog::record_unreadable,
+        || crate::mirror_catalog::object_sha256(&location()),
+        held_digest,
+    )
+}
+
+/// [`bound`] by the catalog already held, never the network: for what must not wait.
+fn bound_held() -> Option<String> {
+    bound_by(
+        crate::release_mirror::gate_remembered(),
+        crate::mirror_catalog::record_unreadable,
+        held_digest,
+        held_digest,
+    )
+}
+
+/// What [`bound_by`] binds the index to while the record of the catalog taken last can't be read:
+/// no index has it, so nothing from the registry is used then.
+const UNREADABLE: &str = "unreadable";
+
+/// The index's digest by the gate (`gate`: open, shut, or None when GitHub couldn't be asked): the
+/// catalog in use's (`current`) while it is open; none once GitHub is known to show Horizon; and
+/// while that can't be told, the last catalog taken's (`held`), so a GitHub that doesn't answer
+/// never turns the registry back to an older index. Unless GitHub shows Horizon, a record of the
+/// last catalog that can't be read (`unreadable`) binds it to no index, as it refuses every
+/// catalog.
+fn bound_by(
+    gate: Option<bool>,
+    unreadable: impl FnOnce() -> bool,
+    current: impl FnOnce() -> Option<String>,
+    held: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match gate {
+        Some(false) => None,
+        _ if unreadable() => Some(UNREADABLE.to_owned()),
+        Some(true) => current(),
+        None => held(),
+    }
+}
+
+/// The index's digest in the catalog already held (in memory or committed on disk).
+fn held_digest() -> Option<String> {
+    crate::mirror_catalog::held()?
+        .object(&location())
+        .map(|l| l.sha256)
 }
 
 /// Whether the registry's project `id` is a native mod, by the index already read (never the
@@ -111,36 +168,160 @@ pub fn github_stars(id: &str) -> Option<u64> {
 }
 
 /// The index: the one fetched in the last ten minutes, else fetched again (and kept in the game
-/// folder), else the copy kept last time.
+/// folder), else the copy kept last time. While the signed mirror catalog in use names the index
+/// ([`bound`]), only that one, read now or kept, in memory or on disk: without it, an error, and
+/// nothing from the registry is installed or turned on.
 pub fn index() -> Result<Arc<Index>, String> {
-    let loaded = LOADED.lock().unwrap().clone();
-    if let Some((at, index, mirrored)) = loaded {
+    index_bound(bound())
+}
+
+/// [`index`] with what it reads given: the index read last (`loaded`), the game folder, the
+/// catalog's digest for it (`bound`), the fetch, the built-in table's entry and the gate.
+fn index_with(
+    loaded: &Mutex<Option<IndexRead>>,
+    game: &Path,
+    bound: Option<String>,
+    fetch: impl FnOnce() -> Result<(Index, String, Option<String>), String>,
+    compiled: impl FnOnce() -> Option<String>,
+    hidden: impl Fn() -> Option<bool>,
+) -> Result<Arc<Index>, String> {
+    if bound.as_deref() == Some(UNREADABLE) {
+        return Err(withheld(tr(
+            "the record of the catalog taken last can't be read",
+        )));
+    }
+    let held = loaded.lock().unwrap().clone();
+    if let Some((at, index, mirrored, digest)) = held {
         let mirror_on = crate::release_mirror::base().is_some();
-        if loaded_holds(
-            at.elapsed(),
-            mirrored,
-            mirror_on,
-            crate::release_mirror::gate_known,
-        ) {
+        let fits = bound.as_ref().is_none_or(|b| *b == digest);
+        if fits && loaded_holds(at.elapsed(), mirrored, mirror_on, &hidden) {
             return Ok(index);
         }
     }
-    let game = crate::backend::game_home();
-    let (index, mirrored) = match fetch_index() {
+    let (index, mirrored, digest) = match fetch() {
         Ok((index, text, mirrored)) => {
-            keep(&game, &text, mirrored.is_some());
-            (index, mirrored.is_some())
+            let mirror = mirrored.is_some();
+            let digest =
+                mirrored.unwrap_or_else(|| horizon_release_sign::sha256_hex(text.as_bytes()));
+            match &bound {
+                // Some other index than the one named (GitHub's, while the gate can't be told):
+                // neither kept, which would drop the named copy, nor used; the named one kept
+                // stands in, else nothing.
+                Some(bound) if *bound != digest => {
+                    kept_exact(game, bound).ok_or_else(|| withheld(tr("another index was read")))?
+                }
+                _ => {
+                    keep(game, &text, mirror);
+                    (index, mirror, digest)
+                }
+            }
         }
-        Err(e) => kept_index(
-            &game,
-            kept_table().as_deref(),
-            crate::release_mirror::gate_known,
-        )
-        .ok_or(e)?,
+        Err(e) => match &bound {
+            Some(bound) => kept_exact(game, bound).ok_or_else(|| withheld(&e))?,
+            None => kept_index(game, compiled().as_deref(), hidden).ok_or(e)?,
+        },
     };
     let index = Arc::new(index);
-    *LOADED.lock().unwrap() = Some((Instant::now(), index.clone(), mirrored));
+    *loaded.lock().unwrap() = Some((Instant::now(), index.clone(), mirrored, digest));
     Ok(index)
+}
+
+/// Why nothing from the registry is installed or turned on while the index the catalog names
+/// can't be read (`why`).
+fn withheld(why: &str) -> String {
+    trf(
+        "The mod registry's index that Horizon's mirror catalog names isn't available ({why}), so \
+         nothing from the registry is installed or turned on until it is. Try again in a few \
+         minutes.",
+        &[("why", why)],
+    )
+}
+
+/// The copy kept in the game folder `game` (the mirror's, else GitHub's) whose text has the
+/// SHA-256 `digest`, whether it came from the mirror, and that digest.
+fn kept_exact(game: &Path, digest: &str) -> Option<(Index, bool, String)> {
+    [(MIRROR_CACHE, true), (CACHE, false)]
+        .into_iter()
+        .find_map(|(name, mirrored)| {
+            let kept = read_kept(&game.join(name))?;
+            (horizon_release_sign::sha256_hex(kept.text.as_bytes()) == digest)
+                .then(|| parsed(kept.text).ok())
+                .flatten()
+                .map(|(index, _)| (index, mirrored, digest.to_owned()))
+        })
+}
+
+/// Whether the registry's file `project` (`sha256`), shown as `title`, may be turned on: not taken
+/// down by the index in use. While the signed mirror catalog names the index, that index must be
+/// at hand, else nothing from the registry is turned on.
+pub fn may_turn_on(title: &str, project: &str, sha256: &str) -> Result<(), String> {
+    may_turn_on_with(bound(), index_bound, title, project, sha256)
+}
+
+/// [`may_turn_on`] with the catalog's digest for the index (`bound`) and the index read by it
+/// (`index`) given.
+fn may_turn_on_with(
+    bound: Option<String>,
+    index: impl FnOnce(Option<String>) -> Result<Arc<Index>, String>,
+    title: &str,
+    project: &str,
+    sha256: &str,
+) -> Result<(), String> {
+    let bound_now = bound.is_some();
+    turn_on_verdict(index(bound), bound_now, title, project, sha256)
+}
+
+/// [`index`] by the digest `bound` already asked for.
+fn index_bound(bound: Option<String>) -> Result<Arc<Index>, String> {
+    index_with(
+        &LOADED,
+        &crate::backend::game_home(),
+        bound,
+        fetch_index,
+        kept_table,
+        crate::release_mirror::gate_known,
+    )
+}
+
+/// [`may_turn_on`] without waiting on the network: by the index already read, else the one kept,
+/// and the catalog already held.
+pub fn may_turn_on_known(title: &str, project: &str, sha256: &str) -> Result<(), String> {
+    let bound = bound_held();
+    let held = LOADED.lock().unwrap().clone();
+    let index = held
+        .filter(|(_, _, _, digest)| bound.as_ref().is_none_or(|b| b == digest))
+        .map(|(_, index, _, _)| index)
+        .or_else(|| {
+            let kept = kept_exact(&crate::backend::game_home(), bound.as_ref()?)?;
+            Some(Arc::new(kept.0))
+        })
+        .ok_or_else(|| tr("it hasn't been read yet").to_string());
+    turn_on_verdict(index, bound.is_some(), title, project, sha256)
+}
+
+/// Whether `project` (`sha256`) may be turned on by `index`; with none, only when no catalog binds
+/// the index (`bound`).
+fn turn_on_verdict(
+    index: Result<Arc<Index>, String>,
+    bound: bool,
+    title: &str,
+    project: &str,
+    sha256: &str,
+) -> Result<(), String> {
+    match index {
+        Ok(index) => match index.revoked(project, sha256) {
+            Some(r) => Err(trf(
+                "{title} was taken down: {reason}",
+                &[("title", title), ("reason", &r.reason)],
+            )),
+            None => Ok(()),
+        },
+        Err(why) if bound => Err(trf(
+            "{title} can't be turned on now: {why}",
+            &[("title", title), ("why", &why)],
+        )),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Whether the index read `age` ago may be used again rather than read anew: for ten minutes
@@ -222,7 +403,7 @@ fn kept_index(
     game: &Path,
     compiled: Option<&str>,
     hidden: impl FnOnce() -> Option<bool>,
-) -> Option<(Index, bool)> {
+) -> Option<(Index, bool, String)> {
     let github = read_kept(&game.join(CACHE));
     let (text, mirrored) = match read_kept(&game.join(MIRROR_CACHE)) {
         None => (github?.text, false),
@@ -236,7 +417,10 @@ fn kept_index(
             }
         },
     };
-    parsed(text).ok().map(|(index, _)| (index, mirrored))
+    let digest = horizon_release_sign::sha256_hex(text.as_bytes());
+    parsed(text)
+        .ok()
+        .map(|(index, _)| (index, mirrored, digest))
 }
 
 /// Whether the mirror's kept copy stands in for the registry rather than GitHub's: this launcher's
@@ -1506,13 +1690,19 @@ pub fn before_play(home: &Path) {
     if !from_registry {
         return;
     }
-    // What GitHub is remembered to answer, never asked here: the game must not wait on it.
-    let kept = turn_off_by_kept(
-        home,
-        &crate::backend::game_home(),
-        kept_table_held().as_deref(),
-        crate::release_mirror::gate_remembered,
-    );
+    let game = crate::backend::game_home();
+    let kept = match bound_held() {
+        // The catalog held names an index: every takedown known is applied, from whichever copy
+        // has it, so withholding that index takes none back.
+        Some(_) => turn_off_by_every_known(home, &game, known_index()),
+        // What GitHub is remembered to answer, never asked here: the game must not wait on it.
+        None => turn_off_by_kept(
+            home,
+            &game,
+            kept_table_held().as_deref(),
+            crate::release_mirror::gate_remembered,
+        ),
+    };
     for line in kept {
         eprintln!("{line}");
     }
@@ -1532,8 +1722,26 @@ fn turn_off_by_kept(
     hidden: impl FnOnce() -> Option<bool>,
 ) -> Vec<String> {
     kept_index(game, compiled, hidden)
-        .map(|(index, _)| turn_off_revoked(&index, home))
+        .map(|(index, _, _)| turn_off_revoked(&index, home))
         .unwrap_or_default()
+}
+
+/// [`turn_off_revoked`] by every index known here: the one read in this run (`read`) and both
+/// copies kept in the game folder `game`.
+fn turn_off_by_every_known(home: &Path, game: &Path, read: Option<Arc<Index>>) -> Vec<String> {
+    let kept = [MIRROR_CACHE, CACHE].into_iter().filter_map(|name| {
+        let kept = read_kept(&game.join(name))?;
+        parsed(kept.text).ok().map(|(index, _)| Arc::new(index))
+    });
+    let mut said: Vec<String> = Vec::new();
+    for index in read.into_iter().chain(kept) {
+        for line in turn_off_revoked(&index, home) {
+            if !said.contains(&line) {
+                said.push(line);
+            }
+        }
+    }
+    said
 }
 
 pub mod auto;

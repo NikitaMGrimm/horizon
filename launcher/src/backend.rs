@@ -507,6 +507,15 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
 pub(crate) fn get_signed_release_file(
     url: &str,
 ) -> Result<Option<crate::release_mirror::Fetched>, String> {
+    get_signed_release_file_as(url, true)
+}
+
+/// [`get_signed_release_file`], from the signed mirror catalog too only when `catalog`: an
+/// official build's files come from GitHub and the built-in table alone.
+pub(crate) fn get_signed_release_file_as(
+    url: &str,
+    catalog: bool,
+) -> Result<Option<crate::release_mirror::Fetched>, String> {
     use crate::release_mirror::Fetched;
     let found = crate::release_mirror::signed_file(
         url,
@@ -518,7 +527,8 @@ pub(crate) fn get_signed_release_file(
     )?;
     match found {
         Some(found) => Ok(Some(found)),
-        None => crate::mirror_catalog::release_file(url),
+        None if catalog => crate::mirror_catalog::release_file(url),
+        None => Ok(None),
     }
 }
 
@@ -530,6 +540,17 @@ pub(crate) fn get_or_frozen(url: &str) -> Result<Box<dyn std::io::Read + Send>, 
         return Ok(Box::new(response.into_reader()));
     }
     crate::release_mirror::frozen_copy(url)?
+        .map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read + Send>)
+        .ok_or_else(|| format!("{url} answered 404"))
+}
+
+/// [`get_or_frozen`] with the built-in table alone, never a signed mirror catalog's object: for
+/// what an official build reads.
+pub(crate) fn get_or_built_in(url: &str) -> Result<Box<dyn std::io::Read + Send>, String> {
+    if let Some(response) = get_unless_missing(url)? {
+        return Ok(Box::new(response.into_reader()));
+    }
+    crate::release_mirror::frozen_copy_built_in(url)?
         .map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read + Send>)
         .ok_or_else(|| format!("{url} answered 404"))
 }
@@ -787,7 +808,9 @@ pub(crate) fn game_releases(list: &serde_json::Value) -> Vec<Release> {
     let (asset, fallback) = assets.map_or((ASSET, GAME_FALLBACK), |(asset, fallback)| {
         (Some(asset), fallback)
     });
-    game_releases_with(list, asset, fallback)
+    // Game builds of ours come from the signed mirror catalog in use alone, whatever list this is.
+    let list = crate::mirror_catalog::offered(list, crate::mirror_catalog::current().as_deref());
+    game_releases_with(&list, asset, fallback)
 }
 
 /// [`game_releases`] for one platform's asset, and the one it installs from a release that has
@@ -1406,7 +1429,8 @@ pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> 
         Some(tag) if crate::mirror_catalog::is_build_tag(tag) => {
             crate::mirror_catalog::digest(tag, asset).ok_or_else(|| {
                 crate::i18n::trf(
-                    "{tag} is not a build Horizon's mirror catalog lists now, so it was not                      installed.",
+                    "{tag} is not a build Horizon's mirror catalog lists now, so it was not \
+                     installed.",
                     &[("tag", tag)],
                 )
                 .to_string()

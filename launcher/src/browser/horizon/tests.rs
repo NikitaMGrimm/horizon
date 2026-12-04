@@ -1680,7 +1680,7 @@ fn a_newer_github_copy_or_a_github_that_shows_horizon_wins_and_the_mirror_copy_g
     let (mirror, github) = (sample_text(true), sample_text(false));
     let listed = sha(&mirror);
     let revoked = |hidden: Option<bool>| {
-        kept_index(&game, Some(&listed), move || hidden).map(|(index, _)| index.revoked.len())
+        kept_index(&game, Some(&listed), move || hidden).map(|(index, _, _)| index.revoked.len())
     };
     // The control: the mirror's copy (two takedowns) stands in, and stays.
     kept_as(&game, CACHE, Some(&github), 100);
@@ -1753,11 +1753,12 @@ fn with_the_mirror_off_the_kept_index_is_github_s_copy_only() {
     assert_eq!(kept_table_with(true, Some(listed)), Some(listed));
     assert_eq!(kept_table_with(false, Some(listed)), None);
     let never = || -> Option<bool> { panic!("GitHub is not asked with the mirror off") };
-    let (index, mirrored) = kept_index(&game, kept_table_with(false, Some(listed)), never).unwrap();
+    let (index, mirrored, _) =
+        kept_index(&game, kept_table_with(false, Some(listed)), never).unwrap();
     assert_eq!((index.revoked.len(), mirrored), (1, false));
     // The control, with the mirror on: the mirror's copy.
     kept_as(&game, MIRROR_CACHE, Some(&mirror), 10);
-    let (index, mirrored) =
+    let (index, mirrored, _) =
         kept_index(&game, kept_table_with(true, Some(listed)), || Some(true)).unwrap();
     assert_eq!((index.revoked.len(), mirrored), (2, true));
     fs::remove_dir_all(&game).unwrap();
@@ -1779,4 +1780,121 @@ fn an_index_read_from_the_mirror_is_used_again_only_while_github_hides_horizon()
     // Ten minutes old: read anew either way.
     assert!(!loaded_holds(FRESH, false, true, never));
     assert!(!loaded_holds(FRESH, true, true, || Some(true)));
+}
+
+/// A catalog naming an index that takes Coordinates HUD down was taken, and then GitHub can't be
+/// asked (a HEAD that times out): `mods enable`'s path ([`may_turn_on`]) still binds the index to
+/// that catalog's digest, so GitHub's older copy answering, or the saved one, never turns it on.
+/// Only GitHub known to show Horizon lets the registry go back to GitHub's index. A record of the
+/// last catalog that can't be read binds it to none.
+#[test]
+fn an_unknown_gate_keeps_the_last_catalogs_index_for_turning_on() {
+    let home = scratch("unknown-gate");
+    let game = home.join("game");
+    let (revoking, keeping) = (sample_text(true), sample_text(false));
+    kept_as(&game, CACHE, Some(&keeping), 100);
+    kept_as(&game, MIRROR_CACHE, Some(&revoking), 200);
+    let named = || Some(sha(&revoking));
+    let not_now =
+        || -> Option<String> { panic!("the catalog in use is asked only with the gate open") };
+    let never = || -> Option<String> { panic!("the built-in table is not asked") };
+    let github = || Ok((parsed(keeping.clone()).unwrap().0, keeping.clone(), None));
+    let enable = |bound: Option<String>| {
+        let loaded = Mutex::new(None);
+        may_turn_on_with(
+            bound,
+            |bound| index_with(&loaded, &game, bound, github, never, || None),
+            "Coordinates HUD",
+            "coords_hud",
+            "0",
+        )
+    };
+    // GitHub couldn't be asked (the gate's probe can't tell, also once "hidden" is no longer
+    // believed): the last catalog's digest still binds, and its index (kept) is used.
+    let gate = crate::release_mirror::Visibility::new();
+    let start = Instant::now();
+    assert_eq!(gate.ask(start, false, || Some(true)), Some(true));
+    let unknown = gate.ask(start + Duration::from_secs(31), false, || None);
+    assert_eq!(unknown, None);
+    let readable = || false;
+    let bound = bound_by(unknown, readable, not_now, named);
+    assert_eq!(bound, named());
+    assert_eq!(
+        enable(bound.clone()).unwrap_err(),
+        "Coordinates HUD was taken down: Test."
+    );
+    // Without that index at hand, nothing is turned on.
+    kept_as(&game, MIRROR_CACHE, None, 0);
+    assert!(enable(bound)
+        .unwrap_err()
+        .contains("can't be turned on now"));
+    // GitHub known to show Horizon: GitHub's index again, as before the catalog.
+    let bound = bound_by(Some(false), || panic!("asked"), not_now, named);
+    assert_eq!(bound, None);
+    assert_eq!(enable(bound), Ok(()));
+    // The gate open: the catalog in use names it.
+    assert_eq!(bound_by(Some(true), readable, named, || None), named());
+    // The record of the last catalog can't be read: unless GitHub shows Horizon, no index is used,
+    // not even the one kept that takes nothing down.
+    kept_as(&game, MIRROR_CACHE, Some(&keeping), 200);
+    for gate in [None, Some(true)] {
+        let bound = bound_by(gate, || true, || None, || None);
+        assert_eq!(bound.as_deref(), Some(UNREADABLE));
+        assert!(enable(bound)
+            .unwrap_err()
+            .contains("can't be turned on now"));
+    }
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A catalog that takes Coordinates HUD down was taken, and then the mirror withholds the index it
+/// names. A saved GitHub index and an older mirror index read in this run (neither with the
+/// takedown) are at hand: neither is used, so installing (every install reads `index`) and
+/// turning it on are refused, and the moment before play still applies every takedown known.
+#[test]
+fn a_withheld_index_the_catalog_names_refuses_installs_and_turning_on() {
+    let home = scratch("withheld-index");
+    put(&sample(), true, &home).unwrap();
+    let game = home.join("game");
+    let on = || fs::read_to_string(home.join("horizon-mods.txt")).unwrap();
+    let (revoking, keeping) = (sample_text(true), sample_text(false));
+    let older = Arc::new(parsed(keeping.clone()).unwrap().0);
+    kept_as(&game, CACHE, Some(&keeping), 100);
+    let loaded = Mutex::new(Some((Instant::now(), older.clone(), true, sha(&keeping))));
+    let withheld = || Err("https://m.test/objects/0 answered 404".to_owned());
+    let never = || -> Option<String> { panic!("the built-in table is not asked") };
+    let bound = Some(sha(&revoking));
+    let why = index_with(&loaded, &game, bound.clone(), withheld, never, || {
+        Some(true)
+    })
+    .map(|_| ())
+    .unwrap_err();
+    assert!(why.contains("isn't available"), "{why}");
+    let verdict = turn_on_verdict(Err(why), true, "Coordinates HUD", "coords_hud", "0");
+    assert!(verdict.unwrap_err().contains("can't be turned on now"));
+    // Read some other index than the one named: refused too.
+    let other = || Ok((parsed(keeping.clone()).unwrap().0, keeping.clone(), None));
+    let why = index_with(&loaded, &game, bound.clone(), other, never, || Some(true))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(why.contains("another index was read"), "{why}");
+    // With no catalog naming an index, the one read in this run does, as before.
+    let got = index_with(&loaded, &game, None, withheld, never, || Some(true)).unwrap();
+    assert!(Arc::ptr_eq(&got, &older));
+    // The moment before play: the earlier catalog's mirror copy took it down, GitHub's newer copy
+    // doesn't. With the catalog naming an index that isn't here, every takedown known applies.
+    kept_as(&game, MIRROR_CACHE, Some(&revoking), 200);
+    assert_eq!(
+        turn_off_by_every_known(&home, &game, Some(older.clone())),
+        ["Coordinates HUD was taken down and is off: Test."]
+    );
+    assert_eq!(on(), "");
+    // The named index kept on disk: it is the one used, and it takes Coordinates HUD down.
+    let index = index_with(&loaded, &game, bound, withheld, never, || Some(true)).unwrap();
+    let verdict = turn_on_verdict(Ok(index), true, "Coordinates HUD", "coords_hud", "0");
+    assert_eq!(
+        verdict.unwrap_err(),
+        "Coordinates HUD was taken down: Test."
+    );
+    fs::remove_dir_all(&home).unwrap();
 }

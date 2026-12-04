@@ -143,6 +143,8 @@ fn stage_shared_libraries(
 }
 
 pub(super) struct Options<'a> {
+    /// Where the SDK came from ([`super::sdk_cache::Provenance`]).
+    pub provenance: super::sdk_cache::Provenance,
     pub consent: Option<&'a dyn Fn(&super::RegistryInventory) -> bool>,
     pub adapter: &'a Path,
 }
@@ -417,7 +419,14 @@ pub(super) fn compile(
     }
     // `[[native.mixin]]` rows: the patched crates join the workspace beside the mods, whose
     // crates their helpers call, and compile against the SDK like a mod.
-    let patch = super::patch::prepare(rust, game, &out.join("fnr"), projects, &sdk)?;
+    let patch = super::patch::prepare(
+        rust,
+        game,
+        &out.join("fnr"),
+        projects,
+        &sdk,
+        options.provenance,
+    )?;
     if let Some(patch) = &patch {
         for name in &patch.names {
             let dir = patch.dir.join(name);
@@ -1028,6 +1037,7 @@ mod tests {
             &declared,
             &resolution,
             Options {
+                provenance: crate::native_mods::sdk_cache::Provenance::Official,
                 consent: Some(&|inventory| {
                     eprintln!("{}\n{}", inventory.label(), inventory.detail());
                     approve

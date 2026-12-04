@@ -34,46 +34,72 @@ fn executable(dir: &Path) -> PathBuf {
         .join(format!("horizon-mixins{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// The patched tool at [`MIXINS_REV`], fetched once per pin and patch.
-pub(super) fn tool(rust: &Toolchain, progress: &impl Fn(Step)) -> Result<PathBuf, String> {
+/// The patched tool at [`MIXINS_REV`], fetched once per pin and patch, for a build of
+/// `provenance`: kept apart by it, and the prebuilt one the signed mirror catalog lists only for a
+/// game build of ours (`super::sdk_cache::Provenance`).
+pub(super) fn tool(
+    rust: &Toolchain,
+    provenance: super::sdk_cache::Provenance,
+    progress: &impl Fn(Step),
+) -> Result<PathBuf, String> {
     // Inside the pin's own tool folder, so storage cleanup counts it with the pin.
+    let patched = format!("patched-{}", &mixins_tool::patch_hash()[..12]);
     let dir = root()
         .join("tools")
         .join(&MIXINS_REV[..12])
-        .join(format!("patched-{}", &mixins_tool::patch_hash()[..12]));
+        .join(provenance.keyed(&patched));
+    let target = rust.host.target;
+    let catalog = provenance == super::sdk_cache::Provenance::Catalog;
+    // A build of ours: what the catalog in use lists of the prebuilt tool now; a tool made from
+    // another listing (or while it listed one it no longer does) is done with.
+    let listed = match catalog {
+        true => listing(
+            &mixins_tool::release_tag(),
+            &[SUMS, &mixins_tool::archive(target)],
+        ),
+        false => String::new(),
+    };
     let bin = executable(&dir);
-    if bin.is_file() {
+    if bin.is_file() && made_from(&dir) == listed {
         return Ok(bin);
     }
     progress(Step::Tool);
     let started = std::time::Instant::now();
     let seconds = || format!("{:.1}", started.elapsed().as_secs_f64());
-    let target = rust.host.target;
     let release = format!(
         "{}/{}",
         horizon_addresses::MIXINS_TOOL_RELEASES,
         mixins_tool::release_tag()
     );
-    // While GitHub hides Horizon, the prebuilt tool the signed mirror catalog lists, bound to its
-    // listed size and SHA-256.
+    // For a game build of ours, while GitHub hides Horizon, the prebuilt tool the signed mirror
+    // catalog in use lists, bound to its listed size and SHA-256.
     let get = |name: &str| {
         let url = format!("{release}/{name}");
         if let Some(response) = crate::backend::get_unless_missing(&url)? {
             return Ok(Some(Box::new(response.into_reader()) as Box<dyn Read>));
         }
+        if !catalog {
+            return Ok(None);
+        }
         Ok(crate::mirror_catalog::release_file(&url)?.map(|f| f.reader as Box<dyn Read>))
     };
     let from_source = FROM_SOURCE.load(Ordering::Relaxed);
     let get: Get = &get;
-    let got = install(&dir, target, (!from_source).then_some(get), &|| {
-        if !from_source {
-            super::append_log(&trf(
+    let got = install(
+        &dir,
+        target,
+        &listed,
+        (!from_source).then_some(get),
+        &|| {
+            if !from_source {
+                super::append_log(&trf(
                 "horizon-mixins tool: no prebuilt for {target}; building from source (once per pin)",
                 &[("target", target)],
             ))?;
-        }
-        build(rust, &dir)
-    })?;
+            }
+            build(rust, &dir)
+        },
+    )?;
     match got {
         Got::Cached => {}
         Got::Downloaded => super::append_log(&trf(
@@ -88,6 +114,26 @@ pub(super) fn tool(rust: &Toolchain, progress: &impl Fn(Step)) -> Result<PathBuf
     Ok(bin)
 }
 
+/// What the signed mirror catalog in use lists of the release `tag`'s files `names` (each name and
+/// SHA-256), empty when it lists none of them.
+fn listing(tag: &str, names: &[&str]) -> String {
+    let Some(catalog) = crate::mirror_catalog::current() else {
+        return String::new();
+    };
+    names
+        .iter()
+        .filter_map(|name| Some(format!("{name} {}\n", catalog.file(tag, name)?.sha256)))
+        .collect()
+}
+
+/// The catalog listing the tool in `dir` was made from ([`listing`]); empty for none.
+fn made_from(dir: &Path) -> String {
+    fs::read_to_string(dir.join(LISTED)).unwrap_or_default()
+}
+
+/// Beside the tool: the catalog listing it was made from, when there was one.
+const LISTED: &str = ".listed";
+
 /// How [`install`] left the tool in its folder.
 #[derive(Debug, PartialEq)]
 enum Got {
@@ -99,10 +145,12 @@ enum Got {
 
 /// Makes `dir` hold the tool, one launcher at a time: the folder's lock is held across processes
 /// until the tool is in place, and a launcher that waited finds it there. With `release`, the
-/// prebuilt tool is looked for first; `build` runs only where there is none.
+/// prebuilt tool is looked for first; `build` runs only where there is none. A tool made from
+/// another catalog listing than `listed` ([`listing`]) is removed first and made again.
 fn install(
     dir: &Path,
     target: &str,
+    listed: &str,
     release: Option<Get>,
     build: &dyn Fn() -> Result<(), String>,
 ) -> Result<Got, String> {
@@ -116,15 +164,30 @@ fn install(
         }
     }
     if executable(dir).is_file() {
-        return Ok(Got::Cached);
-    }
-    if let Some(get) = release {
-        if prebuilt(dir, target, get)? {
-            return Ok(Got::Downloaded);
+        if made_from(dir) == listed {
+            return Ok(Got::Cached);
+        }
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+            if entry.file_name() != ".lock" {
+                let path = entry.path();
+                let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
+            }
         }
     }
-    build()?;
-    Ok(Got::Built)
+    let got = match release {
+        Some(get) if prebuilt(dir, target, get)? => Got::Downloaded,
+        _ => {
+            build()?;
+            Got::Built
+        }
+    };
+    match listed.is_empty() {
+        true => {
+            let _ = fs::remove_file(dir.join(LISTED));
+        }
+        false => fs::write(dir.join(LISTED), listed).map_err(|e| e.to_string())?,
+    }
+    Ok(got)
 }
 
 /// The tool built from its pinned source with the carried patch, into `dir`.
@@ -412,7 +475,7 @@ mod tests {
         let got = std::thread::scope(|scope| {
             let run = || {
                 start.wait();
-                install(&tool, TARGET, Some(&get), &never).unwrap()
+                install(&tool, TARGET, "", Some(&get), &never).unwrap()
             };
             let first = scope.spawn(run);
             let second = scope.spawn(run);
@@ -437,11 +500,39 @@ mod tests {
         };
         let none = release(None, None);
         assert_eq!(
-            install(dir.path(), TARGET, Some(&none), &build),
+            install(dir.path(), TARGET, "", Some(&none), &build),
             Ok(Got::Built)
         );
         // `--mixins-from-source`: no release is asked.
-        assert_eq!(install(dir.path(), TARGET, None, &build), Ok(Got::Built));
+        assert_eq!(
+            install(dir.path(), TARGET, "", None, &build),
+            Ok(Got::Built)
+        );
         assert_eq!(built.load(Ordering::SeqCst), 2);
+    }
+
+    /// A tool made while the catalog listed one prebuilt is used while that listing stands, and
+    /// made again once the catalog lists another or none.
+    #[test]
+    fn a_tool_from_another_listing_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = AtomicUsize::new(0);
+        let build = || {
+            let n = built.fetch_add(1, Ordering::SeqCst) + 1;
+            let bin = executable(dir.path());
+            fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            fs::write(&bin, n.to_string()).unwrap();
+            Ok(())
+        };
+        let make = |listed: &str| install(dir.path(), TARGET, listed, None, &build);
+        assert_eq!(make("a"), Ok(Got::Built));
+        assert_eq!(make("a"), Ok(Got::Cached));
+        assert_eq!(made_from(dir.path()), "a");
+        assert_eq!(make("b"), Ok(Got::Built));
+        assert_eq!(make(""), Ok(Got::Built));
+        assert_eq!(make(""), Ok(Got::Cached));
+        assert_eq!(built.load(Ordering::SeqCst), 3);
+        assert_eq!(fs::read_to_string(executable(dir.path())).unwrap(), "3");
+        assert!(!dir.path().join(LISTED).exists());
     }
 }
