@@ -167,17 +167,40 @@ pub fn base() -> Option<String> {
 /// [`HIDDEN_FOR`], "shown" for [`SHOWN_FOR`]. No connection, or any other failure, is "not hidden"
 /// and is asked again next time.
 pub fn repo_hidden() -> bool {
-    static KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    remembered(&mut known, Instant::now(), || {
-        let url = format!("{}/{REPO}", horizon_addresses::GITHUB);
-        // The web page, not the API: it doesn't spend the API's 60 anonymous calls an hour.
-        match crate::backend::agent(&url).head(&url).call() {
-            Ok(_) => Some(false),
-            Err(ureq::Error::Status(404, _)) => Some(true),
-            Err(_) => None,
-        }
-    })
+    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    remembered(&mut known, Instant::now(), probe_hidden)
+}
+
+/// [`repo_hidden`] asked now, whatever is remembered (and remembered from now on).
+pub fn repo_hidden_now() -> bool {
+    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    *known = None;
+    remembered(&mut known, Instant::now(), probe_hidden)
+}
+
+/// [`repo_hidden`] with "couldn't tell" kept apart: Some(hidden) when GitHub answered (now, or
+/// within what is remembered), None when it couldn't be asked.
+pub fn repo_hidden_known() -> Option<bool> {
+    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    remembered_known(&mut known, Instant::now(), probe_hidden)
+}
+
+/// What is remembered of [`repo_hidden`], without asking: None when nothing is believed now.
+pub fn repo_hidden_remembered() -> Option<bool> {
+    let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    remembered_known(&mut known, Instant::now(), || None)
+}
+
+static HIDDEN_KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+fn probe_hidden() -> Option<bool> {
+    let url = format!("{}/{REPO}", horizon_addresses::GITHUB);
+    // The web page, not the API: it doesn't spend the API's 60 anonymous calls an hour.
+    match crate::backend::agent(&url).head(&url).call() {
+        Ok(_) => Some(false),
+        Err(ureq::Error::Status(404, _)) => Some(true),
+        Err(_) => None,
+    }
 }
 
 /// [`repo_hidden`]'s answer at `now`: what `known` holds while it is believed, else what `probe`
@@ -187,17 +210,24 @@ pub(crate) fn remembered(
     now: Instant,
     probe: impl FnOnce() -> Option<bool>,
 ) -> bool {
+    remembered_known(known, now, probe).unwrap_or(false)
+}
+
+/// [`remembered`] with "couldn't tell" as None.
+fn remembered_known(
+    known: &mut Option<(Instant, bool)>,
+    now: Instant,
+    probe: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
     if let Some((at, hidden)) = *known {
         let believed = if hidden { HIDDEN_FOR } else { SHOWN_FOR };
         if now.saturating_duration_since(at) < believed {
-            return hidden;
+            return Some(hidden);
         }
     }
-    let Some(hidden) = probe() else {
-        return false;
-    };
+    let hidden = probe()?;
     *known = Some((now, hidden));
-    hidden
+    Some(hidden)
 }
 
 /// The mirror's address for `url` when it is a file of a release on `listed`
@@ -279,7 +309,7 @@ impl Body for Fetched {
             Pin::Sha256(expected) => Ok(Self {
                 length: self.length,
                 reader: Box::new(BoundReader {
-                    inner: self.reader,
+                    inner: Box::new(AtMost::new(self.reader, MAX_FILE, url)),
                     hash: Some(horizon_release_sign::Sha256::default()),
                     expected,
                     url: url.to_owned(),
@@ -320,6 +350,56 @@ impl Read for BoundReader {
             false => Err(std::io::Error::other(refused(&self.url))),
         }
     }
+}
+
+/// The most the mirror may send for one file: its largest today is the SDK engine archive (185 MB),
+/// a launcher archive is under 85 MB. A file is hashed only once it has all arrived, so without a
+/// bound a mirror could fill the disk with a body that never ends.
+pub(crate) const MAX_FILE: u64 = 512 * 1024 * 1024;
+
+/// `inner`, refused as soon as it goes past `limit` bytes: a read that would return more is an
+/// error, and nothing past the limit is handed on.
+pub(crate) struct AtMost<R> {
+    inner: R,
+    left: u64,
+    limit: u64,
+    url: String,
+}
+
+impl<R: Read> AtMost<R> {
+    pub(crate) fn new(inner: R, limit: u64, url: &str) -> Self {
+        Self {
+            inner,
+            left: limit,
+            limit,
+            url: url.to_owned(),
+        }
+    }
+}
+
+impl<R: Read> Read for AtMost<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // At the limit, one more byte means the file is longer than it may be.
+        let room = usize::try_from(self.left)
+            .unwrap_or(usize::MAX)
+            .clamp(1, buf.len());
+        let n = self.inner.read(&mut buf[..room])?;
+        if n as u64 > self.left {
+            return Err(std::io::Error::other(too_long(&self.url, self.limit)));
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+pub(crate) fn too_long(url: &str, limit: u64) -> String {
+    format!(
+        "{url} on Horizon's download mirror is longer than {limit} bytes, so nothing from it was \
+         installed."
+    )
 }
 
 fn refused(url: &str) -> String {
@@ -547,6 +627,11 @@ pub(crate) fn frozen_copy_with(
             &[("url", &at)],
         )
     })
+}
+
+/// The SHA-256 the built-in table gives `url`'s copy, when it lists one.
+pub(crate) fn frozen_sha256(url: &str) -> Option<&'static str> {
+    frozen_in(FROZEN, url).map(|f| f.sha256)
 }
 
 /// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects, its mirror and GitHub's answer now.

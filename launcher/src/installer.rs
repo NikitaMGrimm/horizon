@@ -186,7 +186,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
         .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
 }
 
-/// Puts `src` at `dest`, as a self-update does (`backend::replace_binary`): a running `dest` can't
+/// Puts `src` at `dest`, as a self-update does (`backend::replace_binary_if`): a running `dest` can't
 /// be written or deleted but can be renamed, so it steps aside and `remove_replaced_binaries`
 /// clears it at the next start.
 fn place(src: &Path, dest: &Path) -> io::Result<()> {

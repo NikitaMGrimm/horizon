@@ -332,8 +332,33 @@ mod SDK. The launcher carries GitHub's own `SHA256SUMS` and signature of each
 entry in them, whichever source gave the checksums an install checks against. Any other release it
 lists, also in an answer saved earlier, is ignored, and no other file is read from it, so it can't
 present an older or newer build, signed or not; everything from it is still checked against the
-built-in release keys like a download from GitHub. Launcher updates never come from it. While GitHub
-shows the repository, GitHub's answer is the only one.
+built-in release keys like a download from GitHub. Official launcher updates never come from it.
+While GitHub shows the repository, GitHub's answer is the only one.
+
+A stopgap mirror launcher (`launcher@X.Y.Z-mirror.N`) can update itself from the mirror while
+GitHub hides the repository (`launcher/src/mirror_update.rs`):
+- **Who takes one.** Only a mirror launcher, and only a newer mirror launcher of its own version:
+  `X.Y.Z-mirror.N` while it runs `X.Y.Z-mirror.M`, `N > M`. An official launcher never reads the
+  mirror's launchers. The mirror's `launchers.json` lists them; it is kept out of `releases.json`,
+  which older launchers read.
+- **What it installs.** It installs one only when the release's `SHA256SUMS` is signed for exactly
+  that tag by a mirror launcher key (`launcher/release-mirror/mirror-launcher-keys.txt`). Those keys
+  are not release keys and approve nothing else. Their private key is held apart from the mirror.
+  The download stops as soon as it is longer than its listed size (512 MB at most), so a mirror
+  can't fill the disk before the file is checked.
+- **Official launchers win.** GitHub's launcher releases (or a saved copy of them) are looked at
+  as well, and the newest of both is the update: a `-mirror` pre-release sorts below the release of
+  its version, so an official launcher of that version or later always wins. A mirror tag this
+  launcher may not take is left out of every list first, so it never stands in front of one.
+- **Only while GitHub hides Horizon.** A downloaded mirror launcher waits until the window closes
+  and then installs itself: the window starts the downloaded build, not the file in place, and
+  tells it which launcher it replaces. Under the update lock it asks GitHub again, checks the
+  download again, and then applies the same rule to the launcher in place (an official launcher or
+  another version's build may have been put there meanwhile). It replaces exactly the file it read:
+  if that file's bytes change before the replacement (a launcher copied over it by hand), nothing
+  is replaced. If any of this fails, the update is dropped without a word, `horizon-launcher
+  update` fails saying why, and the next check takes GitHub's. Official updates are still
+  installed by the launcher in place.
 
 Mods use the same mirror while GitHub hides the repository. Each of these files is fetched from
 GitHub first, and the mirror's copy is used only when GitHub answers 404:
@@ -345,7 +370,15 @@ GitHub first, and the mirror's copy is used only when GitHub answers 404:
 Only the copies listed in `launcher/release-mirror/frozen.txt` are used. That table holds each
 object's key, size and SHA-256, taken at horizon-mods `edad6b6` when this launcher was built. Each
 copy is read whole, and it is used only if it has exactly that size and SHA-256. No other address is
-ever asked of the mirror. A registry file is still checked against the index like any download.
+ever asked of the mirror, and a game or SDK file from it stops at 512 MB. A registry file is still checked against the index like any download.
+The index kept for when the registry can't be reached keeps the mirror's copy in a file of its own
+(`mod-browser/horizon-index.mirror.json`), never in GitHub's, which the game shares. That copy stands
+in only for a launcher whose table lists its SHA-256, only while GitHub hides the repository (asked
+as usual; before play only a remembered answer counts), and only when it is newer than GitHub's
+copy. Otherwise GitHub's copy is used, and the mirror's is deleted unless the only reason is that
+GitHub's state isn't known. With the mirror turned off (`HORIZON_RELEASE_MIRROR` set empty), only
+GitHub's copy is read. An index read from the mirror in the last ten minutes is used again only
+while the mirror is on and GitHub is known to hide the repository; otherwise it is read anew.
 
 It also updates itself from GitHub releases tagged `launcher@X.Y.Z` (the game's are `nightly`, and
 `vX.Y.Z` before 2026-10-28; neither is ever taken for the other). Before 0.2 they were `launcher-vX.Y.Z` and `vYYYY.MM.DD`:

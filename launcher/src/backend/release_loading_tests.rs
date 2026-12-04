@@ -98,7 +98,7 @@ fn publish_games_before_older_launcher_fallback() {
         || Ok(serde_json::json!([{"tag_name": "v2026.10.14", "assets": []}])),
         Vec::new,
         |list| {
-            launcher_releases_in_with(list, |url| {
+            launcher_releases_in_with(list, &own_tag(), |url| {
                 assert_eq!(events.borrow().first(), Some(&"releases"));
                 events.borrow_mut().push("fallback");
                 if url.contains("matching-refs") {
@@ -136,7 +136,7 @@ fn failed_launcher_fallback_keeps_game_result_and_checks_stay_fresh() {
                 Ok(serde_json::json!([{"tag_name": format!("v2026.10.{day}")}]))
             },
             Vec::new,
-            |list| launcher_releases_in_with(list, |_| Err("offline".into())),
+            |list| launcher_releases_in_with(list, &own_tag(), |_| Err("offline".into())),
             |r| published = Some(r.unwrap()),
         )
         .unwrap();
@@ -163,7 +163,7 @@ fn empty_or_prebuilt_only_fork_has_no_game_or_launcher_update() {
                 || Ok(list.clone()),
                 Vec::new,
                 |list| {
-                    launcher_releases_in_with(list, |url| {
+                    launcher_releases_in_with(list, &own_tag(), |url| {
                         assert!(
                             url.starts_with("https://api.github.com/repos/horizon-rust/horizon/")
                         );

@@ -1,0 +1,5 @@
+# The mirror launcher keys (launcher/src/mirror_update.rs): one base64 Ed25519 public key per line.
+# They sign only stopgap mirror launchers (`launcher@X.Y.Z-mirror.N`), read from Horizon's download
+# mirror while GitHub hides Horizon. They are not release keys and approve nothing else.
+# The private key is held by Horizon's team, apart from the download mirror.
+V4a7mn8/j+ZY8ODTTkQffeARbodRO+jYO+Z5LUykoe8=

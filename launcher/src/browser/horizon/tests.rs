@@ -1529,3 +1529,254 @@ fn an_old_native_path_that_is_not_a_file_is_left_alone() {
     assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
     fs::remove_dir_all(&home).unwrap();
 }
+
+/// The sample index as the registry serves it, taking `coords_hud` down when `revoke`.
+fn sample_text(revoke: bool) -> String {
+    let text = fs::read_to_string(fixtures().join("index-v1.json")).unwrap();
+    let mut index: serde_json::Value = serde_json::from_str(&text).unwrap();
+    if revoke {
+        index["revoked"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "coords_hud", "reason": "Test.", "date": "2026-12-03"
+            }));
+    }
+    serde_json::to_string_pretty(&index).unwrap()
+}
+
+/// Writes `text` (when there is one) as the game folder `game`'s kept file `name`, written `age`
+/// seconds before now; else removes it.
+fn kept_as(game: &Path, name: &str, text: Option<&str>, age: u64) {
+    let path = game.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let Some(text) = text else {
+        let _ = fs::remove_file(path);
+        return;
+    };
+    fs::write(&path, text).unwrap();
+    aged(game, name, age);
+}
+
+/// Dates the game folder `game`'s kept file `name` `age` seconds before now.
+fn aged(game: &Path, name: &str, age: u64) {
+    let at = std::time::SystemTime::now() - Duration::from_secs(age);
+    fs::File::options()
+        .write(true)
+        .open(game.join(name))
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+fn sha(text: &str) -> String {
+    horizon_release_sign::sha256_hex(text.as_bytes())
+}
+
+#[test]
+fn a_kept_mirror_index_stands_in_only_while_github_hides_it_and_it_is_newest() {
+    let at = |age: u64| Some(std::time::SystemTime::now() - Duration::from_secs(age));
+    let kept = |text: &str, age| Kept {
+        text: text.into(),
+        at: at(age),
+    };
+    let (mirror, github) = (
+        kept("{\"projects\": []}", 10),
+        kept("{\"projects\": [0]}", 20),
+    );
+    let listed = sha(&mirror.text);
+    let asked = |answer: Option<bool>| move || answer;
+    let never = || -> Option<bool> { panic!("GitHub is asked only when it decides") };
+    // Listed by this launcher's table, newer than GitHub's copy, and GitHub hides Horizon.
+    assert_eq!(
+        mirror_stands_in(&mirror, Some(&github), Some(&listed), asked(Some(true))),
+        Some(true)
+    );
+    assert_eq!(
+        mirror_stands_in(&mirror, None, Some(&listed), asked(Some(true))),
+        Some(true)
+    );
+    // GitHub shows Horizon: done with. GitHub can't be asked: not now, but kept.
+    assert_eq!(
+        mirror_stands_in(&mirror, Some(&github), Some(&listed), asked(Some(false))),
+        Some(false)
+    );
+    assert_eq!(
+        mirror_stands_in(&mirror, Some(&github), Some(&listed), asked(None)),
+        None
+    );
+    // GitHub's copy is newer (or as new, or its time unknown): done with, GitHub not asked.
+    for github in [
+        kept("{}", 5),
+        kept("{}", 10),
+        Kept {
+            text: "{}".into(),
+            at: None,
+        },
+    ] {
+        assert_eq!(
+            mirror_stands_in(&mirror, Some(&github), Some(&listed), never),
+            Some(false)
+        );
+    }
+    // Another table, none, or changed since: done with.
+    for compiled in [Some("0".repeat(64)), None] {
+        assert_eq!(
+            mirror_stands_in(&mirror, Some(&github), compiled.as_deref(), never),
+            Some(false)
+        );
+    }
+    let changed = kept("{\"projects\": [1]}", 10);
+    assert_eq!(
+        mirror_stands_in(&changed, None, Some(&listed), never),
+        Some(false)
+    );
+    // The built-in table lists the registry index, so a mirror copy of it can be checked.
+    assert!(crate::release_mirror::frozen_sha256(INDEX_URL).is_some());
+}
+
+#[test]
+fn before_play_turns_off_by_a_kept_index_only_when_it_may_stand_in() {
+    let home = scratch("kept-before-play");
+    put(&sample(), true, &home).unwrap();
+    let game = home.join("game");
+    let (revoking, keeping) = (sample_text(true), sample_text(false));
+    let on = || fs::read_to_string(home.join("horizon-mods.txt")).unwrap();
+    let turn_on = || fs::write(home.join("horizon-mods.txt"), "mod.coords_hud:true\n").unwrap();
+    let off = ["Coordinates HUD was taken down and is off: Test."];
+    // The mirror's copy takes it down, GitHub's older copy doesn't.
+    let state = |mirror_age, hidden: Option<bool>| {
+        kept_as(&game, CACHE, Some(&keeping), 100);
+        kept_as(&game, MIRROR_CACHE, Some(&revoking), mirror_age);
+        turn_off_by_kept(&home, &game, Some(&sha(&revoking)), move || hidden)
+    };
+    // GitHub shows Horizon, or can't be asked, or GitHub's copy is newer: GitHub's stands in.
+    for (age, hidden) in [(10, Some(false)), (10, None), (200, Some(true))] {
+        assert!(state(age, hidden).is_empty(), "{age} {hidden:?}");
+        assert_eq!(on(), "mod.coords_hud:true\n");
+    }
+    // A mirror copy of another table, alone: nothing stands in.
+    kept_as(&game, CACHE, None, 0);
+    kept_as(&game, MIRROR_CACHE, Some(&revoking), 10);
+    assert!(turn_off_by_kept(&home, &game, Some(&"0".repeat(64)), || Some(true)).is_empty());
+    assert_eq!(on(), "mod.coords_hud:true\n");
+    // The control: listed, newest, GitHub hides Horizon. The mirror's copy turns it off.
+    assert_eq!(state(10, Some(true)), off);
+    assert_eq!(on(), "");
+    // GitHub's copy, newer, takes it down past a mirror copy that doesn't.
+    turn_on();
+    kept_as(&game, MIRROR_CACHE, Some(&keeping), 100);
+    kept_as(&game, CACHE, Some(&revoking), 10);
+    assert_eq!(
+        turn_off_by_kept(&home, &game, Some(&sha(&keeping)), || Some(true)),
+        off
+    );
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn a_newer_github_copy_or_a_github_that_shows_horizon_wins_and_the_mirror_copy_goes() {
+    let game = scratch("kept-github-wins");
+    let (mirror, github) = (sample_text(true), sample_text(false));
+    let listed = sha(&mirror);
+    let revoked = |hidden: Option<bool>| {
+        kept_index(&game, Some(&listed), move || hidden).map(|(index, _)| index.revoked.len())
+    };
+    // The control: the mirror's copy (two takedowns) stands in, and stays.
+    kept_as(&game, CACHE, Some(&github), 100);
+    kept_as(&game, MIRROR_CACHE, Some(&mirror), 10);
+    assert_eq!(revoked(Some(true)), Some(2));
+    assert!(game.join(MIRROR_CACHE).exists());
+    // GitHub couldn't be asked: GitHub's copy (one), the mirror's kept.
+    assert_eq!(revoked(None), Some(1));
+    assert!(game.join(MIRROR_CACHE).exists());
+    // GitHub shows Horizon: GitHub's copy, and the mirror's is removed.
+    assert_eq!(revoked(Some(false)), Some(1));
+    assert!(!game.join(MIRROR_CACHE).exists());
+    // The game wrote a newer GitHub copy, or the launcher stopped between writing GitHub's copy
+    // and removing the mirror's: GitHub's copy, and the mirror's is removed.
+    kept_as(&game, MIRROR_CACHE, Some(&mirror), 100);
+    kept_as(&game, CACHE, Some(&github), 10);
+    assert_eq!(revoked(Some(true)), Some(1));
+    assert!(!game.join(MIRROR_CACHE).exists());
+    fs::remove_dir_all(&game).unwrap();
+}
+
+#[test]
+fn a_kept_index_write_cut_short_leaves_the_last_copy_as_it_was() {
+    use std::io::Write;
+    let game = scratch("kept-write");
+    let (a, b) = (sample_text(false), sample_text(true));
+    keep(&game, &a, false);
+    // The mirror's copy goes to its own file: GitHub's (which the game shares) is left as it was.
+    keep(&game, &b, true);
+    assert_eq!(fs::read_to_string(game.join(CACHE)).unwrap(), a);
+    assert_eq!(fs::read_to_string(game.join(MIRROR_CACHE)).unwrap(), b);
+    // Written in that order (dated apart: two writes can share a clock tick, and a tie is GitHub's).
+    aged(&game, CACHE, 100);
+    aged(&game, MIRROR_CACHE, 10);
+    // A writer that stopped before moving its copy into place: its part file is left beside the
+    // kept ones, which are as they were and read as before.
+    let mut part = tempfile::NamedTempFile::new_in(game.join("mod-browser")).unwrap();
+    part.write_all(a.as_bytes()).unwrap();
+    part.into_temp_path().keep().unwrap();
+    assert_eq!(fs::read_to_string(game.join(CACHE)).unwrap(), a);
+    assert_eq!(fs::read_to_string(game.join(MIRROR_CACHE)).unwrap(), b);
+    let read = || {
+        kept_index(&game, Some(&sha(&b)), || Some(true))
+            .unwrap()
+            .0
+            .revoked
+            .len()
+    };
+    assert_eq!(read(), 2);
+    // GitHub's copy written whole replaces its file, and the mirror's copy is done with.
+    keep(&game, &a, false);
+    assert_eq!(fs::read_to_string(game.join(CACHE)).unwrap(), a);
+    assert!(!game.join(MIRROR_CACHE).exists());
+    assert_eq!(read(), 1);
+    // Each write leaves nothing but its file (and the stopped writer's part file).
+    assert_eq!(fs::read_dir(game.join("mod-browser")).unwrap().count(), 2);
+    fs::remove_dir_all(&game).unwrap();
+}
+
+/// With the mirror turned off (`HORIZON_RELEASE_MIRROR` empty) the kept index is GitHub's copy
+/// only: a newer mirror copy of this launcher's table is not read, and GitHub is not asked.
+#[test]
+fn with_the_mirror_off_the_kept_index_is_github_s_copy_only() {
+    let game = scratch("kept-mirror-off");
+    let (mirror, github) = (sample_text(true), sample_text(false));
+    let listed = sha(&mirror);
+    let listed = listed.as_str();
+    kept_as(&game, CACHE, Some(&github), 100);
+    kept_as(&game, MIRROR_CACHE, Some(&mirror), 10);
+    assert_eq!(kept_table_with(true, Some(listed)), Some(listed));
+    assert_eq!(kept_table_with(false, Some(listed)), None);
+    let never = || -> Option<bool> { panic!("GitHub is not asked with the mirror off") };
+    let (index, mirrored) = kept_index(&game, kept_table_with(false, Some(listed)), never).unwrap();
+    assert_eq!((index.revoked.len(), mirrored), (1, false));
+    // The control, with the mirror on: the mirror's copy.
+    kept_as(&game, MIRROR_CACHE, Some(&mirror), 10);
+    let (index, mirrored) =
+        kept_index(&game, kept_table_with(true, Some(listed)), || Some(true)).unwrap();
+    assert_eq!((index.revoked.len(), mirrored), (2, true));
+    fs::remove_dir_all(&game).unwrap();
+}
+
+/// The index read in the last ten minutes is used again, the mirror's copy only while the mirror
+/// is on and GitHub is known to hide Horizon: GitHub showing it, or not answering, or the mirror
+/// turned off means it is read anew. GitHub is asked only about the mirror's copy.
+#[test]
+fn an_index_read_from_the_mirror_is_used_again_only_while_github_hides_horizon() {
+    let fresh = Duration::from_secs(60);
+    let never = || -> Option<bool> { panic!("GitHub is asked only about the mirror's copy") };
+    assert!(loaded_holds(fresh, false, true, never));
+    assert!(loaded_holds(fresh, false, false, never));
+    assert!(loaded_holds(fresh, true, true, || Some(true)));
+    assert!(!loaded_holds(fresh, true, true, || Some(false)));
+    assert!(!loaded_holds(fresh, true, true, || None));
+    assert!(!loaded_holds(fresh, true, false, never));
+    // Ten minutes old: read anew either way.
+    assert!(!loaded_holds(FRESH, false, true, never));
+    assert!(!loaded_holds(FRESH, true, true, || Some(true)));
+}

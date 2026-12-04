@@ -27,8 +27,14 @@ pub const LOADER: &str = "horizon";
 const FRESH: Duration = Duration::from_secs(600);
 /// Larger than any index should be.
 const MAX_INDEX: u64 = 16 << 20;
-/// The last index fetched, kept in the game folder for when the registry can't be reached.
+/// The last index fetched from GitHub, kept in the game folder for when the registry can't be
+/// reached. The game reads and writes it too (`horizon_client::mod_registry::CACHE`), so only
+/// GitHub's copy ever goes there.
 const CACHE: &str = "mod-browser/horizon-index.json";
+/// The last copy of the index from Horizon's download mirror, kept apart from [`CACHE`]: what is
+/// in this file came from the mirror, and it stands in only for a launcher whose compiled table
+/// lists its SHA-256, while GitHub hides Horizon and GitHub's copy is older ([`mirror_stands_in`]).
+const MIRROR_CACHE: &str = "mod-browser/horizon-index.mirror.json";
 /// Players' ratings of every project (the registry service, crates/horizon-mod-registry).
 const RATINGS_URL: &str = "https://playhorizon.dev/api/mods/ratings";
 /// Where a player rates a project: the site's GitHub sign-in, which comes back to its page.
@@ -50,7 +56,8 @@ pub fn local() -> bool {
     !location().starts_with("https://")
 }
 
-static LOADED: Mutex<Option<(Instant, Arc<Index>)>> = Mutex::new(None);
+/// The index read last in this run: when, the index, and whether it is the mirror's copy.
+static LOADED: Mutex<Option<(Instant, Arc<Index>, bool)>> = Mutex::new(None);
 
 /// The index read last in this run, without asking the network: for what must not wait.
 pub fn known_index() -> Option<Arc<Index>> {
@@ -58,7 +65,7 @@ pub fn known_index() -> Option<Arc<Index>> {
         .lock()
         .unwrap()
         .as_ref()
-        .map(|(_, index)| index.clone())
+        .map(|(_, index, _)| index.clone())
 }
 
 /// Whether the registry's project `id` is a native mod, by the index already read (never the
@@ -106,35 +113,146 @@ pub fn github_stars(id: &str) -> Option<u64> {
 /// The index: the one fetched in the last ten minutes, else fetched again (and kept in the game
 /// folder), else the copy kept last time.
 pub fn index() -> Result<Arc<Index>, String> {
-    if let Some((at, index)) = LOADED.lock().unwrap().as_ref() {
-        if at.elapsed() < FRESH {
-            return Ok(index.clone());
+    let loaded = LOADED.lock().unwrap().clone();
+    if let Some((at, index, mirrored)) = loaded {
+        let mirror_on = crate::release_mirror::base().is_some();
+        if loaded_holds(
+            at.elapsed(),
+            mirrored,
+            mirror_on,
+            crate::release_mirror::repo_hidden_known,
+        ) {
+            return Ok(index);
         }
     }
-    let cache = crate::backend::game_home().join(CACHE);
-    let index = match fetch_index() {
-        Ok((index, text)) => {
-            if let Some(dir) = cache.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = fs::write(&cache, text);
-            index
+    let game = crate::backend::game_home();
+    let (index, mirrored) = match fetch_index() {
+        Ok((index, text, mirrored)) => {
+            keep(&game, &text, mirrored.is_some());
+            (index, mirrored.is_some())
         }
-        Err(e) => {
-            let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
-            match local() {
-                true => Index::parse_local(&kept),
-                false => Index::parse(&kept),
-            }
-            .map_err(|_| e)?
-        }
+        Err(e) => kept_index(
+            &game,
+            kept_table(),
+            crate::release_mirror::repo_hidden_known,
+        )
+        .ok_or(e)?,
     };
     let index = Arc::new(index);
-    *LOADED.lock().unwrap() = Some((Instant::now(), index.clone()));
+    *LOADED.lock().unwrap() = Some((Instant::now(), index.clone(), mirrored));
     Ok(index)
 }
 
-fn fetch_index() -> Result<(Index, String), String> {
+/// Whether the index read `age` ago may be used again rather than read anew: for ten minutes
+/// ([`FRESH`]), and the mirror's copy (`mirrored`) only while the mirror is on and GitHub hides
+/// Horizon (`hidden`, asked only for it; one that can't tell is read anew, as [`kept_index`]
+/// takes GitHub's copy then).
+fn loaded_holds(
+    age: Duration,
+    mirrored: bool,
+    mirror_on: bool,
+    hidden: impl FnOnce() -> Option<bool>,
+) -> bool {
+    age < FRESH && (!mirrored || (mirror_on && hidden() == Some(true)))
+}
+
+/// This launcher's table entry for the registry index ([`kept_index`]'s `compiled`), while the
+/// mirror is on: with it turned off (`HORIZON_RELEASE_MIRROR` empty), only GitHub's copy is read.
+fn kept_table() -> Option<&'static str> {
+    kept_table_with(
+        crate::release_mirror::base().is_some(),
+        crate::release_mirror::frozen_sha256(&location()),
+    )
+}
+
+fn kept_table_with(mirror_on: bool, compiled: Option<&str>) -> Option<&str> {
+    compiled.filter(|_| mirror_on)
+}
+
+/// Keeps the index `text` in the game folder `game`: the mirror's copy (`mirrored`) in
+/// [`MIRROR_CACHE`], GitHub's in [`CACHE`], after which the mirror's copy is done with. Each is
+/// written beside its file and moved into place, so a write cut short leaves the last copy as it
+/// was, and the mirror's copy never reaches the file that holds GitHub's.
+fn keep(game: &Path, text: &str, mirrored: bool) {
+    let to = game.join(if mirrored { MIRROR_CACHE } else { CACHE });
+    let Some(dir) = to.parent() else {
+        return;
+    };
+    let _ = fs::create_dir_all(dir);
+    let Ok(mut part) = tempfile::NamedTempFile::new_in(dir) else {
+        return;
+    };
+    if std::io::Write::write_all(&mut part, text.as_bytes()).is_err() || part.persist(&to).is_err()
+    {
+        return;
+    }
+    if !mirrored {
+        let _ = fs::remove_file(game.join(MIRROR_CACHE));
+    }
+}
+
+/// A kept copy of the index, and when it was written.
+struct Kept {
+    text: String,
+    at: Option<std::time::SystemTime>,
+}
+
+fn read_kept(path: &Path) -> Option<Kept> {
+    let text = fs::read_to_string(path).ok()?;
+    let at = fs::metadata(path).and_then(|m| m.modified()).ok();
+    Some(Kept { text, at })
+}
+
+/// The index kept in the game folder `game`. Every reader of the kept index comes through here:
+/// the mirror's copy when [`mirror_stands_in`] says so (`compiled`: this launcher's table entry for
+/// the index; `hidden`: whether GitHub hides Horizon), else GitHub's. A mirror copy found to be
+/// done with is removed; one kept while GitHub couldn't be asked stays for later.
+fn kept_index(
+    game: &Path,
+    compiled: Option<&str>,
+    hidden: impl FnOnce() -> Option<bool>,
+) -> Option<(Index, bool)> {
+    let github = read_kept(&game.join(CACHE));
+    let (text, mirrored) = match read_kept(&game.join(MIRROR_CACHE)) {
+        None => (github?.text, false),
+        Some(mirror) => match mirror_stands_in(&mirror, github.as_ref(), compiled, hidden) {
+            Some(true) => (mirror.text, true),
+            done => {
+                if done == Some(false) {
+                    let _ = fs::remove_file(game.join(MIRROR_CACHE));
+                }
+                (github?.text, false)
+            }
+        },
+    };
+    parsed(text).ok().map(|(index, _)| (index, mirrored))
+}
+
+/// Whether the mirror's kept copy stands in for the registry rather than GitHub's: this launcher's
+/// compiled table lists exactly its SHA-256 (`compiled`; a copy kept by a launcher with another
+/// table, or changed since, never does), it was written after GitHub's copy (which the game also
+/// writes, and which wins a tie), and GitHub hides Horizon (`hidden`, asked only then). Some(false):
+/// it is done with. None: GitHub couldn't be asked, so GitHub's copy stands in for now.
+fn mirror_stands_in(
+    mirror: &Kept,
+    github: Option<&Kept>,
+    compiled: Option<&str>,
+    hidden: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    let listed =
+        compiled == Some(horizon_release_sign::sha256_hex(mirror.text.as_bytes()).as_str());
+    let newer = github.is_none_or(|github| match (mirror.at, github.at) {
+        (Some(mirror), Some(github)) => mirror > github,
+        _ => false,
+    });
+    if !(listed && newer) {
+        return Some(false);
+    }
+    hidden()
+}
+
+/// The index, its text and, when it is Horizon's download mirror's copy, its SHA-256.
+fn fetch_index() -> Result<(Index, String, Option<String>), String> {
     use std::io::Read;
     let at = location();
     let text = if at.starts_with("https://") {
@@ -142,7 +260,10 @@ fn fetch_index() -> Result<(Index, String), String> {
             Err(ureq::Error::Status(404, response)) => {
                 match crate::release_mirror::frozen_copy(&at)? {
                     Some(bytes) => {
-                        return parsed(String::from_utf8(bytes).map_err(|e| e.to_string())?)
+                        let sha256 = horizon_release_sign::sha256_hex(&bytes);
+                        let (index, text) =
+                            parsed(String::from_utf8(bytes).map_err(|e| e.to_string())?)?;
+                        return Ok((index, text, Some(sha256)));
                     }
                     None => Err(ureq::Error::Status(404, response)),
                 }
@@ -163,7 +284,8 @@ fn fetch_index() -> Result<(Index, String), String> {
     } else {
         fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?
     };
-    parsed(text)
+    let (index, text) = parsed(text)?;
+    Ok((index, text, None))
 }
 
 fn parsed(text: String) -> Result<(Index, String), String> {
@@ -1373,15 +1495,15 @@ pub fn before_play(home: &Path) {
     if !from_registry {
         return;
     }
-    let kept = fs::read_to_string(crate::backend::game_home().join(CACHE)).ok();
-    let parse = |t: String| match local() {
-        true => Index::parse_local(&t).ok(),
-        false => Index::parse(&t).ok(),
-    };
-    if let Some(index) = kept.and_then(parse) {
-        for line in turn_off_revoked(&index, home) {
-            eprintln!("{line}");
-        }
+    // What GitHub is remembered to answer, never asked here: the game must not wait on it.
+    let kept = turn_off_by_kept(
+        home,
+        &crate::backend::game_home(),
+        kept_table(),
+        crate::release_mirror::repo_hidden_remembered,
+    );
+    for line in kept {
+        eprintln!("{line}");
     }
     let home = home.to_owned();
     std::thread::spawn(move || {
@@ -1389,6 +1511,18 @@ pub fn before_play(home: &Path) {
             turn_off_revoked(&index, &home);
         }
     });
+}
+
+/// [`turn_off_revoked`] by the index kept in the game folder `game` ([`kept_index`]).
+fn turn_off_by_kept(
+    home: &Path,
+    game: &Path,
+    compiled: Option<&str>,
+    hidden: impl FnOnce() -> Option<bool>,
+) -> Vec<String> {
+    kept_index(game, compiled, hidden)
+        .map(|(index, _)| turn_off_revoked(&index, home))
+        .unwrap_or_default()
 }
 
 pub mod auto;

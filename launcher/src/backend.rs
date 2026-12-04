@@ -719,7 +719,7 @@ pub fn releases_from_network() -> Result<Vec<Release>, String> {
 pub(crate) fn parse_releases(
     list: &serde_json::Value,
     asset: Option<&str>,
-    keep: fn(&str) -> bool,
+    keep: impl Fn(&str) -> bool,
 ) -> Vec<Release> {
     let mut out = Vec::new();
     for r in list.as_array().into_iter().flatten() {
@@ -817,15 +817,45 @@ fn game_releases_with(
 /// a day, so the newest launcher release can be older than all of those: then the newest
 /// `launcher@` and `launcher-v` tags are looked up one by one (a draft's tag is skipped: it has no
 /// public release).
+/// While GitHub hides the repository it has none, and the mirror's newer mirror launchers are the
+/// update ([`crate::mirror_update`]).
 fn launcher_releases_in(list: &serde_json::Value) -> Vec<Release> {
-    launcher_releases_in_with(list, |url| crate::github::json_optional(&url))
+    let own = own_tag();
+    let found = launcher_releases_in_with(list, &own, |url| crate::github::json_optional(&url));
+    with_mirrored(found, crate::mirror_update::releases(), &own)
 }
 
-fn launcher_releases_in_with(
+/// `found` (GitHub's launcher releases, or a saved or Kira's copy of them) and `mirrored` (the
+/// mirror's newer mirror launchers, empty unless this is a mirror launcher and GitHub hides
+/// Horizon) as one list, newest first: the newest of either with a build here is the update, and
+/// an official launcher wins whenever it is newer. An older official release in `found` never
+/// hides a mirror update. Only what may update `own` is in either
+/// ([`crate::mirror_update::may_offer`]).
+pub(crate) fn with_mirrored(
+    found: Vec<Release>,
+    mirrored: Vec<Release>,
+    own: &str,
+) -> Vec<Release> {
+    let offered = |r: &Release| crate::mirror_update::may_offer(&r.tag, own);
+    if mirrored.is_empty() {
+        return found.into_iter().filter(offered).collect();
+    }
+    let mut all = found;
+    all.extend(mirrored);
+    all.retain(offered);
+    all.sort_by(|a, b| compare_launcher_versions(&b.tag, &a.tag));
+    all
+}
+
+/// A mirror tag `own` may not take is never listed, so it neither stands in front of an official
+/// release nor stops the lookup of older ones.
+pub(crate) fn launcher_releases_in_with(
     list: &serde_json::Value,
+    own: &str,
     json: impl Fn(String) -> Result<Option<serde_json::Value>, String>,
 ) -> Vec<Release> {
-    let found = parse_releases(list, launcher_asset(), is_launcher_tag);
+    let listed = |tag: &str| is_launcher_tag(tag) && crate::mirror_update::may_offer(tag, own);
+    let found = parse_releases(list, launcher_asset(), listed);
     if found.iter().any(|r| r.asset.is_some()) {
         return found;
     }
@@ -836,16 +866,13 @@ fn launcher_releases_in_with(
         if tags.is_empty() {
             if let Ok(Some(refs)) = json(format!("{api}/git/matching-refs/tags/{prefix}")) {
                 tags = newest_launcher_tags(&refs);
+                tags.retain(|t| listed(t));
             }
         }
     }
     for tag in tags.into_iter().take(3) {
         if let Ok(Some(release)) = json(format!("{api}/releases/tags/{tag}")) {
-            let one = parse_releases(
-                &serde_json::json!([release]),
-                launcher_asset(),
-                is_launcher_tag,
-            );
+            let one = parse_releases(&serde_json::json!([release]), launcher_asset(), listed);
             if one.iter().any(|r| r.asset.is_some()) {
                 return one;
             }
@@ -3633,10 +3660,10 @@ pub fn launcher_update(releases: &[Release]) -> Option<Release> {
     launcher_update_from(releases, &own_tag())
 }
 
-fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
+pub(crate) fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
     releases
         .iter()
-        .find(|r| r.asset.is_some())
+        .find(|r| r.asset.is_some() && crate::mirror_update::may_offer(&r.tag, own))
         .filter(|r| compare_launcher_versions(&r.tag, own).is_gt())
         .cloned()
 }
@@ -3790,10 +3817,25 @@ pub fn nightly_downgrade(release: &Release, installed: &[String]) -> Option<Stri
     })
 }
 
-/// The launcher's own path, read once at start: after a self-update the running file is gone.
+/// The launcher's own path, read once at start: after a self-update the running file is gone. In a
+/// mirror launcher's installer, which runs from its stage, the file it replaces
+/// ([`set_install_target`]).
 pub fn exe_path() -> &'static Path {
     static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(target) = INSTALL_TARGET.get() {
+        return target;
+    }
     EXE.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from(LAUNCHER_BINARY)))
+}
+
+static INSTALL_TARGET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Makes `target` this process's launcher file, for [`exe_path`], [`update_target`] and
+/// everything that replaces, locks or restarts it; and never an AppImage of its own
+/// ([`appimage_path`]: a staged AppImage's runtime names the stage). Only the installer
+/// (`update_handoff::run`) sets it, before it reads any of them.
+pub(crate) fn set_install_target(target: PathBuf) {
+    let _ = INSTALL_TARGET.set(target);
 }
 
 /// The AppImage this launcher runs from, when it does: the runtime sets `$APPIMAGE` to the file it
@@ -3801,6 +3843,9 @@ pub fn exe_path() -> &'static Path {
 /// mount, gone with it. Updating and restarting work on this file, and the menu entry, shortcuts and
 /// agent configurations start it.
 pub fn appimage_path() -> Option<PathBuf> {
+    if INSTALL_TARGET.get().is_some() {
+        return None;
+    }
     appimage_path_in(
         std::env::var_os("APPIMAGE").as_deref(),
         std::env::var_os("APPDIR").as_deref(),
@@ -3872,9 +3917,15 @@ pub(crate) fn installed_launcher_version(path: &Path) -> Option<String> {
 /// Puts `new` at `exe`, the path this launcher started from. The running process keeps its
 /// file (unlinked) and works on. Unix only: `self_replace` asks the system where the running
 /// binary is, and Linux answers "<path> (deleted)" once the file has been replaced, so a second
-/// update in the same run failed with "No such file or directory".
+/// update in the same run failed with "No such file or directory". Only if `unchanged` still
+/// holds right before `exe` is replaced, once the new file is ready beside it: false when it
+/// didn't, and nothing was replaced.
 #[cfg(unix)]
-fn replace_binary(new: &Path, exe: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_binary_if(
+    new: &Path,
+    exe: &Path,
+    unchanged: &dyn Fn() -> bool,
+) -> std::io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
     let dir = exe.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "the launcher has no folder")
@@ -3884,8 +3935,11 @@ fn replace_binary(new: &Path, exe: &Path) -> std::io::Result<()> {
     let mode = fs::metadata(exe).map_or(0o755, |m| m.permissions().mode() | 0o111);
     let result = fs::copy(new, &temp)
         .and_then(|_| fs::set_permissions(&temp, fs::Permissions::from_mode(mode)))
-        .and_then(|_| fs::rename(&temp, exe));
-    if result.is_err() {
+        .and_then(|_| match unchanged() {
+            true => fs::rename(&temp, exe).map(|()| true),
+            false => Ok(false),
+        });
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temp);
     }
     result
@@ -3896,9 +3950,14 @@ fn replace_binary(new: &Path, exe: &Path) -> std::io::Result<()> {
 /// and a later start removes the old file (`remove_replaced_binaries`). The `self_replace` crate
 /// did this by copying the launcher under a random hidden name and starting that copy to delete
 /// the original through a hidden `cmd.exe`, which Microsoft Defender quarantines as
-/// Trojan:Script/Wacatac (#3175).
+/// Trojan:Script/Wacatac (#3175). Only if `unchanged` still holds right before `exe` steps aside,
+/// once the new file is ready beside it: false when it didn't, and nothing was replaced.
 #[cfg(not(unix))]
-fn replace_binary(new: &Path, exe: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_binary_if(
+    new: &Path,
+    exe: &Path,
+    unchanged: &dyn Fn() -> bool,
+) -> std::io::Result<bool> {
     use std::sync::atomic::{AtomicU32, Ordering};
     // A second update in the same run moves the first one's binary aside too.
     static MOVED: AtomicU32 = AtomicU32::new(0);
@@ -3916,6 +3975,10 @@ fn replace_binary(new: &Path, exe: &Path) -> std::io::Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(e);
     }
+    if !unchanged() {
+        let _ = fs::remove_file(&temp);
+        return Ok(false);
+    }
     match fs::rename(exe, &old) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             let _ = fs::remove_file(&temp);
@@ -3928,7 +3991,7 @@ fn replace_binary(new: &Path, exe: &Path) -> std::io::Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(e);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The file every launcher locks to replace the launcher at `target` ([`lock_update`]): beside
@@ -3955,7 +4018,7 @@ pub(crate) fn lock_update(lock: &Path) -> Result<fs::File, String> {
         .map_err(|e| format!("Could not lock {}: {e}", lock.display()))
 }
 
-/// Deletes the binaries earlier self-updates moved aside (`replace_binary`), and the copies of an
+/// Deletes the binaries earlier self-updates moved aside (`replace_binary_if`), and the copies of an
 /// update that stopped before its new binary took its place (`<name>.update-<pid>`). The one the
 /// launcher just restarted from is still exiting, so this keeps trying for a few seconds in the
 /// background; one that stays in use (another launcher window) goes on a later start.
@@ -4210,8 +4273,62 @@ pub(crate) fn process_alive(pid: u32) -> bool {
     }
 }
 
-fn file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
+    sha256_of(&mut fs::File::open(path).map_err(|e| e.to_string())?)
+}
+
+/// What the file at `path` is, for a placement that must replace exactly the file it read: its
+/// metadata and its SHA-256, read through one open handle. The path is looked at before and after
+/// the hash, and the handle's own metadata must match both: a file put in place by rename while
+/// it was hashed (the hash still reads the old one) makes them differ, and then there is no
+/// identity (None), so the placement drops. What remains is the moment between the last look and
+/// the rename.
+pub(crate) fn file_identity(path: &Path) -> Option<String> {
+    file_identity_with(path, || {})
+}
+
+/// [`file_identity`], with `hashing` run while the file is open, before it is hashed (a test puts
+/// another file in place there).
+pub(crate) fn file_identity_with(path: &Path, hashing: impl FnOnce()) -> Option<String> {
+    let before = fs::metadata(path).ok().map(|m| stamp(&m))?;
+    let mut file = fs::File::open(path).ok()?;
+    let held = stamp(&file.metadata().ok()?);
+    hashing();
+    let sha256 = sha256_of(&mut file).ok()?;
+    let after = fs::metadata(path).ok().map(|m| stamp(&m))?;
+    (before == held && held == after).then(|| format!("{after} {sha256}"))
+}
+
+/// The metadata [`file_identity`] compares: on Unix the device and inode (a rename brings
+/// another), the size and the change and modification times to the nanosecond; elsewhere the
+/// size and the creation and modification times.
+fn stamp(m: &fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}:{}:{}:{}.{}:{}.{}",
+            m.dev(),
+            m.ino(),
+            m.size(),
+            m.ctime(),
+            m.ctime_nsec(),
+            m.mtime(),
+            m.mtime_nsec()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let time = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos())
+        };
+        format!("{}:{}:{}", m.len(), time(m.created()), time(m.modified()))
+    }
+}
+
+fn sha256_of(file: &mut fs::File) -> Result<String, String> {
     let mut hash = horizon_release_sign::Sha256::default();
     let mut buf = vec![0u8; 1 << 16];
     loop {
@@ -4226,11 +4343,11 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 /// Checks the stage's archive against the signed SHA-256 again, then hands `place` the launcher
 /// from those same bytes: an AppImage is the archive, anything else is unpacked afresh, whatever
 /// has happened to the stage since it was downloaded. Nothing is placed when the bytes differ.
-pub fn place_checked(
+pub fn place_checked<T>(
     work: &Path,
     staged: &Staged,
-    place: impl FnOnce(&Staged) -> Result<(), String>,
-) -> Result<(), String> {
+    place: impl FnOnce(&Staged) -> Result<T, String>,
+) -> Result<T, String> {
     let not_staged = || {
         format!(
             "{} is not a launcher update this launcher downloaded.",
@@ -4282,17 +4399,100 @@ pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), Stri
         let work = update_work_dir();
         let target = update_target();
         let placed = lock_update(&update_lock_file(&target)).and_then(|_lock| {
-            // An installer may have put this release in while this one downloaded.
-            if already_in_place(installed_launcher_version(&target).as_deref(), &staged.tag) {
-                return Ok(());
-            }
-            place_checked(&work, &staged, place_staged)
+            place_over(
+                &staged,
+                &work,
+                crate::release_mirror::repo_hidden_now,
+                || installed_launcher_version(&target),
+                || file_identity(&target),
+                place_staged_if,
+            )
         });
         remove_stage(&work, &staged.payload);
         placed?;
     }
     progress(1.0);
     Ok(())
+}
+
+/// The command line's update under the lock ([`place_locked`]): an installer may have put this
+/// release (or a newer one) in while this one downloaded, and a mirror launcher it may not place
+/// fails the update saying why.
+pub(crate) fn place_over(
+    staged: &Staged,
+    work: &Path,
+    hidden_now: impl FnOnce() -> bool,
+    version: impl Fn() -> Option<String>,
+    identity: impl Fn() -> Option<String>,
+    place: impl FnOnce(&Staged, &dyn Fn() -> bool) -> Result<bool, String>,
+) -> Result<(), String> {
+    match place_locked(staged, work, hidden_now, version, identity, place)? {
+        Placed::Refused(why) => Err(why),
+        Placed::Done | Placed::AlreadyInPlace => Ok(()),
+    }
+}
+
+/// What [`place_locked`] came to.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Placed {
+    Done,
+    /// This release or a newer one is there already: nothing was done.
+    AlreadyInPlace,
+    /// A mirror launcher that may not replace what is there, or not now: nothing was done.
+    Refused(String),
+}
+
+/// Puts `staged` in place of the launcher at the update target, under the update lock (the caller
+/// holds it). `version` and `identity` read the file in place now: its version, and its SHA-256.
+/// `place` puts the checked bytes in place only if the check it is handed still holds right before
+/// it replaces the file.
+///
+/// An official launcher goes in unless this release or a newer one is there already, as always.
+/// A mirror launcher, in this order: GitHub is asked first (`hidden_now`; it goes in only while
+/// GitHub hides Horizon), the stage is checked and unpacked again ([`place_checked`]), and only
+/// then the file in place is read and the rule applied to it
+/// ([`crate::mirror_update::refused_by_rule`]: an older mirror build of the same version). It
+/// replaces exactly the file it read: if that file is no longer the same bytes right before the
+/// replacement (another launcher copied over it by hand, which doesn't take the lock), nothing is
+/// replaced. A read that changes the file it reads counts as such a change.
+pub(crate) fn place_locked(
+    staged: &Staged,
+    work: &Path,
+    hidden_now: impl FnOnce() -> bool,
+    version: impl Fn() -> Option<String>,
+    identity: impl Fn() -> Option<String>,
+    place: impl FnOnce(&Staged, &dyn Fn() -> bool) -> Result<bool, String>,
+) -> Result<Placed, String> {
+    let tag = staged.tag.as_str();
+    if already_in_place(version().as_deref(), tag) {
+        return Ok(Placed::AlreadyInPlace);
+    }
+    if !crate::mirror_update::is_mirror_class(tag) {
+        return place_checked(work, staged, |checked| place(checked, &|| true))
+            .map(|_| Placed::Done);
+    }
+    if let Some(why) = crate::mirror_update::refused_by_github(tag, hidden_now) {
+        return Ok(Placed::Refused(why));
+    }
+    place_checked(work, staged, |checked| {
+        // The bytes first, then what they are: a change between the two shows at the end.
+        let read = identity();
+        let installed = version();
+        if already_in_place(installed.as_deref(), tag) {
+            return Ok(Placed::AlreadyInPlace);
+        }
+        if let Some(why) = crate::mirror_update::refused_by_rule(tag, installed.as_deref()) {
+            return Ok(Placed::Refused(why));
+        }
+        let unchanged = || read.is_some() && identity() == read;
+        Ok(match place(checked, &unchanged)? {
+            true => Placed::Done,
+            false => Placed::Refused(format!(
+                "{tag} from Horizon's download mirror was not installed: the launcher it was to \
+                 replace changed while it was being installed."
+            )),
+        })
+    })
 }
 
 /// Downloads and unpacks a launcher release next to this one without putting it in place yet
@@ -4310,11 +4510,25 @@ pub fn stage_update(release: &Release, progress: impl Fn(f32)) -> Result<Option<
     {
         return Ok(None);
     }
-    let sha256 = signed_digest(&release.tag, launcher_asset().unwrap_or_default())?;
+    let asset = launcher_asset().unwrap_or_default();
+    // A mirror launcher is checked against the mirror launcher keys only, never the release keys.
+    let mirrored = crate::mirror_update::is_mirror_class(&release.tag);
+    let sha256 = match mirrored {
+        true => crate::mirror_update::digest(&release.tag, asset)?,
+        false => signed_digest(&release.tag, asset)?,
+    };
     let work = update_work_dir();
     remove_abandoned_stages(&work, std::time::SystemTime::now(), process_alive);
     let stage = new_stage_folder(&work)?;
-    let staged = fill_stage(&stage, &release.tag, &url, size, &sha256, &progress);
+    let staged = fill_stage(
+        &stage,
+        &release.tag,
+        &url,
+        size,
+        &sha256,
+        mirrored,
+        &progress,
+    );
     if staged.is_err() {
         let _ = fs::remove_dir_all(&stage);
     }
@@ -4327,10 +4541,14 @@ fn fill_stage(
     url: &str,
     size: u64,
     sha256: &str,
+    mirrored: bool,
     progress: &impl Fn(f32),
 ) -> Result<Staged, String> {
     let archive = stage.join(archive_name(url));
-    download(url, size, sha256, &archive, progress)?;
+    match mirrored {
+        true => crate::mirror_update::download(url, size, sha256, &archive, progress)?,
+        false => download(url, size, sha256, &archive, progress)?,
+    }
     let staged = |payload| {
         Ok(Staged {
             tag: tag.to_owned(),
@@ -4367,29 +4585,41 @@ fn fill_stage(
 /// Puts a [`stage_update`]d launcher where this one runs from: the AppImage, the `.app` bundle
 /// or the binary. [`place_checked`] calls this with the bytes it has just checked.
 pub fn place_staged(staged: &Staged) -> Result<(), String> {
+    place_staged_if(staged, &|| true).map(|_| ())
+}
+
+/// [`place_staged`], but only if `unchanged` still holds right before the file in place is
+/// replaced: false when it didn't, and nothing was replaced.
+pub(crate) fn place_staged_if(
+    staged: &Staged,
+    unchanged: &dyn Fn() -> bool,
+) -> Result<bool, String> {
     let new = &staged.payload;
     if let Some(appimage) = appimage_path() {
-        replace_binary(new, &appimage).map_err(|e| {
+        return replace_binary_if(new, &appimage, unchanged).map_err(|e| {
             format!(
                 "Could not replace the AppImage at {}: {e}",
                 appimage.display()
             )
-        })?;
-        return Ok(());
+        });
     }
-    match app_bundle(exe_path()) {
-        Some(app) if new.extension().is_some_and(|e| e == "app") => replace_bundle(new, app)?,
-        _ => replace_binary(new, exe_path()).map_err(|e| {
+    let placed = match app_bundle(exe_path()) {
+        Some(app) if new.extension().is_some_and(|e| e == "app") => {
+            unchanged() && replace_bundle(new, app).map(|()| true)?
+        }
+        _ => replace_binary_if(new, exe_path(), unchanged).map_err(|e| {
             format!(
                 "Could not replace the launcher at {}: {e}",
                 exe_path().display()
             )
         })?,
-    }
+    };
     // An installed launcher's Uninstall entry names the new version (installer.rs).
     #[cfg(windows)]
-    crate::installer::after_update(launcher_version(&staged.tag).unwrap_or(VERSION));
-    Ok(())
+    if placed {
+        crate::installer::after_update(launcher_version(&staged.tag).unwrap_or(VERSION));
+    }
+    Ok(placed)
 }
 
 /// The website's install page, where a launcher that can't update itself sends the player.
@@ -6639,7 +6869,7 @@ pub fn {f}("
         let asked = std::cell::RefCell::new(Vec::new());
         let lookup = |with_new: bool| {
             asked.borrow_mut().clear();
-            launcher_releases_in_with(&serde_json::json!([]), |url| {
+            launcher_releases_in_with(&serde_json::json!([]), "launcher@0.1.0", |url| {
                 asked
                     .borrow_mut()
                     .push(url.rsplit('/').next().unwrap_or("").to_string());
@@ -8003,7 +8233,7 @@ pub fn {f}("
         fs::set_permissions(dir.join("other"), fs::Permissions::from_mode(0o644)).unwrap();
         fs::rename(dir.join("other"), &exe).unwrap();
         fs::write(dir.join("new"), "new").unwrap();
-        replace_binary(&dir.join("new"), &exe).unwrap();
+        assert!(replace_binary_if(&dir.join("new"), &exe, &|| true).unwrap());
         assert_eq!(fs::read_to_string(&exe).unwrap(), "new");
         // The file there keeps its mode, made executable (the swapped-in one was 0644).
         assert_eq!(
@@ -8012,7 +8242,7 @@ pub fn {f}("
         );
         // Gone altogether: it is put back, executable.
         fs::remove_file(&exe).unwrap();
-        replace_binary(&dir.join("new"), &exe).unwrap();
+        assert!(replace_binary_if(&dir.join("new"), &exe, &|| true).unwrap());
         assert_eq!(fs::read_to_string(&exe).unwrap(), "new");
         assert_eq!(
             fs::metadata(&exe).unwrap().permissions().mode() & 0o777,
@@ -8026,6 +8256,37 @@ pub fn {f}("
             .collect();
         names.sort();
         assert_eq!(names, ["horizon-launcher", "new"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A launcher put in place by rename while the one there is hashed: the hash still reads the
+    /// old file, but the path's metadata afterwards is the new one's, so there is no identity and
+    /// a placement bound to it drops. Written over in place meanwhile: the same.
+    #[test]
+    fn a_launcher_swapped_in_while_it_is_hashed_has_no_identity() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-launcher-identity-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("horizon-launcher");
+        fs::write(&exe, "launcher in place").unwrap();
+        let read = file_identity(&exe).unwrap();
+        assert_eq!(
+            file_identity(&exe).as_ref(),
+            Some(&read),
+            "stable when untouched"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(dir.join("other"), "launcher in place").unwrap();
+        let swapped = file_identity_with(&exe, || fs::rename(dir.join("other"), &exe).unwrap());
+        assert_eq!(swapped, None, "renamed in while hashed");
+        // Same bytes, another file: what was read is no longer there.
+        assert_ne!(file_identity(&exe), Some(read));
+        let now = file_identity(&exe).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let overwritten = file_identity_with(&exe, || fs::write(&exe, "written over!!").unwrap());
+        assert_eq!(overwritten, None, "written over while hashed");
+        assert_ne!(file_identity(&exe), Some(now));
         let _ = fs::remove_dir_all(&dir);
     }
 

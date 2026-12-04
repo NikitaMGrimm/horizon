@@ -15,7 +15,9 @@
 //! Every launcher keeps it: the installer is whatever launcher file is in place when Update is
 //! pressed, so a window and its installer can be different versions and this command line can't
 //! change. The SHA-256 travels in [`SHA256_ENV`], which an older installer ignores; an older window
-//! gives none, and a file that can't be checked doesn't go in.
+//! gives none, and a file that can't be checked doesn't go in. A mirror launcher's stage is the one
+//! exception: it is its own installer, told the file to replace in [`TARGET_ENV`]
+//! ([`installer_for`]), so every mirror launcher keeps that variable and the check under the lock.
 use crate::backend::{self, Staged};
 use std::ffi::OsString;
 use std::fs;
@@ -27,6 +29,9 @@ use std::time::Duration;
 pub const COMMAND: &str = "apply-update";
 const RESTART: &str = "--restart";
 const SHA256_ENV: &str = "HORIZON_LAUNCHER_UPDATE_SHA256";
+/// For a mirror launcher's installer, which runs from its stage: the launcher file it replaces and
+/// restarts ([`installer_for`]). Read only by the installer, and removed from its environment.
+const TARGET_ENV: &str = "HORIZON_LAUNCHER_UPDATE_TARGET";
 /// On a launcher started by a restart for links.json's `min_launcher` (`min_launcher`): the new
 /// one, or the old one again after a failure, or this one when the new one was already in place.
 /// That launcher doesn't restart for the minimum again. The window gives it to its installer,
@@ -137,10 +142,9 @@ pub fn hand_over(staged: &Staged, restart: bool) -> Result<(), String> {
 
 fn hand_over_with(staged: &Staged, restart: bool, for_minimum: bool) -> Result<(), String> {
     backend::mark_handed_over(staged);
-    let installer = backend::update_target();
-    let mut cmd = installer_command(
-        &installer,
+    let (installer, mut cmd) = installer_for(
         staged,
+        &backend::update_target(),
         restart,
         for_minimum,
         std::env::args_os().skip(1),
@@ -161,6 +165,38 @@ fn hand_over_with(staged: &Staged, restart: bool, for_minimum: bool) -> Result<(
     // The pipe's other end stays open until this process exits: the installer's sign to go on.
     std::mem::forget(child.stdin.take());
     Ok(())
+}
+
+/// The installer for `staged` over the launcher file `target`, and its command line. That is the
+/// file in place, except for a mirror launcher, which is its own installer: the file in place can
+/// be any launcher by then (put there by hand, or by another installer), and one from before the
+/// mirror rule would put the stage over itself unchecked. The staged build, signed with the mirror
+/// launcher key, applies the mirror rule under the lock ([`backend::place_locked`]); it is told the file it
+/// replaces in [`TARGET_ENV`], since it runs from its stage.
+fn installer_for(
+    staged: &Staged,
+    target: &Path,
+    restart: bool,
+    for_minimum: bool,
+    window_args: impl IntoIterator<Item = OsString>,
+) -> (PathBuf, Command) {
+    let own = crate::mirror_update::is_mirror_class(&staged.tag);
+    let installer = if own {
+        staged.payload.clone()
+    } else {
+        target.to_path_buf()
+    };
+    let mut cmd = installer_command(&installer, staged, restart, for_minimum, window_args);
+    if own {
+        cmd.env(TARGET_ENV, target);
+    }
+    (installer, cmd)
+}
+
+/// The launcher file a mirror launcher's installer puts itself in place of ([`installer_for`]),
+/// from [`TARGET_ENV`]: an absolute path, or nothing.
+fn install_target(given: Option<OsString>) -> Option<PathBuf> {
+    given.map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
 fn installer_command(
@@ -251,6 +287,11 @@ pub fn run() -> Option<i32> {
         return None;
     }
     let sha256 = std::env::var(SHA256_ENV).unwrap_or_default();
+    // Before anything reads the launcher's path: from here it is the file this replaces.
+    if let Some(target) = install_target(std::env::var_os(TARGET_ENV)) {
+        backend::set_install_target(target);
+    }
+    std::env::remove_var(TARGET_ENV);
     let Some(request) = parse(args, sha256) else {
         eprintln!(
             "usage: horizon-launcher {COMMAND} <tag> <staged file> [{RESTART} [-- <arguments>]]"
@@ -287,40 +328,45 @@ fn install(staged: &Staged) -> Result<(), String> {
     let target = backend::update_target();
     install_locked(
         &backend::update_lock_file(&target),
-        || backend::installed_launcher_version(&target),
         staged,
         &backend::update_work_dir(),
-        backend::place_staged,
+        crate::release_mirror::repo_hidden_now,
+        || backend::installed_launcher_version(&target),
+        || backend::file_identity(&target),
+        backend::place_staged_if,
     )
 }
 
-/// [`install_over`] under the update lock ([`backend::lock_update`]), with the version in place
+/// [`install_over`] under the update lock ([`backend::lock_update`]), with the launcher in place
 /// read only once it is held: an installer that waited for another one sees what that one put in.
 fn install_locked(
     lock: &Path,
-    installed: impl FnOnce() -> Option<String>,
     staged: &Staged,
     work: &Path,
-    place: impl FnOnce(&Staged) -> Result<(), String>,
+    hidden_now: impl FnOnce() -> bool,
+    version: impl Fn() -> Option<String>,
+    identity: impl Fn() -> Option<String>,
+    place: impl FnOnce(&Staged, &dyn Fn() -> bool) -> Result<bool, String>,
 ) -> Result<(), String> {
     let _lock = backend::lock_update(lock)?;
-    install_over(installed().as_deref(), staged, work, place)
+    install_over(staged, work, hidden_now, version, identity, place)
 }
 
-/// `installed` is the version of the launcher in place, which may have changed since this update
-/// was staged: `horizon-launcher update` or another window can have put this version there, or a
-/// newer one this older stage must not replace. Only what a launcher downloaded and whose signed
-/// SHA-256 still holds goes in, never a file from elsewhere.
+/// The launcher in place may have changed since this update was staged: `horizon-launcher update`
+/// or another window can have put this version there, or a newer one this older stage must not
+/// replace. Only what a launcher downloaded and whose signed SHA-256 still holds goes in, never a
+/// file from elsewhere. A mirror launcher goes in only as [`backend::place_locked`] lets it, over
+/// exactly the file it read, while GitHub still hides Horizon: otherwise it is dropped without a
+/// word, and the launcher in place updates as usual.
 fn install_over(
-    installed: Option<&str>,
     staged: &Staged,
     work: &Path,
-    place: impl FnOnce(&Staged) -> Result<(), String>,
+    hidden_now: impl FnOnce() -> bool,
+    version: impl Fn() -> Option<String>,
+    identity: impl Fn() -> Option<String>,
+    place: impl FnOnce(&Staged, &dyn Fn() -> bool) -> Result<bool, String>,
 ) -> Result<(), String> {
-    if backend::already_in_place(installed, &staged.tag) {
-        return Ok(());
-    }
-    backend::place_checked(work, staged, place)
+    backend::place_locked(staged, work, hidden_now, version, identity, place).map(|_| ())
 }
 
 fn failure_file() -> PathBuf {
@@ -531,10 +577,18 @@ mod tests {
         work: &Path,
     ) -> (Result<(), String>, Option<Vec<u8>>) {
         let placed = std::cell::RefCell::new(None);
-        let result = install_over(installed, staged, work, |new| {
-            *placed.borrow_mut() = Some(fs::read(&new.payload).unwrap());
-            Ok(())
-        });
+        let result = install_over(
+            staged,
+            work,
+            || true,
+            || installed.map(str::to_owned),
+            || Some("the launcher in place".into()),
+            |new, unchanged| {
+                assert!(unchanged());
+                *placed.borrow_mut() = Some(fs::read(&new.payload).unwrap());
+                Ok(true)
+            },
+        );
         (result, placed.into_inner())
     }
 
@@ -654,12 +708,14 @@ mod tests {
                 let placed = std::cell::Cell::new(false);
                 let result = install_locked(
                     &lock,
-                    || in_place.lock().unwrap().clone(),
                     &staged,
                     &work,
-                    |_| {
+                    || true,
+                    || in_place.lock().unwrap().clone(),
+                    || Some("the launcher in place".into()),
+                    |_, _| {
                         placed.set(true);
-                        Ok(())
+                        Ok(true)
                     },
                 );
                 (result, placed.get())
@@ -725,5 +781,203 @@ mod tests {
         let (result, placed) = placed_by(OLD, &request.staged, work);
         assert!(result.is_err());
         assert_eq!(placed, None);
+    }
+
+    /// What `over` (the installer's [`install_over`] or the command line's
+    /// [`backend::place_over`]) does with `staged` when the launcher in place is `installed` and
+    /// GitHub hides Horizon or not (`hidden`): its result and whether it placed anything.
+    type Over = fn(&Staged, &Path, Hidden, ReadNow, ReadNow, Place) -> Result<(), String>;
+    type Hidden<'a> = &'a dyn Fn() -> bool;
+    type ReadNow<'a> = &'a dyn Fn() -> Option<String>;
+    type Place<'a> = &'a dyn Fn(&Staged, &dyn Fn() -> bool) -> Result<bool, String>;
+
+    fn over_with(
+        over: Over,
+        installed: Option<&str>,
+        staged: &Staged,
+        work: &Path,
+        hidden: Option<bool>,
+    ) -> (Result<(), String>, bool) {
+        let placed = std::cell::Cell::new(false);
+        let hidden_now =
+            || hidden.expect("GitHub is asked only for a mirror launcher not already in place");
+        let version = || installed.map(str::to_owned);
+        let identity = || Some("the launcher in place".to_owned());
+        let place = |_: &Staged, unchanged: &dyn Fn() -> bool| {
+            placed.set(unchanged());
+            Ok(placed.get())
+        };
+        (
+            over(staged, work, &hidden_now, &version, &identity, &place),
+            placed.get(),
+        )
+    }
+
+    /// The cases both placing paths share: (launcher in place, GitHub hides Horizon, goes in).
+    /// A staged mirror launcher replaces only an older mirror build of its own version, and only
+    /// while GitHub still hides Horizon: an official launcher, another version's mirror build or
+    /// an unreadable one put in place since it was staged is never replaced by it. GitHub is asked
+    /// first, before anything else is checked, unless this build or a newer one is in place.
+    const MIRROR_CASES: [(Option<&str>, Option<bool>, bool); 8] = [
+        (Some("0.2.109-mirror.2"), Some(true), true),
+        (Some("0.2.109-mirror.2"), Some(false), false),
+        (Some("0.2.108"), Some(true), false),
+        (Some("0.2.108"), Some(false), false),
+        (Some("0.2.108-mirror.7"), Some(true), false),
+        (None, Some(true), false),
+        // Already this build or newer: nothing to do, on both paths, and GitHub isn't asked.
+        (Some("0.2.110-mirror.1"), None, false),
+        (Some("0.2.109"), None, false),
+    ];
+
+    fn mirror_stage(name: &str) -> (PathBuf, Staged, Staged) {
+        let (work, _, staged) = stage(name);
+        let mirror = Staged {
+            tag: "launcher@0.2.109-mirror.3".into(),
+            ..staged.clone()
+        };
+        (work, staged, mirror)
+    }
+
+    /// The installer (a window's update, put in when it closes) drops a mirror launcher it may
+    /// not place without a word.
+    #[test]
+    fn the_installer_places_a_mirror_launcher_only_over_an_older_build_of_its_version() {
+        let (work, official, mirror) = mirror_stage("mirror-installer");
+        let over = |s: &Staged, w: &Path, h: Hidden, v: ReadNow, i: ReadNow, p: Place| {
+            install_over(s, w, h, v, i, p)
+        };
+        for (installed, hidden, goes_in) in MIRROR_CASES {
+            let result = over_with(over, installed, &mirror, &work, hidden);
+            assert_eq!(result, (Ok(()), goes_in), "{installed:?} {hidden:?}");
+        }
+        // An official launcher's stage never asks GitHub and goes in as before.
+        let result = over_with(over, Some("0.2.40"), &official, &work, None);
+        assert_eq!(result, (Ok(()), true));
+        let _ = fs::remove_dir_all(work);
+    }
+
+    /// `horizon-launcher update` fails saying why instead.
+    #[test]
+    fn the_command_line_places_a_mirror_launcher_only_over_an_older_build_of_its_version() {
+        let (work, official, mirror) = mirror_stage("mirror-command-line");
+        let over = |s: &Staged, w: &Path, h: Hidden, v: ReadNow, i: ReadNow, p: Place| {
+            backend::place_over(s, w, h, v, i, p)
+        };
+        for (installed, hidden, goes_in) in MIRROR_CASES {
+            let (result, placed) = over_with(over, installed, &mirror, &work, hidden);
+            assert_eq!(placed, goes_in, "{installed:?} {hidden:?}");
+            let in_place = backend::already_in_place(installed, &mirror.tag);
+            assert_eq!(result.is_ok(), goes_in || in_place, "{result:?}");
+        }
+        let (result, _) = over_with(over, Some("0.2.108"), &mirror, &work, Some(true));
+        assert_eq!(
+            result.unwrap_err(),
+            "launcher@0.2.109-mirror.3 from Horizon's download mirror was not installed: it \
+             replaces only an older mirror build of the same version, and the launcher in place \
+             is 0.2.108."
+        );
+        let (result, _) = over_with(over, Some("0.2.109-mirror.2"), &mirror, &work, Some(false));
+        assert!(result
+            .unwrap_err()
+            .starts_with("GitHub shows Horizon again"));
+        let result = over_with(over, Some("0.2.40"), &official, &work, None);
+        assert_eq!(result, (Ok(()), true));
+        let _ = fs::remove_dir_all(work);
+    }
+
+    /// A mirror launcher replaces exactly the file whose version it read: one copied over it by hand
+    /// after that read (a file manager takes no lock) stays, on both paths, and nothing is left
+    /// beside it. The real placement, on real files.
+    #[test]
+    fn a_mirror_launcher_replaces_only_the_file_it_read() {
+        let (work, _, mirror) = mirror_stage("mirror-swapped");
+        let bin = work.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let target = bin.join("horizon-launcher");
+        let run = |swap: bool, over: Over| {
+            fs::write(&target, b"0.2.109-mirror.2 in place").unwrap();
+            let reads = std::cell::Cell::new(0);
+            // The second read is the one under the rule, after the stage was checked again.
+            let version = || {
+                reads.set(reads.get() + 1);
+                if swap && reads.get() == 2 {
+                    fs::write(&target, b"official 0.2.108, copied over it").unwrap();
+                }
+                Some("0.2.109-mirror.2".to_owned())
+            };
+            let identity = || backend::file_identity(&target);
+            let place = |new: &Staged, unchanged: &dyn Fn() -> bool| {
+                backend::replace_binary_if(&new.payload, &target, unchanged)
+                    .map_err(|e| e.to_string())
+            };
+            let result = over(&mirror, &work, &|| true, &version, &identity, &place);
+            let left: Vec<_> = fs::read_dir(&bin)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                // Windows moves the replaced file aside, for a later start to remove.
+                .filter(|name| !name.contains(".old-"))
+                .collect();
+            (result, fs::read(&target).unwrap(), left)
+        };
+        let installer: Over = |s, w, h, v, i, p| install_over(s, w, h, v, i, p);
+        let command_line: Over = |s, w, h, v, i, p| backend::place_over(s, w, h, v, i, p);
+        let one = vec!["horizon-launcher".to_owned()];
+        // Not swapped: the new launcher goes in.
+        for over in [installer, command_line] {
+            assert_eq!(
+                run(false, over),
+                (Ok(()), NEW_LAUNCHER.to_vec(), one.clone())
+            );
+        }
+        // Swapped after its version was read: what was copied in stays.
+        let copied = b"official 0.2.108, copied over it".to_vec();
+        assert_eq!(run(true, installer), (Ok(()), copied.clone(), one.clone()));
+        let (result, in_place, left) = run(true, command_line);
+        assert!(result
+            .unwrap_err()
+            .contains("changed while it was being installed"));
+        assert_eq!((in_place, left), (copied, one));
+        let _ = fs::remove_dir_all(work);
+    }
+
+    /// A window starts the launcher in place as the installer of an official update, and a mirror
+    /// launcher's own staged build as its installer, told the file it replaces: whatever is in
+    /// place by then never runs the placement of a mirror stage.
+    #[test]
+    fn a_mirror_launcher_is_its_own_installer_told_what_it_replaces() {
+        let target = std::env::temp_dir().join("bin").join("horizon-launcher");
+        let official = staged();
+        let mirror = Staged {
+            tag: "launcher@0.2.109-mirror.3".into(),
+            ..staged()
+        };
+        let (installer, cmd) = installer_for(&official, &target, true, false, os(&["play"]));
+        assert_eq!(
+            (installer.as_path(), cmd.get_program()),
+            (target.as_path(), target.as_os_str())
+        );
+        assert_eq!(env_of(&cmd, TARGET_ENV), None);
+        let (installer, cmd) = installer_for(&mirror, &target, true, false, os(&["play"]));
+        assert_eq!(installer, mirror.payload);
+        assert_eq!(cmd.get_program(), mirror.payload.as_os_str());
+        assert_eq!(
+            env_of(&cmd, TARGET_ENV),
+            Some(Some(target.to_string_lossy().into_owned()))
+        );
+        assert_eq!(env_of(&cmd, SHA256_ENV), Some(Some("abc".into())));
+        // Any tag of the mirror's form, well formed or not, never starts the file in place.
+        let odd = Staged {
+            tag: "launcher@0.2.110-mirror.99999999999999999999".into(),
+            ..staged()
+        };
+        assert_eq!(
+            installer_for(&odd, &target, false, false, os(&[])).0,
+            odd.payload
+        );
+        // The installer takes only an absolute path.
+        assert_eq!(install_target(Some(target.clone().into())), Some(target));
+        assert_eq!(install_target(Some("horizon-launcher".into())), None);
+        assert_eq!(install_target(None), None);
     }
 }

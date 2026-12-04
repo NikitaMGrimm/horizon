@@ -788,7 +788,7 @@ fn a_release_off_the_list_is_invisible_to_every_reader() {
         Some(VERSION.to_owned())
     );
     // No launcher on it: no self-update from the mirror.
-    let launchers = launcher_releases_in_with(&list, |_| Ok(None));
+    let launchers = launcher_releases_in_with(&list, &own_tag(), |_| Ok(None));
     assert!(launchers.iter().all(|r| r.asset.is_none()), "{launchers:?}");
     // Asked by tag, the unlisted ones are absent.
     for tag in ["v0.2.98", "launcher@0.2.200", "nightly-2026-11-30"] {
