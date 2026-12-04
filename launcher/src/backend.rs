@@ -545,18 +545,81 @@ pub(crate) fn get_or_built_in(url: &str) -> Result<Box<dyn std::io::Read + Send>
     get_or_copy(url, crate::release_mirror::frozen_copy_built_in)
 }
 
-/// [`get_or_frozen`] by the catalog `catalog` (one a build pinned) and the built-in table.
-pub(crate) fn get_or_frozen_from(
+/// A body read from a server or a mirror.
+pub(crate) type Body = Box<dyn std::io::Read + Send>;
+
+/// Reads an address from its own server: Ok(None) when it answers 404 ([`get_unless_missing`]).
+pub(crate) type Server<'a> = &'a dyn Fn(&str) -> Result<Option<Body>, String>;
+
+/// [`get_unless_missing`] as a [`Server`].
+pub(crate) fn from_server(url: &str) -> Result<Option<Body>, String> {
+    Ok(get_unless_missing(url)?.map(|response| Box::new(response.into_reader()) as Body))
+}
+
+/// The archive `url` for a build pinned to `catalog` (R2): only by the size and SHA-256 the
+/// catalog lists for it, else the built-in table's ([`crate::release_mirror::listed_object`]); one
+/// neither lists is refused before anything is read. Its bytes come from `server`, else from
+/// `copy` (the mirror's, [`pinned_copy`]), and are checked whichever gave them ([`get_checked`]).
+pub(crate) fn get_pinned(
     url: &str,
     catalog: &crate::mirror_catalog::Loaded,
-) -> Result<Box<dyn std::io::Read + Send>, String> {
-    get_or_copy(url, |url| {
-        crate::release_mirror::frozen_copy_by(
-            crate::mirror_catalog::object_copy_from(catalog, url),
-            url,
-            crate::release_mirror::frozen_copy_built_in,
-        )
-    })
+    server: Server,
+    copy: &dyn Fn() -> Result<Option<Body>, String>,
+) -> Result<Body, String> {
+    let (sha256, size) = crate::release_mirror::listed_object(catalog, url).ok_or_else(|| {
+        format!("Horizon's mirror catalog doesn't list {url}, so it was not downloaded.")
+    })?;
+    get_checked(url, &sha256, size, server, copy)?.ok_or_else(|| format!("{url} answered 404"))
+}
+
+/// The mirror's copy of the archive `url` for a build pinned to `catalog`: the one it lists, else
+/// the built-in table's ([`crate::release_mirror::frozen_copy_by`]).
+pub(crate) fn pinned_copy(
+    catalog: &crate::mirror_catalog::Loaded,
+    url: &str,
+) -> Result<Option<Body>, String> {
+    let bytes = crate::release_mirror::frozen_copy_by(
+        crate::mirror_catalog::object_copy_from(catalog, url),
+        url,
+        crate::release_mirror::frozen_copy_built_in,
+    )?;
+    Ok(bytes.map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Body))
+}
+
+/// `url`'s bytes from `server`, else `copy`'s; Ok(None) when neither has them. Read whole and
+/// refused unless they are exactly `size` bytes with the SHA-256 `sha256`, whichever gave them:
+/// nothing is unpacked or run from bytes that aren't the listed ones. GitHub doesn't promise the
+/// same bytes for an archive, so other bytes from `server` fall to `copy`, checked the same.
+pub(crate) fn get_checked(
+    url: &str,
+    sha256: &str,
+    size: u64,
+    server: Server,
+    copy: impl FnOnce() -> Result<Option<Body>, String>,
+) -> Result<Option<Body>, String> {
+    let held = |body: Body| -> Result<Body, String> {
+        let mut bytes = Vec::new();
+        body.take(size.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Download interrupted: {e}"))?;
+        if bytes.len() as u64 != size || horizon_release_sign::sha256_hex(&bytes) != sha256 {
+            return Err(format!(
+                "{url} is not the file Horizon's mirror catalog lists, so it was not used."
+            ));
+        }
+        Ok(Box::new(std::io::Cursor::new(bytes)))
+    };
+    let refused = match server(url)? {
+        Some(body) => match held(body) {
+            Ok(body) => return Ok(Some(body)),
+            Err(why) => Some(why),
+        },
+        None => None,
+    };
+    match copy()? {
+        Some(body) => held(body).map(Some),
+        None => refused.map_or(Ok(None), Err),
+    }
 }
 
 /// The file at `url` from its server, else, when that answers 404, `copy`'s.
@@ -1513,7 +1576,7 @@ pub use developer_play::client_as;
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
 mod installation;
-pub(crate) use installation::install_as;
+pub(crate) use installation::{install_as, installed_archive};
 
 /// Removes `tag` unless an instance or program uses it, or a native build takes its resources.
 /// A build that predates runtime leases takes none, so no lease can ever prove its

@@ -34,15 +34,23 @@ fn executable(dir: &Path) -> PathBuf {
         .join(format!("horizon-mixins{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// Where a build of `provenance` keeps the patched tool under the native root `native`: inside
-/// the pin's own tool folder, so storage cleanup counts it with the pin; a build of ours's in its
-/// catalog commit's folder.
+/// Where a build of `provenance` keeps the patched tool under the native root `native`: an
+/// official build's in the pin's own tool folder (`tools/<rev>/patched-<patch>`), so storage
+/// cleanup counts it with the pin; a build of ours's in its catalog commit's folder, by shorter
+/// names (`c/<generation>/t/<rev>-<patch>`).
 fn tool_dir(provenance: &super::sdk_cache::Provenance, native: &Path) -> PathBuf {
-    let patched = format!("patched-{}", &mixins_tool::patch_hash()[..12]);
-    provenance.placed(
-        native,
-        Path::new("tools").join(&MIXINS_REV[..12]).join(patched),
-    )
+    let patch = mixins_tool::patch_hash();
+    match provenance.generation(native) {
+        None => native
+            .join("tools")
+            .join(&MIXINS_REV[..12])
+            .join(format!("patched-{}", &patch[..12])),
+        Some(generation) => {
+            generation
+                .join("t")
+                .join(format!("{}-{}", &MIXINS_REV[..8], &patch[..8]))
+        }
+    }
 }
 
 /// The patched tool at [`MIXINS_REV`], fetched once per pin and patch, for a build of
@@ -67,18 +75,17 @@ pub(super) fn tool(
         horizon_addresses::MIXINS_TOOL_RELEASES,
         mixins_tool::release_tag()
     );
-    // For a game build of ours, while GitHub hides Horizon, the prebuilt tool the catalog pinned
-    // lists, bound to its listed size and SHA-256.
     let get = |name: &str| {
         let url = format!("{release}/{name}");
-        if let Some(response) = crate::backend::get_unless_missing(&url)? {
-            return Ok(Some(Box::new(response.into_reader()) as Box<dyn Read>));
-        }
-        let Some(catalog) = provenance.catalog() else {
-            return Ok(None);
+        let got = match provenance.catalog() {
+            Some(catalog) => {
+                listed_file(catalog, &url, name, &crate::backend::from_server, &|l| {
+                    Ok(crate::mirror_catalog::read_located(l)?.map(|f| f.reader))
+                })?
+            }
+            None => crate::backend::from_server(&url)?,
         };
-        Ok(crate::mirror_catalog::release_file_from(catalog, &url)?
-            .map(|f| f.reader as Box<dyn Read>))
+        Ok(got.map(|body| body as Box<dyn Read>))
     };
     let from_source = FROM_SOURCE.load(Ordering::Relaxed);
     let get: Get = &get;
@@ -103,6 +110,23 @@ pub(super) fn tool(
         ))?,
     }
     Ok(bin)
+}
+
+/// The tool release's file `name` (at `url`) for a game build of ours pinned to `catalog` (R2):
+/// only as the catalog lists it, from `server` or the mirror (`copy`, given where the catalog
+/// keeps it), its bytes checked whichever gave them ([`crate::backend::get_checked`]). Ok(None)
+/// where it lists none: no prebuilt tool, so it is built from its source.
+fn listed_file(
+    catalog: &crate::mirror_catalog::Loaded,
+    url: &str,
+    name: &str,
+    server: crate::backend::Server,
+    copy: &dyn Fn(&crate::mirror_catalog::Located) -> Result<Option<crate::backend::Body>, String>,
+) -> Result<Option<crate::backend::Body>, String> {
+    let Some(listed) = catalog.file(&mixins_tool::release_tag(), name) else {
+        return Ok(None);
+    };
+    crate::backend::get_checked(url, &listed.sha256, listed.size, server, || copy(&listed))
 }
 
 /// How [`install`] left the tool in its folder.
@@ -318,6 +342,60 @@ fn prebuilt(dir: &Path, target: &str, get: Get) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    /// R2: for a game build of ours the prebuilt tool's files are read only as the pinned catalog
+    /// lists them: one it doesn't list is none (the tool is built from its source) and is never
+    /// asked for; other bytes than listed are refused whoever serves them.
+    #[test]
+    fn a_catalog_build_reads_the_prebuilt_tool_only_as_listed() {
+        use crate::mirror_catalog::{Catalog, File, Loaded, Release};
+        let sums = b"sums".to_vec();
+        let catalog = Catalog {
+            seq: 1,
+            issued_at: "2026-12-04T00:00:00Z".into(),
+            bases: Vec::new(),
+            releases: vec![Release {
+                tag: mixins_tool::release_tag(),
+                build: None,
+                files: vec![File {
+                    name: SUMS.into(),
+                    path: "objects/x".into(),
+                    size: sums.len() as u64,
+                    sha256: horizon_release_sign::sha256_hex(&sums),
+                }],
+            }],
+            objects: Vec::new(),
+        };
+        let loaded = Loaded::taken(catalog, "https://m.test", "1".repeat(64));
+        let asked = &AtomicUsize::new(0);
+        let serving = |bytes: &'static [u8]| {
+            move |_: &str| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(Box::new(bytes) as crate::backend::Body))
+            }
+        };
+        let no_copy = |_: &crate::mirror_catalog::Located| Ok(None);
+        let read = |name: &str, server: crate::backend::Server| {
+            let url = format!("https://x.test/{name}");
+            listed_file(&loaded, &url, name, server, &no_copy).map(|body| {
+                body.map(|mut body| {
+                    let mut got = Vec::new();
+                    body.read_to_end(&mut got).unwrap();
+                    got
+                })
+            })
+        };
+        assert_eq!(read(SUMS, &serving(b"sums")), Ok(Some(sums)));
+        assert!(read(SUMS, &serving(b"smus")).is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        let archive = mixins_tool::archive(TARGET);
+        assert_eq!(read(&archive, &serving(b"tool")), Ok(None));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "an unlisted file is never asked for"
+        );
+    }
 
     const TARGET: &str = "x86_64-unknown-linux-gnu";
 
@@ -611,7 +689,7 @@ mod tests {
             "u".repeat(20)
         );
         let ours = super::super::sdk_cache::Provenance::ours_committed(&"f".repeat(64));
-        let dir = staging(&tool_dir(&ours, &PathBuf::from(data).join("native")));
+        let dir = staging(&tool_dir(&ours, &PathBuf::from(&data).join("native")));
         // The build compiles there, whatever folder it unpacked the source to.
         let rust = Toolchain {
             dir: PathBuf::from("toolchain"),
@@ -635,5 +713,28 @@ mod tests {
             .join("build-script-build.exe");
         let length = script.as_os_str().len();
         assert!(length < 260, "{length}: {}", script.display());
+        // The budget: a build of ours's folders (the tool, its staging, the source tree, the SDK)
+        // are never longer than an official build's, so a home where official builds fit fits
+        // them too.
+        let native = PathBuf::from(data).join("native");
+        let official = super::super::sdk_cache::Provenance::Official;
+        let commit = "0".repeat(40);
+        let pairs = |p: &super::super::sdk_cache::Provenance| {
+            [
+                tool_dir(p, &native),
+                staging(&tool_dir(p, &native)),
+                super::super::source_dir(p, &native, &commit),
+                super::super::sdk_cache::sdk_dir(p, &native, &commit),
+            ]
+        };
+        for (ours, official) in pairs(&ours).iter().zip(pairs(&official)) {
+            let (a, b) = (ours.as_os_str().len(), official.as_os_str().len());
+            assert!(
+                a <= b,
+                "{} ({a}) > {} ({b})",
+                ours.display(),
+                official.display()
+            );
+        }
     }
 }

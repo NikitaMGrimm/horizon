@@ -136,10 +136,21 @@ pub(super) struct Browse {
     pub(super) sort_menu: bool,
     tags: HashMap<(SourceId, PackKind), Tags>,
     tags_asked: HashSet<(SourceId, PackKind)>,
-    /// Images on disk, by URL and size; `None` while they load or when they failed.
-    images: HashMap<(String, u32), Option<PathBuf>>,
-    image_queue: Option<std::sync::mpsc::Sender<(String, u32)>>,
+    /// Images on disk, by URL, size and the catalog commit keeping them; `None` while they load
+    /// or when they failed.
+    images: HashMap<ImageKey, Option<PathBuf>>,
+    image_queue: Option<std::sync::mpsc::Sender<ImageKey>>,
+    /// The catalog in use as last read for the images' keys, and when: read again after
+    /// [`HELD_FOR`], not for every image of every frame.
+    held: Option<(std::time::Instant, images::Held)>,
 }
+
+/// How long the images' keys go by the catalog in use as read once.
+const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// An image the UI asks for: its URL, size and the catalog commit keeping it
+/// ([`images::generation`]): one a later commit withdrew or replaced is another image.
+type ImageKey = (String, u32, Option<String>);
 
 impl Browse {
     fn load_versions(&mut self, request: u64, versions: Result<Vec<ProjectVersion>, String>) {
@@ -161,7 +172,7 @@ pub(super) enum Loaded {
         String,
         horizon_port_pack::check::Verdict,
     ),
-    Image((String, u32), Option<PathBuf>),
+    Image(ImageKey, Option<PathBuf>),
     Tags((SourceId, PackKind), Result<Tags, String>),
 }
 
@@ -241,8 +252,10 @@ impl Launcher {
                 }
             }
             Loaded::Image(key, path) => {
+                // Asked for under a catalog commit no longer in use: dropped, as it's asked again.
+                let current = key.2 == images::generation(&key.0);
                 // A refresh that failed (offline) keeps the cached image.
-                if path.is_some() || !matches!(b.images.get(&key), Some(Some(_))) {
+                if current && (path.is_some() || !matches!(b.images.get(&key), Some(Some(_)))) {
                     b.images.insert(key, path);
                 }
             }
@@ -301,7 +314,15 @@ impl Launcher {
     /// The image of `url` at `size` when it is on disk; else asks for it once. One cached longer
     /// than `images::FRESH` is shown and asked for again, with its validators.
     pub(super) fn mods_image(&mut self, url: &str, size: u32) -> Option<PathBuf> {
-        let key = (url.to_owned(), size);
+        let held = match &self.mods.browse.held {
+            Some((at, held)) if at.elapsed() < HELD_FOR => held.clone(),
+            _ => {
+                let held = images::held();
+                self.mods.browse.held = Some((std::time::Instant::now(), held.clone()));
+                held
+            }
+        };
+        let key = (url.to_owned(), size, images::generation_in(url, &held));
         if let Some(state) = self.mods.browse.images.get(&key) {
             return state.clone();
         }
@@ -323,13 +344,13 @@ impl Launcher {
     }
 
     /// The image workers' queue, started the first time an image is asked for.
-    fn mods_image_queue(&mut self) -> std::sync::mpsc::Sender<(String, u32)> {
+    fn mods_image_queue(&mut self) -> std::sync::mpsc::Sender<ImageKey> {
         let tx = self.mods.tx.clone();
         self.mods
             .browse
             .image_queue
             .get_or_insert_with(|| {
-                let (send, receive) = std::sync::mpsc::channel::<(String, u32)>();
+                let (send, receive) = std::sync::mpsc::channel::<ImageKey>();
                 let receive = std::sync::Arc::new(std::sync::Mutex::new(receive));
                 let home = backend::data_dir();
                 for _ in 0..IMAGE_WORKERS {
@@ -338,12 +359,13 @@ impl Launcher {
                         let Ok(next) = receive.lock().map(|r| r.recv()) else {
                             break;
                         };
-                        let Ok((url, size)) = next else {
+                        let Ok((url, size, generation)) = next else {
                             break;
                         };
-                        let path = images::fetch(&home, &url, size).ok();
+                        let path = images::fetch_for(&home, &url, size, generation.as_deref());
+                        let key = (url, size, generation);
                         if tx
-                            .send(Event::Loaded(Loaded::Image((url, size), path)))
+                            .send(Event::Loaded(Loaded::Image(key, path.ok())))
                             .is_err()
                         {
                             break;

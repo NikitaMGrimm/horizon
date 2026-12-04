@@ -115,7 +115,7 @@ impl BuildCache {
             Self::InternalsSync => "native/internals-sync",
             Self::Prebuilt => "native/prebuilt",
             Self::ServerBuilds => "native/server-builds",
-            Self::Catalog => "native/catalog",
+            Self::Catalog => "native/c",
             Self::Rust => "rust",
             Self::Cargo => "cargo",
             Self::Scratch => "tmp",

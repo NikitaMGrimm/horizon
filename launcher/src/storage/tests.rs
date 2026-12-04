@@ -154,6 +154,11 @@ fn listing_walk_matches_one_handle_per_file() {
 
 #[test]
 fn clears_only_fixed_cache_and_sweeps_detached_tree() {
+    // The sweep proves exclusion through the shared lease registry, which a native build test's
+    // install holds (across waits in the catalog lock tests): it would answer Busy.
+    let _builds = crate::native_mods::TEST_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = Home::new();
     home.seed("native/source/revision/lib.rs");
     home.seed("settings.json");
@@ -277,7 +282,7 @@ fn child_cargo_locks_prevent_clear_and_survive_idle_cleanup() {
         (BuildCache::InternalsSync, "native/internals-sync"),
         (BuildCache::Prebuilt, "native/prebuilt"),
         (BuildCache::ServerBuilds, "native/server-builds"),
-        (BuildCache::Catalog, "native/catalog"),
+        (BuildCache::Catalog, "native/c"),
         (BuildCache::Rust, "rust"),
         (BuildCache::Cargo, "cargo"),
         (BuildCache::Scratch, "tmp"),

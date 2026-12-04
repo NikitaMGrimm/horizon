@@ -866,8 +866,12 @@ fn use_catalog(releases: &[Listed]) {
 /// [`use_catalog`], read from the base `from`.
 fn use_catalog_at(releases: &[Listed], from: &str) {
     use crate::mirror_catalog::{Binding, Build as Made, Catalog, File, Loaded, Release, IN_TEST};
+    // The game build of ours the SDK is read for is listed too, on its commit, unless given.
+    let ours: Listed = (OURS, Some(COMMIT), &[]);
+    let listed_ours = releases.iter().any(|(tag, ..)| *tag == OURS);
     let releases = releases
         .iter()
+        .chain((!listed_ours).then_some(&ours))
         .map(|(tag, commit, files)| Release {
             tag: tag.to_string(),
             build: commit.map(|commit| Made {
@@ -943,9 +947,7 @@ fn a_catalog_sdk_is_checked_by_its_listed_digest_and_a_newer_listing_replaces_th
     // Kept in the folder of the catalog commit in use.
     let mirrored = || {
         let native = fixture.scratch.path();
-        ours()
-            .unwrap()
-            .placed(native, Path::new("sdk").join(COMMIT))
+        sdk_dir(&ours().unwrap(), native, COMMIT)
     };
     let official = fixture.kept().join(COMMIT);
     no_catalog();
@@ -1215,6 +1217,20 @@ fn what_a_newer_catalog_withdrew_from_an_sdk_is_not_used_again() {
     };
     // Each check pins the catalog in use when it starts, as a build does.
     let surface_now = || surface(&read()?, &fixture.base());
+    // R2: nothing kept yet, and the base has every file: what the catalog pinned doesn't list now
+    // is not fetched either, as a kept one is not used.
+    let no_api = listing(&api);
+    use_catalog(&[(&tag, None, &no_api)]);
+    let refused = fetch().unwrap_err().to_string();
+    assert!(
+        refused.contains("doesn't list") && refused.contains(&api),
+        "{refused}"
+    );
+    let no_surface = listing("surface.json");
+    use_catalog(&[(&tag, None, &no_surface)]);
+    let refused = surface_now().unwrap_err().to_string();
+    assert!(refused.contains("doesn't list"), "{refused}");
+    use_catalog(&[(&tag, None, &all)]);
     fetch().unwrap();
     surface(&sdk, &fixture.base()).unwrap();
     // Nothing at the base from here on but the index, which each catalog commit keeps its own copy

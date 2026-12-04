@@ -185,11 +185,11 @@ impl Entry {
         .then_some(revision)
     }
 
-    /// A catalog commit's folder (`native/catalog/<generation>`): what the next build of ours reads
+    /// A catalog commit's folder (`native/c/<generation>`): what the next build of ours reads
     /// while it is the commit `committed`, so it goes only when space is short; any other commit's
     /// is done with, and goes once unused a while. None for any other unit.
     fn generation_tier(&self, committed: Option<&str>) -> Option<super::policy::Tier> {
-        if self.relative.parent() != Some(Path::new("native/catalog")) {
+        if self.relative.parent() != Some(Path::new("native/c")) {
             return None;
         }
         let name = self.relative.file_name()?.to_str();
@@ -1160,14 +1160,14 @@ mod eviction_tests {
         use policy::Tier;
         let home = crate::storage::tests::Home::new();
         for generation in ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"] {
-            home.seed(&format!("native/catalog/{generation}/sdk/x/sdk.json"));
+            home.seed(&format!("native/c/{generation}/sdk/x/sdk.json"));
         }
         let storage = Storage::at(&home.0).unwrap();
         let entries = storage.entries().unwrap();
         let generation = |name: &str| {
             entries
                 .iter()
-                .find(|e| e.relative == Path::new("native/catalog").join(name))
+                .find(|e| e.relative == Path::new("native/c").join(name))
                 .expect("a unit of its own")
         };
         let (a, b) = (

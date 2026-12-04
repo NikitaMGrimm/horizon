@@ -1,6 +1,10 @@
 //! Publish native installations before exposing their completion marker.
 use super::*;
 
+/// `hold` is asked once everything is copied, and held across the rename alone: for a build of
+/// ours, the last check of the catalog it pinned (`sdk_cache::Provenance::hold`, R3). Refused,
+/// nothing is put in place.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn install(
     base: &str,
     version: &str,
@@ -9,6 +13,7 @@ pub(super) fn install(
     libraries: &[PathBuf],
     about: &serde_json::Value,
     mods: &[Bundle],
+    hold: &dyn Fn() -> Result<sdk_cache::Held, String>,
 ) -> Result<(), String> {
     let _publication = crate::run_leases::installation().map_err(cache_error)?;
     let from = backend::version_dir(base);
@@ -39,9 +44,19 @@ pub(super) fn install(
         let _ = fs::remove_dir_all(&partial);
         return Err(cancelled);
     }
+    #[cfg(test)]
+    before_hold();
+    let held = hold().inspect_err(|_| {
+        let _ = fs::remove_dir_all(&partial);
+    })?;
     let dir = target.directory(version);
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
+    // The lease outside it: the catalog's lock stays the last taken.
+    drop(held);
     crate::run_leases::publish(&dir).map_err(cache_error)?;
+    // The completion marker makes the build selectable: written under the check again, so a
+    // catalog committed since the rename leaves it incomplete, never installed.
+    let _held = hold()?;
     fs::write(dir.join(".installed"), "").map_err(|e| e.to_string())
 }

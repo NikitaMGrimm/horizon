@@ -1257,13 +1257,39 @@ fn validate_new_pin(pin: Option<&str>, downloading: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+/// [`edit`], with `under` asked once the store's lock is held and what it returns (a lock it
+/// took) held until the change is saved: its error leaves the instance as it was. A build of ours
+/// selects its version so (`native_mods`, R3), the lock catalog commits take after the store's.
+pub fn edit_under<G>(
+    query: &str,
+    under: impl FnOnce() -> Result<G, String>,
+    change: impl FnOnce(&mut Meta),
+) -> Result<Instance, String> {
+    let (game_home, data) = (backend::game_home(), backend::data_dir());
+    edit_checked_under(&game_home, &data, query, under, |meta| {
+        change(meta);
+        Ok(())
+    })
+}
+
 fn edit_checked_in(
     game_home: &Path,
     data: &Path,
     query: &str,
     change: impl FnOnce(&mut Meta) -> Result<(), String>,
 ) -> Result<Instance, String> {
+    edit_checked_under(game_home, data, query, || Ok(()), change)
+}
+
+fn edit_checked_under<G>(
+    game_home: &Path,
+    data: &Path,
+    query: &str,
+    under: impl FnOnce() -> Result<G, String>,
+    change: impl FnOnce(&mut Meta) -> Result<(), String>,
+) -> Result<Instance, String> {
     let _lock = lock_store(data)?;
+    let _under = under()?;
     let mut store = Store::load(data)?;
     let own = own_folders(game_home)?.unwrap_or_default();
     let all = list_with_store(game_home, own.clone(), &store);

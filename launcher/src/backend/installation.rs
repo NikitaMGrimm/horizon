@@ -1,6 +1,16 @@
 //! Installation publication excludes concurrent capability snapshots.
 use super::*;
 
+/// The file in an installed version that holds the SHA-256 its archive was checked against.
+const ARCHIVE_SHA256: &str = ".archive-sha256";
+
+/// The SHA-256 the archive of the installed version `tag` was checked against when it was
+/// installed; None when it isn't installed, or was installed before this was recorded.
+pub(crate) fn installed_archive(tag: &str) -> Option<String> {
+    let text = fs::read_to_string(version_dir(tag).join(ARCHIVE_SHA256)).ok()?;
+    (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())).then_some(text)
+}
+
 pub(crate) fn install_as(
     release: &Release,
     tag: &str,
@@ -49,6 +59,10 @@ pub(crate) fn install_as(
         )
         .map_err(|e| e.to_string())?;
     }
+    // A native build on a game build of ours copies this folder's runtime and helpers, so it is
+    // named by the archive they came from (`native_mods::version_for`): written before the
+    // folder is in place, so an installed one never lacks it.
+    fs::write(top.join(ARCHIVE_SHA256), sha256).map_err(|e| e.to_string())?;
     let target = version_dir(tag);
     let _ = fs::remove_dir_all(&target);
     fs::rename(&top, &target).map_err(|e| e.to_string())?;

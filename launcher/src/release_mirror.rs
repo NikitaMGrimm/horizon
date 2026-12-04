@@ -580,9 +580,17 @@ pub(crate) fn agent(url: &str) -> ureq::Agent {
     crate::backend::agent_builder(url).redirects(0).build()
 }
 
-/// The mirror's file at `url` (None: it answered 404). No token is ever sent to it.
+/// The mirror's file at `url` (None: it answered 404). No token is ever sent to it. Each attempt,
+/// the first and every retry, goes out only while GitHub hides Horizon (R1): a request that follows
+/// another (a catalog's signature after its body, the next address of an object) asks again.
 pub(crate) fn get(url: &str) -> Result<Option<ureq::Response>, String> {
-    match crate::download_retry::get(&agent(url).get(url)).map_err(|e| *e) {
+    let hidden = || crate::mirror_catalog::gate() == Gate::Hidden;
+    let Some(answer) = crate::download_retry::get_while(&agent(url).get(url), &hidden) else {
+        return Err(format!(
+            "{url} was not asked: GitHub no longer hides Horizon, so its mirror isn't used"
+        ));
+    };
+    match answer.map_err(|e| *e) {
         Ok(response) if (300..400).contains(&response.status()) => Err(redirected(url)),
         Ok(response) => Ok(Some(response)),
         Err(ureq::Error::Status(404, _)) => Ok(None),
@@ -784,6 +792,18 @@ fn frozen_sha256_by(catalog: crate::mirror_catalog::Binding, url: &str) -> Optio
         Binding::Unavailable { .. } if catalog_may_change(url) => None,
         Binding::Unavailable { .. } => built_in(),
     }
+}
+
+/// The size and SHA-256 a build pinned to `catalog` reads `url` by: the catalog's object when it
+/// lists one, else the built-in table's; None when neither does, and nothing is read.
+pub(crate) fn listed_object(
+    catalog: &crate::mirror_catalog::Loaded,
+    url: &str,
+) -> Option<(String, u64)> {
+    catalog
+        .object(url)
+        .map(|l| (l.sha256, l.size))
+        .or_else(|| frozen_in(FROZEN, url).map(|f| (f.sha256.to_owned(), f.size)))
 }
 
 /// Whether a signed catalog could give `url` other bytes than this launcher's own table: the

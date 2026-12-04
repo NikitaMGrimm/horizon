@@ -658,17 +658,6 @@ pub(crate) fn binding() -> Binding {
         return Binding::Unbound;
     };
     let dir = store();
-    let current = || {
-        current_in(&STATE, &dir, &release_mirror::gate, &|| {
-            load(
-                &base,
-                &dir,
-                &crate::mirror_update::keys(),
-                &Floor::built_in(),
-                &|url, cap| fetch(url, cap),
-            )
-        })
-    };
     let held = || {
         held_in(
             &STATE,
@@ -677,6 +666,19 @@ pub(crate) fn binding() -> Binding {
             &crate::mirror_update::keys(),
             &Floor::built_in(),
         )
+    };
+    let current = || {
+        current_in(&STATE, &dir, &release_mirror::gate, &held, &|| {
+            load_with(
+                &base,
+                &dir,
+                &crate::mirror_update::keys(),
+                &Floor::built_in(),
+                &|url, cap| fetch(url, cap),
+                &write_durable,
+                &release_mirror::gate,
+            )
+        })
     };
     binding_by(release_mirror::gate(), current, held)
 }
@@ -690,30 +692,46 @@ pub(crate) fn binding_by(
     current: impl FnOnce() -> Binding,
     held: impl FnOnce() -> Binding,
 ) -> Binding {
-    match gate {
-        Gate::Visible => Binding::Unbound,
-        Gate::Hidden => current(),
-        Gate::Unknown => held(),
+    match gated(gate, held) {
+        Some(binding) => binding,
+        None => current(),
     }
 }
 
-/// [`binding`] while GitHub hides Horizon, with its state, its store `dir`, the gate and the read
-/// of the mirror given. The gate is asked again after a wait for another thread's read and after a
-/// read: a catalog is never handed out once GitHub shows Horizon. A gate that can't be told then
-/// leaves the catalog read bound.
+/// What the gate `gate` decides by itself: no catalog once GitHub shows Horizon, the one committed
+/// (`held`, never the network) while that can't be told; None while GitHub hides Horizon, when the
+/// caller may go on to read or commit. Every point where a binding is decided asks it, again after
+/// any wait (R1).
+fn gated(gate: Gate, held: impl FnOnce() -> Binding) -> Option<Binding> {
+    match gate {
+        Gate::Visible => Some(Binding::Unbound),
+        Gate::Unknown => Some(held()),
+        Gate::Hidden => None,
+    }
+}
+
+/// [`binding`] while GitHub hides Horizon, with its state, its store `dir`, the gate, the catalog
+/// held (`held`) and the read of the mirror given. The gate is asked on entry, again once this
+/// thread has waited for another thread's read, and again after a read ([`gated`]): a catalog is
+/// never read once GitHub shows Horizon or can't be asked, nor handed out then.
 pub(crate) fn current_in(
     state: &State,
     dir: &Path,
     gate: &dyn Fn() -> Gate,
+    held: &dyn Fn() -> Binding,
     load: &dyn Fn() -> (Binding, Option<String>),
 ) -> Binding {
-    if gate() == Gate::Visible {
-        return Binding::Unbound;
+    if let Some(binding) = gated(gate(), held) {
+        return binding;
     }
     if let Some(held) = state.held(dir, true) {
         return held;
     }
     let reading = state.reading.lock().unwrap_or_else(PoisonError::into_inner);
+    // The gate may have changed while this thread waited.
+    if let Some(binding) = gated(gate(), held) {
+        return binding;
+    }
     // Read by another thread while this one waited.
     let binding = match state.held(dir, true) {
         Some(held) => held,
@@ -736,10 +754,7 @@ pub(crate) fn current_in(
         }
     };
     drop(reading);
-    if gate() == Gate::Visible {
-        return Binding::Unbound;
-    }
-    binding
+    gated(gate(), || binding.clone()).unwrap_or(binding)
 }
 
 /// The catalog already held, without asking the network or GitHub: the one read last in this
@@ -789,6 +804,50 @@ fn in_test() -> Binding {
     IN_TEST.with(|c| c.borrow().clone())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The gate a test has set on its thread ([`gate`]); GitHub hiding Horizon unless set.
+    pub static GATE_IN_TEST: std::cell::Cell<Gate> = const { std::cell::Cell::new(Gate::Hidden) };
+}
+
+/// The gate now ([`release_mirror::gate`]); in a test, the one it set on its thread.
+pub(crate) fn gate() -> Gate {
+    #[cfg(test)]
+    return GATE_IN_TEST.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    release_mirror::gate()
+}
+
+/// The gate as remembered, never asking GitHub ([`release_mirror::gate_held`]); in a test, the
+/// one it set on its thread.
+pub(crate) fn gate_held() -> Gate {
+    #[cfg(test)]
+    return GATE_IN_TEST.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    release_mirror::gate_held()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The store a test's [`publication`] locks on its thread, when it set one.
+    pub static STORE_IN_TEST: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The lock catalog commits take ([`commit`]), held for a build of ours's last check before what
+/// it made is renamed into place or selected (`sdk_cache::Provenance::hold`, R3): no commit lands
+/// between that check and what it allows.
+///
+/// Lock order, everywhere: the instance store's lock, then the installation lease, then
+/// `STATE.reading`, then this lock. Nothing done under it asks the network, reads the mirror,
+/// takes `STATE.reading` or takes another of these locks.
+pub(crate) fn publication() -> Result<std::fs::File, String> {
+    #[cfg(test)]
+    if let Some(dir) = STORE_IN_TEST.with(|s| s.borrow().clone()) {
+        return lock(&dir);
+    }
+    lock(&store())
+}
+
 #[cfg(not(test))]
 fn in_test() -> Binding {
     Binding::Unbound
@@ -831,7 +890,9 @@ pub(crate) type Fetch<'a> = dyn Fn(&str, u64) -> Result<Option<Vec<u8>>, String>
 /// The catalog to use, read from the mirror at `base` and checked against the one committed in
 /// `dir` (and committed there when it is newer), with why the mirror's was refused, if it was. The
 /// kept one stands when the mirror's can't be read, is refused or can't be committed, as
-/// [`read_kept`] reads it.
+/// [`read_kept`] reads it. The gate taken as hiding Horizon throughout; [`binding`] asks it
+/// ([`load_with`]).
+#[cfg(test)]
 pub(crate) fn load(
     base: &str,
     dir: &Path,
@@ -839,13 +900,20 @@ pub(crate) fn load(
     floor: &Floor,
     fetch: &Fetch,
 ) -> (Binding, Option<String>) {
-    load_with(base, dir, keys, floor, fetch, &write_durable)
+    load_with(base, dir, keys, floor, fetch, &write_durable, &|| {
+        Gate::Hidden
+    })
 }
 
 /// One file written whole, durably, in place of what was there.
 pub(crate) type Put<'a> = dyn Fn(&Path, &[u8]) -> std::io::Result<()> + 'a;
 
-/// [`load`], with how a file is written given.
+/// [`load`], with how a file is written and the gate given. The gate (which may ask GitHub) is
+/// asked again after the read of the mirror, before the commit's lock is taken; under the lock,
+/// after any wait for it, only what is remembered of it ([`gate_held`]): nothing read is committed
+/// unless GitHub still hides Horizon, and nothing waits on GitHub while the lock is held. When what
+/// was remembered expired meanwhile, the gate is asked again outside and the commit tried once
+/// more.
 pub(crate) fn load_with(
     base: &str,
     dir: &Path,
@@ -853,6 +921,7 @@ pub(crate) fn load_with(
     floor: &Floor,
     fetch: &Fetch,
     put: &Put,
+    gate: &dyn Fn() -> Gate,
 ) -> (Binding, Option<String>) {
     // A record of the last commit that can't be read refuses every catalog, kept or new.
     let damaged = |bad: String| {
@@ -891,12 +960,25 @@ pub(crate) fn load_with(
     // The one committed: the mirror's copy is that one, checked now, even when the kept copy is
     // gone or no longer signed by a key this launcher knows. Such a kept copy is written again from
     // it, so this launcher has it when it can't reach the mirror; failing that, it is still used.
+    let committing = || {
+        let mut tried = Err("GitHub no longer hides Horizon".to_owned());
+        for _ in 0..2 {
+            if gate() != Gate::Hidden {
+                break;
+            }
+            tried = commit(dir, &bytes, &signature, &mark, put, &gate_held);
+            if tried.is_ok() || gate_held() != Gate::Unknown {
+                break;
+            }
+        }
+        tried
+    };
     if committed.as_ref() != Some(&mark) {
-        if let Err(why) = commit(dir, &bytes, &signature, &mark, put) {
+        if let Err(why) = committing() {
             return kept(Some(why));
         }
     } else if !matches!(read_kept(dir, keys, floor, base), Binding::Bound(_)) {
-        let _ = commit(dir, &bytes, &signature, &mark, put);
+        let _ = committing();
     }
     // Another launcher may have committed a newer one meanwhile: that one is followed, never
     // handed out under this one's name.
@@ -1084,7 +1166,14 @@ fn read_kept_with(
 /// the lock against what another launcher may have committed meanwhile. Any failure leaves the
 /// last commit as it was, and the catalog is not used. The catalog committed already has its copy
 /// and signature written again, and its record left as it is.
-fn commit(dir: &Path, bytes: &[u8], signature: &str, mark: &Mark, put: &Put) -> Result<(), String> {
+fn commit(
+    dir: &Path,
+    bytes: &[u8],
+    signature: &str,
+    mark: &Mark,
+    put: &Put,
+    gate: &dyn Fn() -> Gate,
+) -> Result<(), String> {
     let not_kept = |why: String| {
         format!(
             "Horizon's mirror catalog seq {} was not taken: it couldn't be kept ({why}).",
@@ -1092,6 +1181,10 @@ fn commit(dir: &Path, bytes: &[u8], signature: &str, mark: &Mark, put: &Put) -> 
         )
     };
     let _lock = lock(dir).map_err(not_kept)?;
+    // Only what is remembered: GitHub is never asked while the lock is held.
+    if gate() != Gate::Hidden {
+        return Err(not_kept("GitHub no longer hides Horizon".into()));
+    }
     let committed = read_mark(dir)?;
     admissible(mark, committed.as_ref())?;
     let (file, sig) = generation(dir, &mark.1);
@@ -1154,9 +1247,9 @@ fn committed_now() -> Result<Option<Mark>, String> {
 }
 
 /// The folder name of the catalog commit whose bytes have the SHA-256 `digest`: what a build of
-/// ours makes from it is kept under `native/catalog/<this>/`, and a later commit names another.
+/// ours makes from it is kept under `native/c/<this>/`, and a later commit names another.
 pub(crate) fn generation_name(digest: &str) -> String {
-    digest.get(..16).unwrap_or("0").to_owned()
+    digest.get(..12).unwrap_or("0").to_owned()
 }
 
 /// [`generation_name`] of the catalog committed now, when the record of one can be read.

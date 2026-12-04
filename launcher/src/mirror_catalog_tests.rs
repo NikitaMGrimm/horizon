@@ -653,6 +653,7 @@ fn a_catalog_is_used_only_once_it_is_committed() {
         &floor(),
         &signed_mirror(&catalog(6), &key),
         cut,
+        &|| Gate::Hidden,
     );
     assert_eq!(taken.bound().unwrap().catalog.seq, 5);
     assert!(why.unwrap().contains("couldn't be kept"));
@@ -822,9 +823,9 @@ fn a_catalog_is_never_handed_out_once_the_gate_shuts() {
     };
     let again = || -> (Binding, Option<String>) { panic!("read twice") };
     std::thread::scope(|scope| {
-        let first = scope.spawn(|| current_in(&state, &dir, &gate, &read));
+        let first = scope.spawn(|| current_in(&state, &dir, &gate, &no_held, &read));
         read_started.recv().unwrap();
-        let waiting = scope.spawn(|| current_in(&state, &dir, &gate, &again));
+        let waiting = scope.spawn(|| current_in(&state, &dir, &gate, &no_held, &again));
         // GitHub shows Horizon again while the read is in flight.
         std::thread::sleep(Duration::from_millis(50));
         open.store(false, Ordering::SeqCst);
@@ -834,8 +835,252 @@ fn a_catalog_is_never_handed_out_once_the_gate_shuts() {
     });
     // The gate opens again: the catalog read is used.
     open.store(true, Ordering::SeqCst);
-    let got = current_in(&state, &dir, &gate, &again);
+    let got = current_in(&state, &dir, &gate, &no_held, &again);
     assert_eq!(got.bound().unwrap().catalog.seq, 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// For a caller that never needs the catalog held.
+fn no_held() -> Binding {
+    panic!("the catalog held was asked for")
+}
+
+/// R1: a caller queued behind another's read asks the gate again once it has the lock, before any
+/// read of its own. The first read leaves nothing to reuse (the mirror unreachable), and the gate
+/// changes while the second caller waits: once GitHub shows Horizon it gets no catalog, and while
+/// GitHub can't be asked, the one committed; neither reads the mirror.
+#[test]
+fn a_queued_caller_asks_the_gate_again_before_it_reads() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    for changed in [Gate::Visible, Gate::Unknown] {
+        let dir = store(&format!("queued-{changed:?}"));
+        load(
+            "https://m.test",
+            &dir,
+            &keys,
+            &floor(),
+            &signed_mirror(&catalog(5), &key),
+        );
+        let state = State::new();
+        let now = AtomicU8::new(0);
+        let gate = || match now.load(Ordering::SeqCst) {
+            0 => Gate::Hidden,
+            _ => changed,
+        };
+        let held = || held_in(&State::new(), &dir, "https://m.test", &keys, &floor());
+        let (in_read, read_started) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let finished = Mutex::new(finished);
+        // The mirror can't be reached: nothing is held for a waiting caller to reuse.
+        let unreachable = || {
+            in_read.send(()).unwrap();
+            finished.lock().unwrap().recv().unwrap();
+            let why = "No connection".to_owned();
+            (
+                Binding::Unavailable {
+                    damaged: false,
+                    why: why.clone(),
+                },
+                Some(why),
+            )
+        };
+        let again = || -> (Binding, Option<String>) { panic!("read after the gate changed") };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| current_in(&state, &dir, &gate, &held, &unreachable));
+            read_started.recv().unwrap();
+            let waiting = scope.spawn(|| current_in(&state, &dir, &gate, &held, &again));
+            // The second caller is past the gate and queued on the lock.
+            std::thread::sleep(Duration::from_millis(50));
+            now.store(1, Ordering::SeqCst);
+            finish.send(()).unwrap();
+            let _ = first.join().unwrap();
+            let got = waiting.join().unwrap();
+            match changed {
+                Gate::Visible => assert_eq!(got, Binding::Unbound),
+                _ => assert_eq!(got.bound().unwrap().catalog.seq, 5),
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// R3: a commit waits while a build of ours's last check holds the lock ([`publication`]), and
+/// lands once it is let go: no commit falls between that check and what it allows.
+#[test]
+fn a_commit_waits_for_a_publication_in_progress() {
+    use std::time::Duration;
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("publication");
+    load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(5), &key),
+    );
+    STORE_IN_TEST.with(|s| *s.borrow_mut() = Some(dir.clone()));
+    let held = publication().unwrap();
+    let body = bytes(&catalog(6));
+    let sig = String::from_utf8(key.sign_bytes(&message(&body)).into_bytes()).unwrap();
+    let mark = (6, sha(&body));
+    let (done, landed) = std::sync::mpsc::channel();
+    let into = dir.clone();
+    std::thread::spawn(move || {
+        let committed = commit(&into, &body, &sig, &mark, &write_durable, &|| Gate::Hidden);
+        let _ = done.send(committed.is_ok());
+    });
+    assert!(landed.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(read_mark(&dir).unwrap().unwrap().0, 5);
+    drop(held);
+    assert_eq!(landed.recv_timeout(Duration::from_secs(30)), Ok(true));
+    assert_eq!(read_mark(&dir).unwrap().unwrap().0, 6);
+    STORE_IN_TEST.with(|s| *s.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1: no request to the mirror goes out once GitHub shows Horizon, even one that follows another:
+/// the gate changes between a catalog's body and its signature, and the signature isn't asked for.
+#[test]
+fn no_signature_is_asked_for_once_the_gate_changes_after_the_body() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let served = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = served.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.read(&mut [0; 4096]);
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+        }
+    });
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let shown_after = |url: &str, cap| {
+        let got = fetch(url, cap);
+        GATE_IN_TEST.with(|g| g.set(Gate::Visible));
+        got
+    };
+    let read = read_mirror(&base, &keys, &floor(), &shown_after);
+    GATE_IN_TEST.with(|g| g.set(Gate::Hidden));
+    assert!(read.unwrap_err().contains("not asked"));
+    assert_eq!(
+        served.load(Ordering::SeqCst),
+        1,
+        "only the body was asked for"
+    );
+}
+
+/// GitHub is never asked while the commit's lock is held: the gate that may ask it is asked before
+/// the lock (each ask here finds the lock free), and under it only what is remembered. When that
+/// expired meanwhile, the gate is asked again outside and the commit made.
+#[test]
+fn github_is_never_asked_while_the_commit_lock_is_held() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("probe-outside");
+    load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(5), &key),
+    );
+    let asked = AtomicUsize::new(0);
+    let probe = || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".lock"))
+            .unwrap();
+        assert!(
+            file.try_lock().is_ok(),
+            "GitHub asked under the commit's lock"
+        );
+        // The probe's answer is remembered again.
+        GATE_IN_TEST.with(|g| g.set(Gate::Hidden));
+        Gate::Hidden
+    };
+    // What was remembered expired before the commit: asked again outside, then committed.
+    GATE_IN_TEST.with(|g| g.set(Gate::Unknown));
+    let (taken, _) = load_with(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(6), &key),
+        &write_durable,
+        &|| {
+            let gate = probe();
+            if asked.load(Ordering::SeqCst) == 1 {
+                // Expired again before the lock is taken.
+                GATE_IN_TEST.with(|g| g.set(Gate::Unknown));
+            }
+            gate
+        },
+    );
+    assert_eq!(taken.bound().unwrap().catalog.seq, 6);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    GATE_IN_TEST.with(|g| g.set(Gate::Hidden));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1: a catalog read while GitHub hid Horizon is not committed once it no longer does, whether
+/// the gate changed during the read of the mirror or while the commit waited for its lock.
+#[test]
+fn nothing_is_committed_once_the_gate_changes_during_the_read() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (key, _) = SigningKey::generate().unwrap();
+    let keys = [key.public()];
+    let dir = store("gate-commit");
+    load(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &signed_mirror(&catalog(5), &key),
+    );
+    let served = signed_mirror(&catalog(6), &key);
+    let shown = AtomicBool::new(false);
+    // GitHub answers while the mirror's catalog is on its way.
+    let during = |url: &str, cap| {
+        let got = served(url, cap);
+        shown.store(true, Ordering::SeqCst);
+        got
+    };
+    let gate = || match shown.load(Ordering::SeqCst) {
+        true => Gate::Unknown,
+        false => Gate::Hidden,
+    };
+    let (taken, _) = load_with(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &during,
+        &write_durable,
+        &gate,
+    );
+    assert_eq!(taken.bound().unwrap().catalog.seq, 5);
+    assert_eq!(read_mark(&dir).unwrap().unwrap().0, 5);
+    // The gate changes while the commit waits for its lock.
+    let body = bytes(&catalog(6));
+    let sig = key.sign_bytes(&message(&body)).into_bytes();
+    let sig = String::from_utf8(sig).unwrap();
+    let mark = (6, sha(&body));
+    assert!(commit(&dir, &body, &sig, &mark, &write_durable, &|| Gate::Visible).is_err());
+    assert_eq!(read_mark(&dir).unwrap().unwrap().0, 5);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -868,7 +1113,7 @@ fn the_pre_play_lookup_never_waits_on_a_refresh_in_flight() {
     std::thread::scope(|scope| {
         // A refresh of the catalog: the gate open, the mirror slow to answer.
         scope.spawn(|| {
-            current_in(&state, &dir, &|| Gate::Hidden, &|| {
+            current_in(&state, &dir, &|| Gate::Hidden, &no_held, &|| {
                 wait();
                 (Binding::Unbound, None)
             })
@@ -1018,7 +1263,7 @@ fn a_kept_read_while_another_launcher_commits_reads_the_new_one() {
     let first = std::cell::Cell::new(true);
     let read = |path: &Path| {
         if first.replace(false) {
-            commit(&dir, &six, &sig, &mark, &write_durable).unwrap();
+            commit(&dir, &six, &sig, &mark, &write_durable, &|| Gate::Hidden).unwrap();
         }
         std::fs::read(path)
     };
@@ -1048,7 +1293,15 @@ fn a_kept_read_outlasted_by_commits_is_unavailable_never_unbound() {
             let seq = next.replace(next.get() + 1);
             let body = bytes(&catalog(seq));
             let sig = key.sign_bytes(&message(&body));
-            commit(&dir, &body, &sig, &(seq, sha(&body)), &write_durable).unwrap();
+            commit(
+                &dir,
+                &body,
+                &sig,
+                &(seq, sha(&body)),
+                &write_durable,
+                &|| Gate::Hidden,
+            )
+            .unwrap();
         }
         std::fs::read(path)
     };
@@ -1093,7 +1346,7 @@ fn a_kept_copy_unreadable_for_a_moment_is_read_again_at_the_next_ask() {
         let kept = read_kept_with(&dir, &keys, &floor(), "https://m.test", &read);
         (kept, None)
     };
-    let got = current_in(&state, &dir, &|| Gate::Hidden, &refresh);
+    let got = current_in(&state, &dir, &|| Gate::Hidden, &no_held, &refresh);
     assert!(
         matches!(&got, Binding::Unavailable { damaged: false, why } if why.contains(".sig: busy")),
         "{got:?}"
@@ -1101,7 +1354,7 @@ fn a_kept_copy_unreadable_for_a_moment_is_read_again_at_the_next_ask() {
     failing.set(false);
     let held = held_in(&state, &dir, "https://m.test", &keys, &floor());
     assert_eq!(held.bound().unwrap().catalog.seq, 5);
-    let got = current_in(&state, &dir, &|| Gate::Hidden, &refresh);
+    let got = current_in(&state, &dir, &|| Gate::Hidden, &no_held, &refresh);
     assert_eq!(got.bound().unwrap().catalog.seq, 5);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1229,7 +1482,15 @@ fn a_repair_outrun_by_a_newer_commit_follows_the_newer_one() {
         }
         write_durable(path, data)
     };
-    let (taken, _) = load_with("https://m.test", &dir, &keys, &floor(), &five, &put);
+    let (taken, _) = load_with(
+        "https://m.test",
+        &dir,
+        &keys,
+        &floor(),
+        &five,
+        &put,
+        &|| Gate::Hidden,
+    );
     assert!(raced.get());
     assert_eq!(taken.bound().unwrap().catalog.seq, 6);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1269,7 +1530,11 @@ fn only_github_showing_horizon_lifts_the_binding_and_only_hidden_fetches() {
         let state = State::new();
         let now = Cell::new(gate);
         let at = || now.get();
-        let got = binding_by(gate, || current_in(&state, &dir, &at, &read), held);
+        let got = binding_by(
+            gate,
+            || current_in(&state, &dir, &at, &no_held, &read),
+            held,
+        );
         assert_eq!(seq(&got), before, "{gate:?} before");
         // During: GitHub hides Horizon when the refresh starts, and the gate is `gate` once it
         // has read the mirror.
@@ -1288,12 +1553,16 @@ fn only_github_showing_horizon_lifts_the_binding_and_only_hidden_fetches() {
             now.set(gate);
             read
         };
-        let got = current_in(&state, &dir2, &at, &read2);
+        let got = current_in(&state, &dir2, &at, &no_held, &read2);
         assert_eq!(seq(&got), during, "{gate:?} during");
         // After: the refresh held in this process, asked again at `gate`.
         let held2 = || held_in(&state, &dir2, "https://m.test", &keys, &floor());
         let no_read = || -> (Binding, Option<String>) { panic!("read again") };
-        let got = binding_by(gate, || current_in(&state, &dir2, &at, &no_read), held2);
+        let got = binding_by(
+            gate,
+            || current_in(&state, &dir2, &at, &no_held, &no_read),
+            held2,
+        );
         assert_eq!(seq(&got), after, "{gate:?} after");
         assert_eq!(fetches(gate), fetches_now, "{gate:?} fetches");
         let _ = std::fs::remove_dir_all(&dir);

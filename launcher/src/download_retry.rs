@@ -11,12 +11,33 @@ pub(crate) fn get(request: &ureq::Request) -> Result<ureq::Response, Box<ureq::E
     call(&WAITS, || request.clone().call().map_err(Box::new))
 }
 
+/// [`get`], with `may` asked before each attempt, the first and every retry: once it says no,
+/// no request goes out and the last answer stands (None when there was none).
+pub(crate) fn get_while(
+    request: &ureq::Request,
+    may: &dyn Fn() -> bool,
+) -> Option<Result<ureq::Response, Box<ureq::Error>>> {
+    call_while(&WAITS, may, || request.clone().call().map_err(Box::new))
+}
+
 /// `request` once, then again after each of `waits` while it fails with no connection or a 5xx.
 /// The error is boxed: ureq's is large.
 fn call(
     waits: &[Duration],
-    mut request: impl FnMut() -> Result<ureq::Response, Box<ureq::Error>>,
+    request: impl FnMut() -> Result<ureq::Response, Box<ureq::Error>>,
 ) -> Result<ureq::Response, Box<ureq::Error>> {
+    call_while(waits, &|| true, request).expect("asked once at least")
+}
+
+/// [`call`], each attempt made only while `may` says so.
+fn call_while(
+    waits: &[Duration],
+    may: &dyn Fn() -> bool,
+    mut request: impl FnMut() -> Result<ureq::Response, Box<ureq::Error>>,
+) -> Option<Result<ureq::Response, Box<ureq::Error>>> {
+    if !may() {
+        return None;
+    }
     let mut answer = request();
     for wait in waits {
         match &answer {
@@ -25,9 +46,12 @@ fn call(
             _ => break,
         }
         std::thread::sleep(*wait);
+        if !may() {
+            break;
+        }
         answer = request();
     }
-    answer
+    Some(answer)
 }
 
 #[cfg(test)]
@@ -67,6 +91,34 @@ mod tests {
             Err(ureq::Error::Transport(_)) => Err(0),
         };
         (outcome, requests)
+    }
+
+    /// A retry is made only while `may` says so: once it says no, none goes out and the last
+    /// answer stands; asked no before the first, nothing goes out.
+    #[test]
+    fn no_attempt_is_made_once_it_may_not() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        let agent = ureq::AgentBuilder::new().build();
+        let requests = std::cell::Cell::new(0);
+        let request = || {
+            requests.set(requests.get() + 1);
+            agent.get(&url).call().map_err(Box::new)
+        };
+        let answer = call_while(&[Duration::ZERO; 2], &|| requests.get() == 0, request);
+        assert!(matches!(answer, Some(Err(e)) if matches!(*e, ureq::Error::Status(503, _))));
+        assert_eq!(requests.get(), 1);
+        assert!(call_while(&[Duration::ZERO; 2], &|| false, || unreachable!()).is_none());
     }
 
     #[test]
