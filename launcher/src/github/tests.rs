@@ -500,3 +500,22 @@ fn a_request_worker_asks_the_gate_again_before_it_sends() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(served.load(Ordering::SeqCst), 0);
 }
+
+/// `HORIZON_GITHUB_MIRROR` names Kira's mirror, or turns it off when empty; a value that isn't
+/// Unicode text, or has a query, is refused with a message naming it, never taken for unset.
+#[test]
+fn a_github_mirror_address_the_launcher_cant_read_is_refused() {
+    assert_eq!(mirror_base_of(None), Ok(MIRROR.to_owned()));
+    assert_eq!(mirror_base_of(Some("".into())), Ok(String::new()));
+    assert_eq!(
+        mirror_base_of(Some("https://kira.example/github/".into())),
+        Ok("https://kira.example/github".to_owned())
+    );
+    for bad in [
+        crate::backend::release_mirror_tests::not_unicode(),
+        "https://kira.example/github?token=1".into(),
+    ] {
+        let refused = mirror_base_of(Some(bad)).unwrap_err();
+        assert!(refused.contains("HORIZON_GITHUB_MIRROR"), "{refused}");
+    }
+}

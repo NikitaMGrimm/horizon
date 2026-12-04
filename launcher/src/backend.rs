@@ -5013,7 +5013,7 @@ pub use settings::{Appearance, Settings, WhilePlaying};
 mod release_loading_tests;
 #[cfg(test)]
 #[path = "backend/release_mirror_tests.rs"]
-mod release_mirror_tests;
+pub(crate) mod release_mirror_tests;
 
 #[cfg(test)]
 #[path = "backend/java_tests.rs"]

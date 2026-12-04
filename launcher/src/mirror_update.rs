@@ -271,7 +271,10 @@ pub fn download(
     to: &std::path::Path,
     progress: &impl Fn(f32),
 ) -> Result<(), String> {
-    let base = crate::release_mirror::base().ok_or("Horizon's download mirror is turned off.")?;
+    let base = crate::release_mirror::base().ok_or_else(|| {
+        crate::release_mirror::base_refused()
+            .unwrap_or_else(|| "Horizon's download mirror is turned off.".to_owned())
+    })?;
     let at = mapped(&base, url).ok_or_else(|| format!("{url} is not a mirror launcher's file."))?;
     let limit = size_limit(size, &at)?;
     let response = crate::release_mirror::get(&at)?.ok_or_else(|| format!("{at} answered 404"))?;

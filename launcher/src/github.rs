@@ -283,7 +283,26 @@ fn mirror_url_with(url: &str, base: &str) -> Option<String> {
 }
 
 fn mirror_base() -> String {
-    std::env::var("HORIZON_GITHUB_MIRROR").unwrap_or_else(|_| MIRROR.to_owned())
+    match mirror_base_of(std::env::var_os("HORIZON_GITHUB_MIRROR")) {
+        Ok(base) => base,
+        Err(refused) => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("{refused}"));
+            String::new()
+        }
+    }
+}
+
+/// [`mirror_base`] for `HORIZON_GITHUB_MIRROR`'s value: [`MIRROR`] when unset, empty (off) when
+/// empty, refused as [`crate::release_mirror::address_of`] refuses an address.
+fn mirror_base_of(value: Option<std::ffi::OsString>) -> Result<String, String> {
+    crate::release_mirror::address_of(
+        "HORIZON_GITHUB_MIRROR",
+        MIRROR,
+        "Kira's mirror of GitHub",
+        value,
+    )
+    .map(Option::unwrap_or_default)
 }
 
 /// GitHub itself, with the saved ETag when there is one.

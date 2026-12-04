@@ -1469,7 +1469,8 @@ fn gate_line(gate: Gate) -> &'static str {
 /// What `horizon-launcher mirror-catalog` prints: the catalog in use, or why there is none.
 pub fn status() -> String {
     let Some(base) = release_mirror::base() else {
-        return "Horizon's download mirror is turned off.".into();
+        return release_mirror::base_refused()
+            .unwrap_or_else(|| "Horizon's download mirror is turned off.".into());
     };
     let gate = release_mirror::gate();
     if gate == Gate::Visible {

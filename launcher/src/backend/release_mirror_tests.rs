@@ -1292,3 +1292,67 @@ fn a_catalog_build_is_listed_as_itself_and_is_the_update() {
     let installed = vec![VERSION.to_owned(), ours.to_owned()];
     assert!(horizon_update(&releases, &installed).is_none());
 }
+
+/// `HORIZON_RELEASE_MIRROR` names the mirror, or turns it off when empty; a value that isn't an
+/// http or https address with a host is refused with a message naming it, never read from (and
+/// never replaced by another base). The first value is what a broken test script once set.
+#[test]
+fn a_mirror_address_the_launcher_cant_read_is_refused() {
+    use crate::release_mirror::{base_of, BASE};
+    assert_eq!(base_of(None), Ok(Some(BASE.to_owned())));
+    assert_eq!(base_of(Some("".into())), Ok(None));
+    assert_eq!(base_of(Some("  ".into())), Ok(None));
+    assert_eq!(
+        base_of(Some("http://127.0.0.1:8080/".into())),
+        Ok(Some("http://127.0.0.1:8080".to_owned()))
+    );
+    assert_eq!(
+        base_of(Some("https://mirror.example/sub".into())),
+        Ok(Some("https://mirror.example/sub".to_owned()))
+    );
+    for bad in [
+        "http://127.0.0.1:System.Diagnostics.Process (horizon-launcher)",
+        "127.0.0.1:8080",
+        "ftp://mirror.example",
+        "file:///tmp/mirror",
+        "not an address",
+        "http://127.0.0.1:8080/?mirror=1",
+        "https://mirror.example/sub#top",
+        "http://mirror.example?",
+        "http://mirror.example#",
+    ] {
+        let refused = base_of(Some(bad.into())).unwrap_err();
+        assert!(
+            refused.contains("HORIZON_RELEASE_MIRROR") && refused.contains(bad),
+            "{refused}"
+        );
+    }
+}
+
+/// A value of `HORIZON_RELEASE_MIRROR` that isn't Unicode text is refused like any other the
+/// launcher can't read, never taken for unset (the built-in mirror).
+#[test]
+fn a_mirror_address_that_isnt_unicode_is_refused() {
+    let refused = crate::release_mirror::base_of(Some(not_unicode())).unwrap_err();
+    assert!(
+        refused.contains("HORIZON_RELEASE_MIRROR") && refused.contains("Unicode"),
+        "{refused}"
+    );
+}
+
+/// An address with a character no Unicode text has.
+pub(crate) fn not_unicode() -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(b"http://mirror\xff.example".to_vec())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let mut wide: Vec<u16> = "http://mirror".encode_utf16().collect();
+        wide.push(0xD800);
+        wide.extend(".example".encode_utf16());
+        std::ffi::OsString::from_wide(&wide)
+    }
+}

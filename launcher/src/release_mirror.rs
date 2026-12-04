@@ -15,7 +15,8 @@
 //! gave the checksums the caller checks against. So whatever reads it, the mirror can present only
 //! the builds GitHub had when this launcher was built: not an older one, not a newer one, not
 //! another build under a listed tag, nor a file of one mixed into another.
-//! `HORIZON_RELEASE_MIRROR` ([`BASE_VAR`]) replaces the base; an empty value turns the mirror off.
+//! `HORIZON_RELEASE_MIRROR` ([`BASE_VAR`]) replaces the base; an empty value turns the mirror off,
+//! and a value that isn't an http or https address is refused, with no mirror used ([`base`]).
 //!
 //! The registry and the native builds' sources are mirrored too, frozen when this launcher was
 //! built ([`FROZEN`]): an address GitHub answers 404 for is read from the mirror only when the
@@ -159,11 +160,73 @@ const HIDDEN_FOR: Duration = Duration::from_secs(30);
 /// How long "GitHub shows the repository" is believed: as long as a saved GitHub answer.
 const SHOWN_FOR: Duration = Duration::from_secs(crate::github::FRESH_SECS);
 
-/// The mirror's base, without a trailing `/`; None when [`BASE_VAR`] turns it off.
+/// The mirror's base, without a trailing `/`; None when [`BASE_VAR`] turns it off (empty) or is
+/// refused ([`base_refused`]). Then nothing is asked of any mirror, not even the other bases a
+/// catalog kept on disk names.
 pub fn base() -> Option<String> {
-    let base = std::env::var(BASE_VAR).unwrap_or_else(|_| BASE.to_owned());
-    let base = base.trim().trim_end_matches('/');
-    (!base.is_empty()).then(|| base.to_owned())
+    match base_of(std::env::var_os(BASE_VAR)) {
+        Ok(base) => base,
+        Err(refused) => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("{refused}"));
+            None
+        }
+    }
+}
+
+/// Why [`BASE_VAR`] is not used, when it names no address the launcher can read from.
+pub fn base_refused() -> Option<String> {
+    base_of(std::env::var_os(BASE_VAR)).err()
+}
+
+/// [`base`] for the variable's value (None: unset, the built-in base), as [`address_of`] takes it.
+pub(crate) fn base_of(value: Option<std::ffi::OsString>) -> Result<Option<String>, String> {
+    address_of(BASE_VAR, BASE, "Horizon's download mirror", value)
+}
+
+/// The address the environment variable `var` gives a mirror: `default` when unset, None (the
+/// mirror off) when empty. Anything but Unicode text naming an http or https address with a host
+/// and no query or fragment is refused, with a message naming `var` and its value: then `what` is
+/// not used at all, never read from another address instead.
+pub(crate) fn address_of(
+    var: &str,
+    default: &str,
+    what: &str,
+    value: Option<std::ffi::OsString>,
+) -> Result<Option<String>, String> {
+    let refused = |value: &str, problem: &str| {
+        format!(
+            "{var} is set to \"{value}\", which Horizon's launcher can't read from ({problem}), \
+             so {what} is not used. Set it to the mirror's http or https address, or leave it \
+             empty to turn the mirror off."
+        )
+    };
+    let value = match value.map(std::ffi::OsString::into_string) {
+        None => default.to_owned(),
+        Some(Ok(value)) => value,
+        Some(Err(raw)) => return Err(refused(&raw.to_string_lossy(), "it isn't Unicode text")),
+    };
+    let base = value.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Ok(None);
+    }
+    if base.contains(['?', '#']) {
+        return Err(refused(base, "it has a query or a fragment"));
+    }
+    static PARSER: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let parsed = PARSER
+        .get_or_init(|| ureq::AgentBuilder::new().build())
+        .get(&format!("{base}/"))
+        .request_url();
+    let problem = match parsed {
+        Ok(url) if !matches!(url.scheme(), "http" | "https") => {
+            "it isn't an http or https address".to_owned()
+        }
+        Ok(url) if url.host().is_empty() => "it names no host".to_owned(),
+        Ok(_) => return Ok(Some(base.to_owned())),
+        Err(e) => e.to_string(),
+    };
+    Err(refused(base, &problem))
 }
 
 /// Whether GitHub hides Horizon's repository now: its page answers 404. "Hidden" is believed for
