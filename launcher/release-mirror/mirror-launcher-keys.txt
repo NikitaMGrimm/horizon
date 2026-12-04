@@ -1,5 +1,9 @@
-# The mirror launcher keys (launcher/src/mirror_update.rs): one base64 Ed25519 public key per line.
-# They sign only stopgap mirror launchers (`launcher@X.Y.Z-mirror.N`), read from Horizon's download
-# mirror while GitHub hides Horizon. They are not release keys and approve nothing else.
-# The private key is held by Horizon's team, apart from the download mirror.
+# The mirror keys (launcher/src/mirror_update.rs, launcher/src/mirror_catalog.rs): one base64
+# Ed25519 public key per line. They sign two things only, read from Horizon's download mirror
+# while GitHub hides Horizon: stopgap mirror launchers (`launcher@X.Y.Z-mirror.N`, over
+# `horizon release <tag>` and the checksums) and the mirror catalog (`catalog.json`, over
+# `horizon mirror catalog v1` and its bytes). They are not release keys and approve nothing else.
+# Any key here can do both. A signer is added by a mirror launcher update, signed by a key already
+# here, that carries the new key in this file (tools/mirror/RUNBOOK.md).
+# The private keys are held by Horizon's team, apart from the download mirror.
 V4a7mn8/j+ZY8ODTTkQffeARbodRO+jYO+Z5LUykoe8=

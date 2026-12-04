@@ -330,7 +330,7 @@ fn install(staged: &Staged) -> Result<(), String> {
         &backend::update_lock_file(&target),
         staged,
         &backend::update_work_dir(),
-        crate::release_mirror::repo_hidden_now,
+        crate::release_mirror::gate_open_now,
         || backend::installed_launcher_version(&target),
         || backend::file_identity(&target),
         backend::place_staged_if,

@@ -120,7 +120,7 @@ pub fn index() -> Result<Arc<Index>, String> {
             at.elapsed(),
             mirrored,
             mirror_on,
-            crate::release_mirror::repo_hidden_known,
+            crate::release_mirror::gate_known,
         ) {
             return Ok(index);
         }
@@ -133,8 +133,8 @@ pub fn index() -> Result<Arc<Index>, String> {
         }
         Err(e) => kept_index(
             &game,
-            kept_table(),
-            crate::release_mirror::repo_hidden_known,
+            kept_table().as_deref(),
+            crate::release_mirror::gate_known,
         )
         .ok_or(e)?,
     };
@@ -158,11 +158,22 @@ fn loaded_holds(
 
 /// This launcher's table entry for the registry index ([`kept_index`]'s `compiled`), while the
 /// mirror is on: with it turned off (`HORIZON_RELEASE_MIRROR` empty), only GitHub's copy is read.
-fn kept_table() -> Option<&'static str> {
+fn kept_table() -> Option<String> {
     kept_table_with(
         crate::release_mirror::base().is_some(),
-        crate::release_mirror::frozen_sha256(&location()),
+        crate::release_mirror::frozen_sha256(&location()).as_deref(),
     )
+    .map(str::to_owned)
+}
+
+/// [`kept_table`] by what is already held (the catalog read last, in memory or kept on disk),
+/// never the network: for the moment before the game starts.
+fn kept_table_held() -> Option<String> {
+    kept_table_with(
+        crate::release_mirror::base().is_some(),
+        crate::release_mirror::frozen_sha256_held(&location()).as_deref(),
+    )
+    .map(str::to_owned)
 }
 
 fn kept_table_with(mirror_on: bool, compiled: Option<&str>) -> Option<&str> {
@@ -1499,8 +1510,8 @@ pub fn before_play(home: &Path) {
     let kept = turn_off_by_kept(
         home,
         &crate::backend::game_home(),
-        kept_table(),
-        crate::release_mirror::repo_hidden_remembered,
+        kept_table_held().as_deref(),
+        crate::release_mirror::gate_remembered,
     );
     for line in kept {
         eprintln!("{line}");

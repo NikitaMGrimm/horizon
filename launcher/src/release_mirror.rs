@@ -117,15 +117,18 @@ pub(crate) fn pin<'a>(entry: &Listed<'a>, file: &str) -> Option<Pin<'a>> {
 /// The releases a saved answer of the mirror holds that are still on [`RELEASES`], as
 /// [`api_answer`] would give them now: a saved list keeps those, a saved release by tag is None
 /// when it isn't one of them. A copy saved by another build, with another list, offers no more.
+/// The signed mirror catalog's game builds ([`crate::mirror_catalog`]) stay only while the catalog
+/// in use lists them, as it lists them now.
 pub(crate) fn still_listed(body: serde_json::Value) -> Option<serde_json::Value> {
+    let catalog = crate::mirror_catalog::current();
+    let listed = |r: &serde_json::Value| {
+        as_listed(r, RELEASES).or_else(|| crate::mirror_catalog::listed(r, catalog.as_deref()))
+    };
     match body {
-        serde_json::Value::Array(list) => Some(
-            list.iter()
-                .filter_map(|r| as_listed(r, RELEASES))
-                .collect::<Vec<_>>()
-                .into(),
-        ),
-        release => as_listed(&release, RELEASES),
+        serde_json::Value::Array(list) => {
+            Some(list.iter().filter_map(listed).collect::<Vec<_>>().into())
+        }
+        release => listed(&release),
     }
 }
 
@@ -189,6 +192,40 @@ pub fn repo_hidden_known() -> Option<bool> {
 pub fn repo_hidden_remembered() -> Option<bool> {
     let mut known = HIDDEN_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     remembered_known(&mut known, Instant::now(), || None)
+}
+
+/// The gate: whether Horizon's download mirror stands in for GitHub now. Every use of the mirror
+/// asks here (the release list and files, the frozen copies, the catalog, the registry index,
+/// mirror launcher updates), so this is the one place the rule lives. Today it is open only while
+/// GitHub hides Horizon's repository ([`repo_hidden`]). After a move off GitHub,
+/// [`MIRROR_PRIMARY`] opens it for good, every one of those paths with it. Whether the mirror is
+/// turned on at all is [`base`].
+const MIRROR_PRIMARY: bool = false;
+
+/// The gate, by what is believed or asked now ([`repo_hidden`]).
+pub fn gate_open() -> bool {
+    MIRROR_PRIMARY || repo_hidden()
+}
+
+/// The gate, GitHub asked now ([`repo_hidden_now`]).
+pub fn gate_open_now() -> bool {
+    MIRROR_PRIMARY || repo_hidden_now()
+}
+
+/// The gate with "couldn't tell" as None ([`repo_hidden_known`]).
+pub fn gate_known() -> Option<bool> {
+    if MIRROR_PRIMARY {
+        return Some(true);
+    }
+    repo_hidden_known()
+}
+
+/// The gate as remembered, without asking ([`repo_hidden_remembered`]).
+pub fn gate_remembered() -> Option<bool> {
+    if MIRROR_PRIMARY {
+        return Some(true);
+    }
+    repo_hidden_remembered()
 }
 
 static HIDDEN_KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
@@ -318,6 +355,23 @@ impl Body for Fetched {
             }),
         }
     }
+}
+
+/// `reader` bound to `size` bytes and `sha256`: a read past the size is an error, and so is the end
+/// unless the SHA-256 holds (a file the signed mirror catalog lists, `crate::mirror_catalog`).
+pub(crate) fn bound(
+    reader: Box<dyn Read + Send>,
+    sha256: &str,
+    size: u64,
+    url: &str,
+) -> Box<dyn Read + Send> {
+    Box::new(BoundReader {
+        inner: Box::new(AtMost::new(reader, size, url)),
+        hash: Some(horizon_release_sign::Sha256::default()),
+        expected: sha256.to_owned(),
+        url: url.to_owned(),
+        held: false,
+    })
 }
 
 /// [`Fetched`]'s reader bound to a SHA-256: the end of the file is an error unless it holds.
@@ -517,7 +571,7 @@ pub(crate) fn api_answer(
 /// `.1` + the rest of the address + `.2`. The registry's site (its index, icons and screenshots) and
 /// its release files, and the source archives a native build downloads (horizon-mixins for the
 /// tool, Horizon at the SDK's commit for patches).
-const FROZEN_PLACES: &[(&str, &str, &str)] = &[
+pub(crate) const FROZEN_PLACES: &[(&str, &str, &str)] = &[
     (horizon_addresses::MOD_REGISTRY_SITE, "mods/pages/", ""),
     (
         horizon_platform::mod_package::index::FILE_HOST,
@@ -539,7 +593,7 @@ const FROZEN_PLACES: &[(&str, &str, &str)] = &[
 /// Every object of the hidden repositories the mirror may serve, frozen when this launcher was
 /// built: `<sha256> <size> <key>` a line (`launcher/release-mirror/frozen.txt`). Nothing else under
 /// [`FROZEN_PLACES`] is ever asked of the mirror.
-const FROZEN: &str = include_str!("../release-mirror/frozen.txt");
+pub(crate) const FROZEN: &str = include_str!("../release-mirror/frozen.txt");
 
 /// One of [`FROZEN`]'s objects: its key on the mirror and what its bytes must be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -629,14 +683,28 @@ pub(crate) fn frozen_copy_with(
     })
 }
 
-/// The SHA-256 the built-in table gives `url`'s copy, when it lists one.
-pub(crate) fn frozen_sha256(url: &str) -> Option<&'static str> {
-    frozen_in(FROZEN, url).map(|f| f.sha256)
+/// The SHA-256 `url`'s copy must have: the signed catalog's when it lists one
+/// ([`crate::mirror_catalog`]), else the built-in table's.
+pub(crate) fn frozen_sha256(url: &str) -> Option<String> {
+    crate::mirror_catalog::object_sha256(url)
+        .or_else(|| frozen_in(FROZEN, url).map(|f| f.sha256.to_owned()))
 }
 
-/// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects, its mirror and GitHub's answer now.
+/// [`frozen_sha256`] by the catalog already held, never asking the network.
+pub(crate) fn frozen_sha256_held(url: &str) -> Option<String> {
+    crate::mirror_catalog::held()
+        .and_then(|c| c.object(url).map(|l| l.sha256))
+        .or_else(|| frozen_in(FROZEN, url).map(|f| f.sha256.to_owned()))
+}
+
+/// `url`'s copy on the mirror: the one the signed catalog lists, when it lists one (and then that
+/// one alone: a newer registry index is never undone by the built-in copy), else
+/// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects, its mirror and the gate now.
 pub(crate) fn frozen_copy(url: &str) -> Result<Option<Vec<u8>>, String> {
-    frozen_copy_with(FROZEN, url, base().as_deref(), repo_hidden, |at| {
+    if let Some(bytes) = crate::mirror_catalog::object_copy(url)? {
+        return Ok(Some(bytes));
+    }
+    frozen_copy_with(FROZEN, url, base().as_deref(), gate_open, |at| {
         Ok(get(at)?.map(|r| Box::new(r.into_reader()) as Box<dyn Read + Send>))
     })
 }

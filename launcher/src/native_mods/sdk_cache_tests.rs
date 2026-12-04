@@ -811,3 +811,110 @@ fn a_refusal_offers_the_way_on_its_text_promises() {
     }
     assert_eq!(way(Refusal::Host), None);
 }
+
+/// A catalog release: its tag, a game build's commit, its files as `(name, bytes)`.
+type Listed<'a> = (&'a str, Option<&'a str>, &'a [(&'a str, &'a [u8])]);
+
+/// A catalog in use on this thread listing `releases`, for the SDK of a game build of ours.
+fn use_catalog(releases: &[Listed]) {
+    use crate::mirror_catalog::{Build as Made, Catalog, File, Loaded, Release, IN_TEST};
+    let releases = releases
+        .iter()
+        .map(|(tag, commit, files)| Release {
+            tag: tag.to_string(),
+            build: commit.map(|commit| Made {
+                title: "a build of ours".into(),
+                published_at: "2026-12-03T12:00:00Z".into(),
+                commit: commit.into(),
+                notes: String::new(),
+            }),
+            files: files
+                .iter()
+                .map(|(name, bytes)| File {
+                    name: name.to_string(),
+                    path: format!("objects/{}", sha256_hex(bytes)),
+                    size: bytes.len() as u64,
+                    sha256: sha256_hex(bytes),
+                })
+                .collect(),
+        })
+        .collect();
+    let catalog = Catalog {
+        seq: 1,
+        issued_at: "2026-12-03T12:00:00Z".into(),
+        bases: Vec::new(),
+        releases,
+        objects: Vec::new(),
+    };
+    IN_TEST.with(|c| {
+        *c.borrow_mut() = Some(std::sync::Arc::new(Loaded::new(catalog, "https://m.test")))
+    });
+}
+
+fn no_catalog() {
+    crate::mirror_catalog::IN_TEST.with(|c| *c.borrow_mut() = None);
+}
+
+#[test]
+fn a_catalog_sdk_is_checked_by_its_listed_digest_and_a_newer_listing_replaces_the_kept_index() {
+    let fixture = Fixture::new();
+    let base = fixture.scratch.path().join("base");
+    let tag = tag(COMMIT);
+    fs::create_dir_all(base.join(&tag)).unwrap();
+    let first = index_of(&[], rust_toolchain::VERSION).to_json();
+    // The mirror holds the index alone: no checksums, no signature.
+    fs::write(base.join(&tag).join(INDEX), &first).unwrap();
+    let read = || index_in(&fixture.kept(), &fixture.base(), COMMIT, &fixture.keys());
+    no_catalog();
+    assert!(matches!(read(), Err(Refusal::Unsigned { .. })));
+    // Listed by the catalog with its digest: taken without a release signature, and kept.
+    use_catalog(&[(&tag, None, &[(INDEX, first.as_bytes())])]);
+    assert_eq!(read().unwrap().commit(), COMMIT);
+    assert_eq!(
+        fs::read(fixture.kept().join(COMMIT).join(INDEX)).unwrap(),
+        first.as_bytes()
+    );
+    // Listed with other bytes than the mirror serves: refused, and the kept copy doesn't stand in
+    // for the listed one.
+    let other = first.replace("2026-11-13", "2026-11-14");
+    use_catalog(&[(&tag, None, &[(INDEX, other.as_bytes())])]);
+    assert!(matches!(read(), Err(Refusal::Unsigned { .. })));
+    // The mirror serves the newer index the catalog lists now (another system's packages added):
+    // it replaces the kept one.
+    fs::write(base.join(&tag).join(INDEX), &other).unwrap();
+    assert_eq!(read().unwrap().index.build.date, "2026-11-14");
+    assert_eq!(
+        fs::read(fixture.kept().join(COMMIT).join(INDEX)).unwrap(),
+        other.as_bytes()
+    );
+    no_catalog();
+}
+
+#[test]
+fn a_catalog_build_names_its_commit_by_its_listed_index_and_commit() {
+    let fixture = Fixture::new();
+    let base = fixture.scratch.path().join("base");
+    let version = "nightly-2026-12-03-0123456-mirror.1";
+    fs::create_dir_all(base.join(version)).unwrap();
+    let index = index_of(&[], rust_toolchain::VERSION).to_json();
+    fs::write(base.join(version).join(INDEX), &index).unwrap();
+    let kept = fixture.scratch.path().join("versions");
+    let read = || build_of_in(&kept, version, &fixture.base(), &fixture.keys());
+    // Not listed: no release signature, refused.
+    no_catalog();
+    assert!(read().is_err());
+    // Listed under another commit than its index names: refused, and nothing kept.
+    let other = "f".repeat(40);
+    use_catalog(&[(version, Some(&other), &[(INDEX, index.as_bytes())])]);
+    let refused = read().unwrap_err().to_string();
+    assert!(refused.contains("its index names build"), "{refused}");
+    assert!(!kept.join(version).exists());
+    // Listed with another digest for its index: refused.
+    use_catalog(&[(version, Some(COMMIT), &[(INDEX, b"another index")])]);
+    assert!(matches!(read(), Err(Refusal::Unsigned { .. })));
+    // Listed as it is: its commit, kept.
+    use_catalog(&[(version, Some(COMMIT), &[(INDEX, index.as_bytes())])]);
+    assert_eq!(read().unwrap(), COMMIT);
+    assert_eq!(fs::read_to_string(kept.join(version)).unwrap(), COMMIT);
+    no_catalog();
+}

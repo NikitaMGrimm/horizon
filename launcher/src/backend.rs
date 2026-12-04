@@ -500,19 +500,26 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
 
 /// [`get_unless_missing`] for a file of Horizon's releases that is checked against the built-in
 /// release keys before it is used: while GitHub hides the repository, from Horizon's download
-/// mirror ([`crate::release_mirror`]). Never for a file checked any other way.
+/// mirror ([`crate::release_mirror`]). Never for a file checked any other way. A release of the
+/// signed mirror catalog's own (a game build of ours, its SDK, the mixins tool) is read as the
+/// catalog lists it, bound to its listed size and SHA-256 ([`crate::mirror_catalog`]), and checked
+/// against those.
 pub(crate) fn get_signed_release_file(
     url: &str,
 ) -> Result<Option<crate::release_mirror::Fetched>, String> {
     use crate::release_mirror::Fetched;
-    crate::release_mirror::signed_file(
+    let found = crate::release_mirror::signed_file(
         url,
         crate::release_mirror::base().as_deref(),
         crate::release_mirror::RELEASES,
         |url| get_unless_missing(url).map(|r| r.map(Fetched::of)),
         |url| crate::release_mirror::get(url).map(|r| r.map(Fetched::of)),
-        crate::release_mirror::repo_hidden,
-    )
+        crate::release_mirror::gate_open,
+    )?;
+    match found {
+        Some(found) => Ok(Some(found)),
+        None => crate::mirror_catalog::release_file(url),
+    }
 }
 
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
@@ -801,7 +808,11 @@ fn game_releases_with(
         }
     }
     for r in &mut out {
-        if horizon_release_sign::is_nightly(&r.tag) {
+        if crate::mirror_catalog::is_build_tag(&r.tag) {
+            // A game build of ours: listed and installed as its own tag, as an update.
+            r.prerelease = false;
+            r.nightly = Some(r.tag.clone());
+        } else if horizon_release_sign::is_nightly(&r.tag) {
             let version = crate::nightly::version_of(r);
             let tag = std::mem::replace(&mut r.tag, version);
             r.prerelease = tag != horizon_release_sign::NIGHTLY;
@@ -1390,6 +1401,17 @@ pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> 
         .to_string()
     })?;
     let sha256 = match &release.nightly {
+        // A game build of ours, which only the signed mirror catalog lists: the catalog gives each
+        // of its files' SHA-256, and nothing else installs it.
+        Some(tag) if crate::mirror_catalog::is_build_tag(tag) => {
+            crate::mirror_catalog::digest(tag, asset).ok_or_else(|| {
+                crate::i18n::trf(
+                    "{tag} is not a build Horizon's mirror catalog lists now, so it was not                      installed.",
+                    &[("tag", tag)],
+                )
+                .to_string()
+            })?
+        }
         // Signed for its own version (SHA256SUMS.v2.sig), which its title names and it installs as;
         // served under its own GitHub tag. A title that doesn't parse strictly is refused: nothing
         // signs GitHub's publication time.
@@ -4402,7 +4424,7 @@ pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), Stri
             place_over(
                 &staged,
                 &work,
-                crate::release_mirror::repo_hidden_now,
+                crate::release_mirror::gate_open_now,
                 || installed_launcher_version(&target),
                 || file_identity(&target),
                 place_staged_if,

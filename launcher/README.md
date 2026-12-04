@@ -380,6 +380,30 @@ GitHub's state isn't known. With the mirror turned off (`HORIZON_RELEASE_MIRROR`
 GitHub's copy is read. An index read from the mirror in the last ten minutes is used again only
 while the mirror is on and GitHub is known to hide the repository; otherwise it is read anew.
 
+**The signed catalog** (`launcher/src/mirror_catalog.rs`) lets new content reach mirror launchers
+without a launcher rebuild:
+- **What it lists:** game builds of our own (`nightly-<date>-<commit>-mirror.<n>`, never an
+  official tag or version), their mod SDKs, the mixins tool's release, and more registry and source
+  files by address. Our builds are the game update like a Nightly and install as their own tag.
+- **Signature:** `catalog.json` at the mirror's root counts only when `catalog.json.sig` holds a
+  signature over `horizon mirror catalog v1\n` and its bytes by a mirror key, the same list that
+  signs mirror launchers. A release or launcher signature never passes for it, nor the reverse.
+- **Seq:** its `seq` only rises. The last catalog taken is kept in the launcher's data folder
+  (`mirror-catalog/`), and an older one, or the same seq with other bytes, is refused.
+- **What every file must be:** each is listed with its relative path, size and SHA-256. A read stops
+  at the listed size and is refused unless the SHA-256 holds. A game build's, SDK's or tool's
+  files are checked against those instead of a release signature. Nothing unlisted is ever asked
+  for. Files come from the base the catalog was read from, then from the catalog's own `bases`.
+- **What it can't change:** the built-in table stays the floor:
+  - no built-in tag, no build dated 2026-11-22 or earlier, one build per date;
+  - no built-in path with other bytes;
+  - the registry's index is the only built-in address it may give newer bytes. Once it does, the
+    built-in copy is never the fallback, so the newer index's takedowns hold.
+- **Only through the gate:** read and used only while the gate is open (`release_mirror::gate_open`,
+  the one place that rule lives).
+- **Tools:** `horizon-launcher mirror-catalog` shows the catalog in use, and `--verify` checks a
+  staged one. The publishing tools and their runbook are in `tools/mirror/`.
+
 It also updates itself from GitHub releases tagged `launcher@X.Y.Z` (the game's are `nightly`, and
 `vX.Y.Z` before 2026-10-28; neither is ever taken for the other). Before 0.2 they were `launcher-vX.Y.Z` and `vYYYY.MM.DD`:
 every 0.2 tag counts as newer than all of those ([docs/versioning.md](../docs/versioning.md)). It downloads the new build, checks it

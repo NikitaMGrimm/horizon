@@ -36,6 +36,17 @@ Download and install a release (a tag such as v2026.10.13, or "latest").
 
 MCP: `install`.
 
+## `horizon-launcher mirror-catalog`
+
+The signed catalog of Horizon's download mirror in use, or why there is none.
+
+    horizon-launcher mirror-catalog
+
+- `--verify`: Check a staged catalog.json instead, as this launcher would take it: its signature, its rules, and every file it lists that the folder holds
+- `--above`: With --verify: the seq last published, which it must be above
+
+MCP: `mirror_catalog`.
+
 ## `horizon-launcher developer-install`
 
 Install a local unsigned developer build from a trusted checkout.

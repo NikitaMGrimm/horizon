@@ -1268,3 +1268,27 @@ mod frozen {
         }
     }
 }
+
+/// A game build of ours, which only the signed mirror catalog lists: listed under its own tag (never
+/// renamed from its title, so it is never an official Nightly's version), as the current build and
+/// an update, newest by its date.
+#[test]
+fn a_catalog_build_is_listed_as_itself_and_is_the_update() {
+    let ours = "nightly-2026-12-03-8c40222-mirror.1";
+    let list = serde_json::json!([
+        {"tag_name": "nightly", "name": TITLE, "prerelease": true,
+         "published_at": "2026-11-22T21:01:10Z", "assets": [{"name": GAME, "size": 9}]},
+        {"tag_name": ours, "name": "Nightly 2026-12-03 · 8c40222 (mirror build 1)", "prerelease": false,
+         "published_at": "2026-12-03T17:00:00Z", "assets": [{"name": GAME, "size": 9}]},
+    ]);
+    let releases = game_releases_with(&list, Some(GAME), None);
+    assert_eq!(releases[0].tag, ours);
+    assert_eq!(releases[0].nightly.as_deref(), Some(ours));
+    assert!(!releases[0].prerelease);
+    assert_eq!(releases[1].tag, VERSION);
+    // The update from the official Nightly, and none once it is in.
+    let installed = vec![VERSION.to_owned()];
+    assert_eq!(horizon_update(&releases, &installed).unwrap().tag, ours);
+    let installed = vec![VERSION.to_owned(), ours.to_owned()];
+    assert!(horizon_update(&releases, &installed).is_none());
+}

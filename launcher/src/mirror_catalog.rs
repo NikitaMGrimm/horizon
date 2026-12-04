@@ -1,0 +1,1000 @@
+//! Horizon's signed mirror catalog: what the download mirror may serve beyond the table built into
+//! this launcher ([`crate::release_mirror`]), so that new game builds, their mod SDKs, the mixins
+//! tool, Horizon's sources and the registry reach mirror launchers without a launcher rebuild.
+//!
+//! The trust, all of it checked before anything listed is fetched:
+//! - **Signed.** [`FILE`] at the mirror's root counts only with [`SIGNATURE`] beside it: one base64
+//!   Ed25519 signature a line, one of them by a key in the mirror launcher key list
+//!   (`launcher/release-mirror/mirror-launcher-keys.txt`, the keys that sign mirror launchers). The
+//!   message is [`DOMAIN`] and then the file's bytes. A release or launcher signature is over
+//!   `horizon release <tag>\n` and the release's checksums, so neither ever passes for the other.
+//! - **Never older.** Its `seq` is kept with the last catalog taken (in the launcher's data
+//!   folder); a lower one is refused, and so is the same one with other bytes. With none that
+//!   verifies, the last one taken stands, else the built-in table alone.
+//! - **Above the floor.** The built-in table stays and stays as it is: a catalog lists only tags
+//!   and addresses of its own, never a built-in release, and no game build dated on or before the
+//!   last built-in Nightly ([`FLOOR_DATE`], f1bb66f). The one built-in address it may give other
+//!   bytes is the registry's index, so a newer index (and its takedowns) reaches players; once it
+//!   does, the built-in copy is never the fallback.
+//! - **Every byte listed.** Every file has its path (relative to a base), size and SHA-256. A read
+//!   stops at the listed size and is refused unless the SHA-256 holds; nothing it doesn't list is
+//!   ever asked of the mirror.
+//! - **Host-neutral.** Paths are relative: a file is read from the base the catalog came from,
+//!   then from each of its `bases`. Moving hosts is an address change.
+//! - **Through the gate.** Read and used only while [`crate::release_mirror::gate_open`] says so.
+use crate::release_mirror::{self, Listed};
+use horizon_release_sign::PublicKey;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The catalog, at the mirror's root.
+pub(crate) const FILE: &str = "catalog.json";
+/// Its signatures, beside it.
+pub(crate) const SIGNATURE: &str = "catalog.json.sig";
+/// What a catalog signature is over, before the file's bytes.
+pub(crate) const DOMAIN: &str = "horizon mirror catalog v1\n";
+/// The format this launcher reads; another one is refused whole.
+pub(crate) const FORMAT: u64 = 1;
+/// Larger than any catalog: one is read no further.
+const MAX_BYTES: u64 = 16 << 20;
+const MAX_SIGNATURE: u64 = 64 << 10;
+/// Game builds must be newer than the last built-in Nightly, nightly-2026-11-22-f1bb66f.
+pub(crate) const FLOOR_DATE: &str = "2026-11-22";
+/// How long a catalog read is used before it is read again.
+const FRESH: Duration = Duration::from_secs(10 * 60);
+/// The most bases a catalog may name.
+const MAX_BASES: usize = 8;
+
+/// The message a catalog's signature is over: [`DOMAIN`], then its bytes.
+pub(crate) fn message(bytes: &[u8]) -> Vec<u8> {
+    let mut message = DOMAIN.as_bytes().to_vec();
+    message.extend_from_slice(bytes);
+    message
+}
+
+/// Whether `signature` signs the catalog `bytes` by one of `keys`.
+pub(crate) fn signed(bytes: &[u8], signature: &str, keys: &[PublicKey]) -> bool {
+    !keys.is_empty() && horizon_release_sign::signs(&message(bytes), signature, keys)
+}
+
+/// A checked catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Catalog {
+    pub seq: u64,
+    pub issued_at: String,
+    pub bases: Vec<String>,
+    pub releases: Vec<Release>,
+    pub objects: Vec<Object>,
+}
+
+/// A release in Horizon's release space (`<tag>/<name>` beside GitHub's own): a game build of
+/// ours ([`is_build_tag`], with `build`), a build's mod SDK (`sdk-<commit>`), or the mixins tool's
+/// prebuilt release (`mixins-tool-<rev>-<patch>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Release {
+    pub tag: String,
+    pub build: Option<Build>,
+    pub files: Vec<File>,
+}
+
+/// What the release list shows of a game build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Build {
+    pub title: String,
+    pub published_at: String,
+    /// The Horizon commit it was built from, in full.
+    pub commit: String,
+    pub notes: String,
+}
+
+/// A release's file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct File {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// A file of a hidden repository (the registry's site and releases, source archives), by the
+/// address a launcher asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Object {
+    pub url: String,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// What the catalog may not change: this launcher's built-in table.
+pub(crate) struct Floor<'a> {
+    pub releases: &'a [Listed<'a>],
+    pub frozen: &'a str,
+    /// The one built-in address a catalog may give other bytes: the registry's index.
+    pub index_url: &'a str,
+}
+
+impl Floor<'static> {
+    pub fn built_in() -> Self {
+        Self {
+            releases: release_mirror::RELEASES,
+            frozen: release_mirror::FROZEN,
+            index_url: crate::browser::horizon::INDEX_URL,
+        }
+    }
+}
+
+/// Whether `tag` has the form of our game builds: `nightly-<date>-<commit>-mirror.<n>`. An official
+/// Nightly's tag is `nightly` or `nightly-<date>`, and its version ends in its commit, so this form
+/// is never one of theirs, and no official signature check takes it
+/// (`horizon_release_sign::is_build`).
+pub(crate) fn is_build_tag(tag: &str) -> bool {
+    build_tag_parts(tag).is_some()
+}
+
+/// The date and short commit of a build tag.
+fn build_tag_parts(tag: &str) -> Option<(&str, &str)> {
+    let rest = tag.strip_prefix("nightly-")?;
+    let (date, rest) = rest.split_at_checked(10)?;
+    let (commit, n) = rest.strip_prefix('-')?.split_once("-mirror.")?;
+    (is_date(date) && (7..=40).contains(&commit.len()) && is_hex(commit) && is_number(n))
+        .then_some((date, commit))
+}
+
+fn is_date(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+fn is_hex(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 9
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'))
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && is_hex(text)
+}
+
+/// A relative path on the mirror: plain components, nothing else.
+fn is_path(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 512
+        && text
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/'))
+}
+
+/// A release's file name: one plain component.
+fn is_name(text: &str) -> bool {
+    is_path(text) && !text.contains('/')
+}
+
+/// The mirror's own files, which no catalog path may be: the lists, the catalog, the launchers.
+fn is_reserved(path: &str) -> bool {
+    matches!(
+        path,
+        "releases.json" | FILE | SIGNATURE | crate::mirror_update::LIST
+    ) || path.starts_with("launcher@")
+        || path.starts_with("launcher%40")
+}
+
+fn is_base(text: &str) -> bool {
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://127.0.0.1:"))
+        .or_else(|| text.strip_prefix("http://localhost:"));
+    rest.is_some_and(|rest| !rest.is_empty())
+        && text.len() <= 256
+        && !text.ends_with('/')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'?' | b'#' | b'\\' | b'"'))
+}
+
+fn is_time(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 20
+        && text.is_ascii()
+        && is_date(&text[..10])
+        && b[10] == b'T'
+        && b[19] == b'Z'
+        && b[11..19].iter().enumerate().all(|(i, c)| match i {
+            2 | 5 => *c == b':',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+fn is_text(text: &str, max: usize) -> bool {
+    text.len() <= max && !text.chars().any(|c| c.is_control() && c != '\n')
+}
+
+/// The catalog `bytes` as this launcher reads it, checked whole against `floor`: one entry that
+/// fails a check refuses all of it. Fields this format doesn't know are left alone.
+pub(crate) fn parse(bytes: &[u8], floor: &Floor) -> Result<Catalog, String> {
+    let bad = |why: String| format!("Horizon's mirror catalog was refused: {why}.");
+    let json: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| bad(format!("it is not JSON ({e})")))?;
+    let format = json["format"].as_u64();
+    if format != Some(FORMAT) {
+        return Err(bad(format!(
+            "it is format {format:?}; this launcher reads {FORMAT}"
+        )));
+    }
+    let str_of = |v: &serde_json::Value, what: &str| -> Result<String, String> {
+        v.as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| bad(format!("{what} is missing")))
+    };
+    let seq = json["seq"]
+        .as_u64()
+        .filter(|s| *s > 0)
+        .ok_or_else(|| bad("its seq is missing".into()))?;
+    let issued_at = str_of(&json["issued_at"], "issued_at")?;
+    if !is_time(&issued_at) {
+        return Err(bad(format!("issued_at {issued_at:?} is not a UTC time")));
+    }
+    let mut bases = Vec::new();
+    for base in json["bases"].as_array().into_iter().flatten() {
+        let base = str_of(base, "a base")?;
+        if !is_base(&base) {
+            return Err(bad(format!("{base:?} is not a base address")));
+        }
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    if bases.len() > MAX_BASES {
+        return Err(bad(format!("it names more than {MAX_BASES} bases")));
+    }
+    // Every path the mirror serves, built in or listed here, holds one file.
+    let mut paths: BTreeMap<String, String> = built_in_paths(floor);
+    let mut claim = |path: &str, sha256: &str| -> Result<(), String> {
+        if !is_path(path) || is_reserved(path) {
+            return Err(bad(format!("{path:?} is not a path it may list")));
+        }
+        match paths.get(path) {
+            Some(held) if held != sha256 => Err(bad(format!(
+                "{path} is listed with other bytes than the file already there"
+            ))),
+            _ => {
+                paths.insert(path.to_owned(), sha256.to_owned());
+                Ok(())
+            }
+        }
+    };
+    let file_of = |v: &serde_json::Value| -> Result<(String, u64, String), String> {
+        let path = str_of(&v["path"], "a path")?;
+        let size = v["size"]
+            .as_u64()
+            .filter(|s| (1..=release_mirror::MAX_FILE).contains(s))
+            .ok_or_else(|| bad(format!("{path} has no size up to the cap")))?;
+        let sha256 = str_of(&v["sha256"], "a sha256")?;
+        if !is_sha256(&sha256) {
+            return Err(bad(format!(
+                "{path}'s sha256 is not 64 lowercase hex digits"
+            )));
+        }
+        Ok((path, size, sha256))
+    };
+    let built_in_tags: Vec<&str> = floor.releases.iter().map(|l| l.tag).collect();
+    let mut releases: Vec<Release> = Vec::new();
+    for r in json["releases"].as_array().into_iter().flatten() {
+        let tag = str_of(&r["tag"], "a release's tag")?;
+        if built_in_tags.contains(&tag.as_str()) || releases.iter().any(|o| o.tag == tag) {
+            return Err(bad(format!("{tag} is listed twice or is built in")));
+        }
+        let build = match build_tag_parts(&tag) {
+            Some((date, short)) => {
+                let b = &r["build"];
+                let build = Build {
+                    title: str_of(&b["title"], "a build's title")?,
+                    published_at: str_of(&b["published_at"], "a build's published_at")?,
+                    commit: str_of(&b["commit"], "a build's commit")?,
+                    notes: b["notes"].as_str().unwrap_or_default().to_owned(),
+                };
+                let fits = date > FLOOR_DATE
+                    && build.commit.len() == 40
+                    && is_hex(&build.commit)
+                    && build.commit.starts_with(short)
+                    && !build.title.trim().is_empty()
+                    && is_text(&build.title, 200)
+                    && is_text(&build.notes, 64 << 10)
+                    && is_time(&build.published_at);
+                if !fits {
+                    return Err(bad(format!(
+                        "{tag} is not a build it may list (after {FLOOR_DATE}, its full commit, \
+                         a title and a time)"
+                    )));
+                }
+                if releases.iter().any(|o| {
+                    o.build.is_some() && build_tag_parts(&o.tag).map(|p| p.0) == Some(date)
+                }) {
+                    return Err(bad(format!(
+                        "it lists two builds of {date}, which can't be told apart"
+                    )));
+                }
+                Some(build)
+            }
+            None if is_sdk_tag(&tag) || is_tool_tag(&tag) => {
+                if !r["build"].is_null() {
+                    return Err(bad(format!("{tag} is not a game build")));
+                }
+                None
+            }
+            None => return Err(bad(format!("{tag} is not a tag it may list"))),
+        };
+        let mut files: Vec<File> = Vec::new();
+        for f in r["files"].as_array().into_iter().flatten() {
+            let name = str_of(&f["name"], "a file's name")?;
+            let (path, size, sha256) = file_of(f)?;
+            if !is_name(&name) || files.iter().any(|o| o.name == name) {
+                return Err(bad(format!("{tag} lists {name:?} twice or by a bad name")));
+            }
+            claim(&path, &sha256)?;
+            files.push(File {
+                name,
+                path,
+                size,
+                sha256,
+            });
+        }
+        if files.is_empty() {
+            return Err(bad(format!("{tag} lists no file")));
+        }
+        releases.push(Release { tag, build, files });
+    }
+    // A build's SDK, never another commit's.
+    for sdk in releases.iter().filter(|r| is_sdk_tag(&r.tag)) {
+        let commit = &sdk.tag["sdk-".len()..];
+        if !releases
+            .iter()
+            .any(|r| r.build.as_ref().is_some_and(|b| b.commit == commit))
+        {
+            return Err(bad(format!(
+                "{} is not the SDK of a build it lists",
+                sdk.tag
+            )));
+        }
+    }
+    let mut objects: Vec<Object> = Vec::new();
+    for o in json["objects"].as_array().into_iter().flatten() {
+        let url = str_of(&o["url"], "an object's url")?;
+        let (path, size, sha256) = file_of(o)?;
+        let placed = release_mirror::FROZEN_PLACES
+            .iter()
+            .any(|(place, _, _)| url.strip_prefix(place).is_some_and(|rest| !rest.is_empty()));
+        let plain = !url.contains(['?', '#', ' ', '\\']) && url.is_ascii() && url.len() <= 512;
+        if !placed || !plain || objects.iter().any(|x| x.url == url) {
+            return Err(bad(format!("{url} is not an address it may list")));
+        }
+        if let Some(built_in) = release_mirror::frozen_in(floor.frozen, &url) {
+            if built_in.sha256 != sha256 && url != floor.index_url {
+                return Err(bad(format!(
+                    "{url} is built in with other bytes, and only the registry's index may change"
+                )));
+            }
+        }
+        claim(&path, &sha256)?;
+        objects.push(Object {
+            url,
+            path,
+            size,
+            sha256,
+        });
+    }
+    Ok(Catalog {
+        seq,
+        issued_at,
+        bases,
+        releases,
+        objects,
+    })
+}
+
+/// A mod SDK's tag: `sdk-` and a full commit.
+fn is_sdk_tag(tag: &str) -> bool {
+    tag.strip_prefix(horizon_release_sign::SDK_PREFIX)
+        .is_some_and(|c| c.len() == 40 && is_hex(c))
+}
+
+/// The mixins tool's prebuilt release: `mixins-tool-<rev 12>-<patch 12>`.
+fn is_tool_tag(tag: &str) -> bool {
+    tag.strip_prefix("mixins-tool-")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(rev, patch)| {
+            rev.len() == 12 && patch.len() == 12 && is_hex(rev) && is_hex(patch)
+        })
+}
+
+/// The paths the built-in table serves and what each holds: its frozen objects, and each built-in
+/// release's checksums, signature and files (`<tag>/<name>`).
+fn built_in_paths(floor: &Floor) -> BTreeMap<String, String> {
+    let mut paths: BTreeMap<String, String> = release_mirror::frozen_table(floor.frozen)
+        .map(|f| (f.key.to_owned(), f.sha256.to_owned()))
+        .collect();
+    for listed in floor.releases {
+        let sha = horizon_release_sign::sha256_hex;
+        paths.insert(
+            format!("{}/{}", listed.tag, horizon_release_sign::SUMS),
+            sha(listed.sums),
+        );
+        paths.insert(
+            format!("{}/{}", listed.tag, listed.signature.0),
+            sha(listed.signature.1),
+        );
+        let sums = std::str::from_utf8(listed.sums)
+            .ok()
+            .and_then(|t| horizon_release_sign::parse_sums(t).ok())
+            .unwrap_or_default();
+        for (name, sha256) in sums {
+            paths.insert(format!("{}/{name}", listed.tag), sha256);
+        }
+    }
+    paths
+}
+
+/// A catalog in use: it, and the bases its files are read from, the one it came from first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Loaded {
+    pub catalog: Catalog,
+    pub bases: Vec<String>,
+}
+
+/// Where a listed file is, and what it must be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Located {
+    pub addresses: Vec<String>,
+    pub size: u64,
+    pub sha256: String,
+}
+
+impl Loaded {
+    pub fn new(catalog: Catalog, from: &str) -> Self {
+        let mut bases = vec![from.trim_end_matches('/').to_owned()];
+        for base in &catalog.bases {
+            if !bases.contains(base) {
+                bases.push(base.clone());
+            }
+        }
+        Self { catalog, bases }
+    }
+
+    fn located(&self, path: &str, size: u64, sha256: &str) -> Located {
+        Located {
+            addresses: self.bases.iter().map(|b| format!("{b}/{path}")).collect(),
+            size,
+            sha256: sha256.to_owned(),
+        }
+    }
+
+    pub fn release(&self, tag: &str) -> Option<&Release> {
+        self.catalog.releases.iter().find(|r| r.tag == tag)
+    }
+
+    /// The file `name` of the listed release `tag`.
+    pub fn file(&self, tag: &str, name: &str) -> Option<Located> {
+        let f = self.release(tag)?.files.iter().find(|f| f.name == name)?;
+        Some(self.located(&f.path, f.size, &f.sha256))
+    }
+
+    /// The listed object for `url`. The registry names an icon with its SHA-256's start as `?v=`:
+    /// that address is the object only when its SHA-256 starts so; no other query is ever one.
+    pub fn object(&self, url: &str) -> Option<Located> {
+        let (url, version) = match url.split_once('?') {
+            Some((url, query)) => (url, Some(query.strip_prefix("v=")?)),
+            None => (url, None),
+        };
+        let o = self.catalog.objects.iter().find(|o| {
+            o.url == url && version.is_none_or(|v| !v.is_empty() && o.sha256.starts_with(v))
+        })?;
+        Some(self.located(&o.path, o.size, &o.sha256))
+    }
+
+    /// The game builds, as GitHub's REST API lists a release, newest first.
+    pub fn builds_json(&self) -> Vec<serde_json::Value> {
+        let mut builds: Vec<serde_json::Value> = self
+            .catalog
+            .releases
+            .iter()
+            .filter_map(|r| Some(build_json(r, r.build.as_ref()?)))
+            .collect();
+        builds.sort_by(|a, b| b["tag_name"].as_str().cmp(&a["tag_name"].as_str()));
+        builds
+    }
+}
+
+fn build_json(release: &Release, build: &Build) -> serde_json::Value {
+    serde_json::json!({
+        "tag_name": release.tag,
+        "name": build.title,
+        "body": build.notes,
+        "draft": false,
+        "prerelease": false,
+        "published_at": build.published_at,
+        "assets": release
+            .files
+            .iter()
+            .map(|f| serde_json::json!({"name": f.name, "size": f.size}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Why the last read of the catalog wasn't taken, for `horizon-launcher mirror-catalog`.
+static REFUSED: Mutex<Option<String>> = Mutex::new(None);
+/// The last catalog read in this process, and when. Held only to look or to store, never across a
+/// read of the mirror, so [`held`] never waits on the network.
+static CURRENT: Mutex<Option<(Instant, Option<Arc<Loaded>>)>> = Mutex::new(None);
+/// Held across a read of the mirror, so one thread reads it while the others wait for that read.
+static READING: Mutex<()> = Mutex::new(());
+
+fn fresh() -> Option<Option<Arc<Loaded>>> {
+    CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < FRESH)
+        .map(|(_, loaded)| loaded.clone())
+}
+
+/// Whether this launcher takes the mirror's catalog at all. Off until the catalog's bindings decide
+/// through a gate that can be unknown (a later change removes the switch): a launcher built before
+/// then uses the built-in table alone, and leaves a catalog a newer launcher committed unused.
+const IN_USE: bool = false;
+
+/// [`IN_USE`], or what a test's thread stands in for it ([`IN_USE_IN_TEST`]).
+fn in_use() -> bool {
+    #[cfg(test)]
+    if let Some(on) = IN_USE_IN_TEST.with(std::cell::Cell::get) {
+        return on;
+    }
+    IN_USE
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether catalogs are taken on a test's thread: yes, unless a test asks for [`IN_USE`] (None).
+    pub static IN_USE_IN_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(Some(true)) };
+}
+
+/// The catalog in use now: None while the gate is shut or the mirror is off, and when there is
+/// none that verifies (the built-in table alone then).
+pub(crate) fn current() -> Option<Arc<Loaded>> {
+    if !in_use() {
+        return None;
+    }
+    if cfg!(test) {
+        return in_test();
+    }
+    let base = release_mirror::base()?;
+    if !release_mirror::gate_open() {
+        return None;
+    }
+    if let Some(loaded) = fresh() {
+        return loaded;
+    }
+    let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
+    // Read by another thread while this one waited.
+    if let Some(loaded) = fresh() {
+        return loaded;
+    }
+    let (loaded, refused) = load(
+        &base,
+        &store(),
+        &crate::mirror_update::keys(),
+        &Floor::built_in(),
+        &|url, cap| fetch(url, cap),
+    );
+    *REFUSED.lock().unwrap_or_else(PoisonError::into_inner) = refused;
+    let loaded = loaded.map(Arc::new);
+    *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((Instant::now(), loaded.clone()));
+    loaded
+}
+
+/// The catalog already held, without asking the network or GitHub: the one read last in this
+/// process, else the one kept on disk (checked again). For callers that must not wait, which apply
+/// the gate as they remember it.
+pub(crate) fn held() -> Option<Arc<Loaded>> {
+    if !in_use() {
+        return None;
+    }
+    if cfg!(test) {
+        return in_test();
+    }
+    let base = release_mirror::base()?;
+    if let Some((_, loaded)) = CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        return loaded.clone();
+    }
+    let (_, catalog) = read_kept(&store(), &crate::mirror_update::keys(), &Floor::built_in())?;
+    Some(Arc::new(Loaded::new(catalog, &base)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The catalog a test has put in use on its thread.
+    pub static IN_TEST: std::cell::RefCell<Option<Arc<Loaded>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn in_test() -> Option<Arc<Loaded>> {
+    IN_TEST.with(|c| c.borrow().clone())
+}
+
+#[cfg(not(test))]
+fn in_test() -> Option<Arc<Loaded>> {
+    None
+}
+
+/// Why the last catalog read was refused, if it was.
+pub(crate) fn refused() -> Option<String> {
+    REFUSED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Where the last catalog taken is kept.
+fn store() -> PathBuf {
+    crate::backend::data_dir().join("mirror-catalog")
+}
+
+/// The mirror's file at `url`, at most `cap` bytes (None: 404).
+fn fetch(url: &str, cap: u64) -> Result<Option<Vec<u8>>, String> {
+    let Some(response) = release_mirror::get(url)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    release_mirror::AtMost::new(response.into_reader(), cap, url)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Download interrupted: {e}"))?;
+    Ok(Some(bytes))
+}
+
+/// One read of the mirror's file (None: 404), at most this many bytes.
+pub(crate) type Fetch<'a> = dyn Fn(&str, u64) -> Result<Option<Vec<u8>>, String> + 'a;
+
+/// The catalog to use, read from the mirror at `base` and checked against the one kept in `dir`
+/// (and kept there when it is newer), with why the mirror's was refused, if it was. The kept one
+/// stands when the mirror's can't be read or is refused; None when neither holds.
+pub(crate) fn load(
+    base: &str,
+    dir: &Path,
+    keys: &[PublicKey],
+    floor: &Floor,
+    fetch: &Fetch,
+) -> (Option<Loaded>, Option<String>) {
+    let _lock = lock(dir);
+    let kept = read_kept(dir, keys, floor);
+    let highest = read_seq(dir).max(kept.as_ref().map_or(0, |(_, c)| c.seq));
+    let read = (|| -> Result<Option<(Vec<u8>, String, Catalog)>, String> {
+        let Some(bytes) = fetch(&format!("{base}/{FILE}"), MAX_BYTES)? else {
+            return Ok(None);
+        };
+        let signature = fetch(&format!("{base}/{SIGNATURE}"), MAX_SIGNATURE)?
+            .ok_or_else(|| format!("{base}/{SIGNATURE} answered 404"))?;
+        let signature = String::from_utf8_lossy(&signature).into_owned();
+        if !signed(&bytes, &signature, keys) {
+            return Err(
+                "Horizon's mirror catalog was refused: it isn't signed by a mirror key this \
+                 launcher knows."
+                    .into(),
+            );
+        }
+        let catalog = parse(&bytes, floor)?;
+        if catalog.seq < highest {
+            return Err(format!(
+                "Horizon's mirror catalog was refused: its seq {} is older than {highest}, which \
+                 this launcher already took.",
+                catalog.seq
+            ));
+        }
+        if catalog.seq == highest && kept.as_ref().is_some_and(|(k, _)| *k != bytes) {
+            return Err(format!(
+                "Horizon's mirror catalog was refused: seq {highest} was taken with other bytes."
+            ));
+        }
+        Ok(Some((bytes, signature, catalog)))
+    })();
+    let (taken, refused) = match read {
+        Ok(Some((bytes, signature, catalog))) => {
+            if kept.as_ref().is_none_or(|(k, _)| *k != bytes) {
+                keep(dir, &bytes, &signature, catalog.seq);
+            }
+            (Some(catalog), None)
+        }
+        Ok(None) => (kept.map(|(_, c)| c), None),
+        Err(why) => (kept.map(|(_, c)| c), Some(why)),
+    };
+    (taken.map(|c| Loaded::new(c, base)), refused)
+}
+
+/// The lock the catalog's folder is read and written under, so two launchers keep the highest.
+fn lock(dir: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+fn read_seq(dir: &Path) -> u64 {
+    std::fs::read_to_string(dir.join("seq"))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The kept catalog's bytes and what it says, when it still verifies and checks.
+fn read_kept(dir: &Path, keys: &[PublicKey], floor: &Floor) -> Option<(Vec<u8>, Catalog)> {
+    let bytes = std::fs::read(dir.join(FILE)).ok()?;
+    let signature = std::fs::read_to_string(dir.join(SIGNATURE)).ok()?;
+    signed(&bytes, &signature, keys).then_some(())?;
+    let catalog = parse(&bytes, floor).ok()?;
+    Some((bytes, catalog))
+}
+
+/// Keeps a catalog taken: its signature, then its bytes, then the seq, each written beside its
+/// file and moved into place. The seq only rises.
+fn keep(dir: &Path, bytes: &[u8], signature: &str, seq: u64) {
+    let put = |name: &str, data: &[u8]| {
+        let part = dir.join(format!(".{name}.part"));
+        let _ = std::fs::write(&part, data).and_then(|()| std::fs::rename(&part, dir.join(name)));
+    };
+    put(SIGNATURE, signature.as_bytes());
+    put(FILE, bytes);
+    if seq > read_seq(dir) {
+        put("seq", seq.to_string().as_bytes());
+    }
+}
+
+/// The SHA-256 the catalog in use gives `name` of the listed release `tag`: the digest a game
+/// build, its SDK or the mixins tool is checked against instead of a release signature. Only for a
+/// tag of the catalog's own, never a built-in or official one.
+pub(crate) fn digest(tag: &str, name: &str) -> Option<String> {
+    current()?.file(tag, name).map(|l| l.sha256)
+}
+
+/// The full commit of the game build `tag` the catalog in use lists.
+pub(crate) fn build_commit(tag: &str) -> Option<String> {
+    current()?
+        .release(tag)?
+        .build
+        .as_ref()
+        .map(|b| b.commit.clone())
+}
+
+/// The release file at `url` (GitHub's address, `…/releases/download/<tag>/<name>`) when the
+/// catalog in use lists it, read from its first base that has it: bounded to its listed size and
+/// refused at its end unless its SHA-256 holds. Ok(None): not listed, or no base has it.
+pub(crate) fn release_file(url: &str) -> Result<Option<release_mirror::Fetched>, String> {
+    let Some(rest) = url.strip_prefix(&format!(
+        "{}/{}/releases/download/",
+        horizon_addresses::GITHUB,
+        crate::backend::REPO
+    )) else {
+        return Ok(None);
+    };
+    let Some((tag, name)) = rest.split_once('/') else {
+        return Ok(None);
+    };
+    let Some(located) = current().and_then(|c| c.file(tag, name)) else {
+        return Ok(None);
+    };
+    read_located(&located)
+}
+
+/// `url`'s copy when the catalog in use lists it (Ok(Some)), read whole and checked; Ok(None) when
+/// it doesn't. A listed copy that can't be read is an error: the built-in one is not the fallback.
+pub(crate) fn object_copy(url: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(located) = current().and_then(|c| c.object(url)) else {
+        return Ok(None);
+    };
+    let mut file = read_located(&located)?.ok_or_else(|| {
+        format!(
+            "{} answered 404",
+            located.addresses.first().map_or(url, String::as_str)
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Download interrupted: {e}"))?;
+    Ok(Some(bytes))
+}
+
+/// The SHA-256 the catalog in use gives `url`'s copy, when it lists one.
+pub(crate) fn object_sha256(url: &str) -> Option<String> {
+    current()?.object(url).map(|l| l.sha256)
+}
+
+/// A listed file from the first of its addresses that answers: the next is asked only when one
+/// answers 404 or can't be reached.
+pub(crate) fn read_located(located: &Located) -> Result<Option<release_mirror::Fetched>, String> {
+    read_located_with(located, &|url| {
+        release_mirror::get(url)
+            .map(|r| r.map(|r| Box::new(r.into_reader()) as Box<dyn Read + Send>))
+    })
+}
+
+/// One address read (None: 404).
+pub(crate) type Open<'a> = dyn Fn(&str) -> Result<Option<Box<dyn Read + Send>>, String> + 'a;
+
+pub(crate) fn read_located_with(
+    located: &Located,
+    open: &Open,
+) -> Result<Option<release_mirror::Fetched>, String> {
+    let mut last = None;
+    for at in &located.addresses {
+        match open(at) {
+            Ok(Some(reader)) => {
+                return Ok(Some(release_mirror::Fetched {
+                    reader: release_mirror::bound(reader, &located.sha256, located.size, at),
+                    length: Some(located.size),
+                }));
+            }
+            Ok(None) => {}
+            Err(why) if why.starts_with("No connection") => last = Some(why),
+            Err(why) => return Err(why),
+        }
+    }
+    match last {
+        Some(why) => Err(why),
+        None => Ok(None),
+    }
+}
+
+/// The mirror's answer to a read of Horizon's releases (`answer`, from its `releases.json`, by
+/// `release_mirror::api_answer`) with the game builds `catalog` lists: added to the list, and a
+/// build by its tag.
+pub(crate) fn with_builds(
+    url: &str,
+    answer: crate::github::Answer,
+    catalog: Option<&Loaded>,
+) -> crate::github::Answer {
+    use crate::github::Answer;
+    let Some(catalog) = catalog else {
+        return answer;
+    };
+    let path = url
+        .strip_prefix(&format!(
+            "{}/repos/{}/releases",
+            crate::github::API,
+            crate::backend::REPO
+        ))
+        .unwrap_or_default();
+    let path = path.split_once('?').map_or(path, |(p, _)| p);
+    if let Some(tag) = path.strip_prefix("/tags/") {
+        return match catalog
+            .release(tag)
+            .and_then(|r| Some(build_json(r, r.build.as_ref()?)))
+        {
+            Some(build) => Answer::Fresh(build, None),
+            None => answer,
+        };
+    }
+    let first_page = !url.split_once('?').is_some_and(|(_, q)| {
+        q.split('&')
+            .any(|p| p.strip_prefix("page=").is_some_and(|n| n != "1"))
+    });
+    if !first_page {
+        return answer;
+    }
+    // A list the mirror failed to give stays a failure: the catalog's builds alone would read as
+    // every built-in release withdrawn.
+    let Answer::Fresh(serde_json::Value::Array(mut list), _) = answer else {
+        return answer;
+    };
+    list.extend(catalog.builds_json());
+    Answer::Fresh(list.into(), None)
+}
+
+/// `release` (GitHub's REST shape, from a copy saved earlier) as the catalog in use lists it now:
+/// one of its game builds, by its tag, as it is listed now; else None.
+pub(crate) fn listed(
+    release: &serde_json::Value,
+    catalog: Option<&Loaded>,
+) -> Option<serde_json::Value> {
+    let tag = release["tag_name"].as_str()?;
+    let r = catalog?.release(tag)?;
+    Some(build_json(r, r.build.as_ref()?))
+}
+
+/// What `horizon-launcher mirror-catalog` prints: the catalog in use, or why there is none.
+pub fn status() -> String {
+    if !in_use() {
+        return "This launcher doesn't use the mirror's catalog yet: the built-in table alone."
+            .into();
+    }
+    let Some(base) = release_mirror::base() else {
+        return "Horizon's download mirror is turned off.".into();
+    };
+    if !release_mirror::gate_open() {
+        return "The mirror's gate is shut (GitHub shows Horizon): no catalog is used.".into();
+    }
+    let loaded = current();
+    let mut out = format!("mirror: {base}\nkept seq: {}\n", read_seq(&store()));
+    match &loaded {
+        Some(loaded) => {
+            let c = &loaded.catalog;
+            out += &format!("catalog seq {} issued {}\n", c.seq, c.issued_at);
+            out += &format!("bases: {}\n", loaded.bases.join(" "));
+            for r in &c.releases {
+                out += &format!("release {} ({} files)\n", r.tag, r.files.len());
+            }
+            out += &format!("objects: {}\n", c.objects.len());
+        }
+        None => out += "no catalog: the built-in table alone\n",
+    }
+    if let Some(why) = refused() {
+        out += &format!("refused: {why}\n");
+    }
+    out
+}
+
+/// A staged catalog checked as this launcher would take it, for `horizon-launcher mirror-catalog
+/// --verify`: signed by a key it knows, its rules against the built-in floor, its seq above
+/// `above`, and each file it lists that the stage folder holds exactly the listed bytes.
+pub fn verify_staged(file: &Path, above: u64) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let signature = std::fs::read_to_string(file.with_file_name(SIGNATURE)).unwrap_or_default();
+    if !signed(&bytes, &signature, &crate::mirror_update::keys()) {
+        return Err("not signed by a mirror key this launcher knows".into());
+    }
+    let catalog = parse(&bytes, &Floor::built_in())?;
+    if catalog.seq <= above {
+        return Err(format!("seq {} is not above {above}", catalog.seq));
+    }
+    let stage = file.parent().unwrap_or(Path::new("."));
+    let mut checked = 0;
+    let listed = catalog
+        .releases
+        .iter()
+        .flat_map(|r| r.files.iter().map(|f| (&f.path, f.size, &f.sha256)))
+        .chain(catalog.objects.iter().map(|o| (&o.path, o.size, &o.sha256)));
+    for (path, size, sha256) in listed {
+        let local = stage.join(path);
+        if !local.is_file() {
+            continue;
+        }
+        let held = std::fs::metadata(&local).map(|m| m.len()).ok() == Some(size)
+            && crate::backend::file_sha256(&local).ok().as_deref() == Some(sha256.as_str());
+        if !held {
+            return Err(format!("{path}: not the listed bytes"));
+        }
+        checked += 1;
+    }
+    Ok(format!(
+        "catalog seq {} holds: signed, its rules hold, {} releases, {} objects, {checked} staged files checked
+",
+        catalog.seq,
+        catalog.releases.len(),
+        catalog.objects.len()
+    ))
+}
+
+#[cfg(test)]
+#[path = "mirror_catalog_tests.rs"]
+mod tests;

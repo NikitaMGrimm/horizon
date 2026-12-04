@@ -54,11 +54,14 @@ pub(super) fn tool(rust: &Toolchain, progress: &impl Fn(Step)) -> Result<PathBuf
         horizon_addresses::MIXINS_TOOL_RELEASES,
         mixins_tool::release_tag()
     );
+    // While GitHub hides Horizon, the prebuilt tool the signed mirror catalog lists, bound to its
+    // listed size and SHA-256.
     let get = |name: &str| {
-        Ok(
-            crate::backend::get_unless_missing(&format!("{release}/{name}"))?
-                .map(|response| Box::new(response.into_reader()) as Box<dyn Read>),
-        )
+        let url = format!("{release}/{name}");
+        if let Some(response) = crate::backend::get_unless_missing(&url)? {
+            return Ok(Some(Box::new(response.into_reader()) as Box<dyn Read>));
+        }
+        Ok(crate::mirror_catalog::release_file(&url)?.map(|f| f.reader as Box<dyn Read>))
     };
     let from_source = FROM_SOURCE.load(Ordering::Relaxed);
     let get: Get = &get;

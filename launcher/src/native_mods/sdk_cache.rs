@@ -408,13 +408,19 @@ fn index_in(root: &Path, base: &Base, commit: &str, keys: &[PublicKey]) -> Resul
     crate::native_cache::checked_tree(&crate::backend::build_dir(), &dir)
         .map_err(|error| Refusal::Cache(super::cache_error(error)))?;
     let kept = dir.join(INDEX);
+    let tag = tag(commit);
+    // The SDK of a game build of ours: the signed mirror catalog gives its index's SHA-256. A later
+    // catalog may give it a newer index (another system's packages added), and the kept copy then
+    // gives way to it.
+    let listed = crate::mirror_catalog::digest(&tag, INDEX);
     if let Ok(bytes) = fs::read(&kept) {
         // Written only once verified: read as the same checks would, without the signature.
-        if let Ok(sdk) = checked(&bytes, commit, dir.clone()) {
-            return Ok(sdk);
+        if listed.as_ref().is_none_or(|l| *l == sha256(&bytes)) {
+            if let Ok(sdk) = checked(&bytes, commit, dir.clone()) {
+                return Ok(sdk);
+            }
         }
     }
-    let tag = tag(commit);
     let read = |name: &str| {
         base.small(&tag, name).map_err(|unread| match unread {
             Unread::Offline => Refusal::Offline {
@@ -431,22 +437,28 @@ fn index_in(root: &Path, base: &Base, commit: &str, keys: &[PublicKey]) -> Resul
     let bytes = read(INDEX)?.ok_or_else(|| Refusal::NoSdk {
         build: build.clone(),
     })?;
-    let sums = read(SUMS)?;
-    let signature = read(SIGNATURE)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let unsigned = |why: String| Refusal::Unsigned {
         build: build.clone(),
         why,
     };
-    // Signed for exactly `sdk-<build id>`: neither a game release's sums nor another build's SDK
-    // pass for it.
-    let signed = horizon_release_sign::sdk_digest(
-        commit,
-        INDEX,
-        sums.as_deref(),
-        signature.as_deref(),
-        keys,
-    )
-    .map_err(unsigned)?;
+    let signed = match listed {
+        Some(listed) => listed,
+        None => {
+            let sums = read(SUMS)?;
+            let signature =
+                read(SIGNATURE)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            // Signed for exactly `sdk-<build id>`: neither a game release's sums nor another
+            // build's SDK pass for it.
+            horizon_release_sign::sdk_digest(
+                commit,
+                INDEX,
+                sums.as_deref(),
+                signature.as_deref(),
+                keys,
+            )
+            .map_err(unsigned)?
+        }
+    };
     horizon_release_sign::check(INDEX, &signed, &sha256(&bytes)).map_err(unsigned)?;
     let sdk = checked(&bytes, commit, dir)?;
     write_whole(&kept, &bytes)?;
@@ -962,6 +974,15 @@ fn build_of_in(
         other => refused(other.to_string()),
     })?;
     let commit = build.commit;
+    // A game build of ours is the commit the catalog lists for it, exactly.
+    if let Some(listed) = crate::mirror_catalog::build_commit(version) {
+        if commit != listed {
+            return Err(refused(trf(
+                "its index names build {commit}, not {version}'s",
+                &[("commit", &commit), ("version", version)],
+            )));
+        }
+    }
     let named = version.rsplit('-').next().unwrap_or_default();
     if !super::is_revision(&commit) || (channel.is_some() && !commit.starts_with(named)) {
         return Err(refused(trf(
@@ -998,11 +1019,16 @@ fn signed_game_index(
     let bytes = read(INDEX)?.ok_or_else(|| Refusal::NoSdk {
         build: version.to_owned(),
     })?;
-    let sums = read(SUMS)?;
     let unsigned = |why: String| Refusal::Unsigned {
         build: version.to_owned(),
         why,
     };
+    // A game build of ours: the signed mirror catalog gives its copy of the index's SHA-256.
+    if let Some(listed) = crate::mirror_catalog::digest(tag, INDEX) {
+        horizon_release_sign::check(INDEX, &listed, &sha256(&bytes)).map_err(unsigned)?;
+        return Ok(bytes);
+    }
+    let sums = read(SUMS)?;
     let signed = if let Some(channel) = channel {
         let signature = read(SIGNATURE_V2)?.map(|b| String::from_utf8_lossy(&b).into_owned());
         horizon_release_sign::build_digest(

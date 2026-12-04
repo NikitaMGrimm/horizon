@@ -209,7 +209,7 @@ fn live<T>(run: impl FnOnce(&Mirror) -> T) -> T {
         base: base.as_deref(),
         keys: &keys,
         own: &own,
-        hidden: &crate::release_mirror::repo_hidden,
+        hidden: &crate::release_mirror::gate_open,
         fetch: &|url| {
             Ok(crate::release_mirror::get(url)?
                 .map(|r| Box::new(r.into_reader()) as Box<dyn Read + Send>))

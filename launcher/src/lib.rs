@@ -35,6 +35,7 @@ pub mod loaders;
 mod mac_update;
 pub mod min_launcher;
 pub mod minecraft_versions;
+pub mod mirror_catalog;
 pub mod mirror_update;
 pub mod modpacks;
 pub mod mojang;
