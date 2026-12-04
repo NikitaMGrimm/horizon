@@ -20,7 +20,10 @@ pub(super) fn install(
     let partial = target.directory(&format!(".{version}.partial"));
     let _ = fs::remove_dir_all(&partial);
     fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+    // The base whole: an install of the same tag meanwhile waits for the copy.
+    let copying = backend::version_lock(base, false)?;
     copy_base(&from, &partial, target, target == Target::Client)?;
+    drop(copying);
     let installed = partial.join(target.binary());
     fs::copy(binary, &installed).map_err(|e| format!("The built game: {e}"))?;
     // The prebuilt game's libraries load from beside the executable.

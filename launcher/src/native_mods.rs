@@ -3178,6 +3178,21 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// What a test runs on its thread after each entry [`copy_base`] copies.
+    static AFTER_COPIED_ENTRY: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn after_copied_entry() {
+    AFTER_COPIED_ENTRY.with(|h| {
+        if let Some(hook) = h.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+}
+
+#[cfg(test)]
 fn before_hold() {
     if let Some(hook) = BEFORE_HOLD.with(|h| h.borrow_mut().take()) {
         hook();
@@ -3206,6 +3221,8 @@ pub(crate) fn copy_base(
                 .and_then(|()| fs::set_permissions(&to, entry.metadata()?.permissions()))
         };
         copied.map_err(|e| format!("Could not copy {}: {e}", entry.path().display()))?;
+        #[cfg(test)]
+        after_copied_entry();
     }
     Ok(())
 }
@@ -3930,6 +3947,239 @@ mod tests {
         fs::create_dir(&inside).unwrap();
         assert!(unpack_source(bytes.as_slice(), &inside, &|| Ok(())).is_err());
         assert!(!folder.path().join("outside").exists());
+    }
+
+    /// Whether this is the copy of the test `name` that runs in a launcher home of its own (the
+    /// version folders are the process's). Run from the test harness, it starts that copy and
+    /// waits for it to pass.
+    fn in_own_home(name: &str) -> bool {
+        if std::env::var_os("HORIZON_OWN_HOME_TEST").is_some() {
+            return true;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--include-ignored", "--exact", name])
+            .env("HORIZON_OWN_HOME_TEST", "1")
+            .env("HORIZON_LAUNCHER_HOME", home.path().join("launcher"))
+            .env("HORIZON_HOME", home.path().join("home"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        false
+    }
+
+    const FILES: [&str; 4] = [
+        "horizon-ctl",
+        "horizon-prepare",
+        "horizon-server",
+        "research-lock.json",
+    ];
+    /// A release archive as GitHub serves it, every file saying which install it came from.
+    fn archive(install: &str) -> (Vec<u8>, String) {
+        let mut archive = Vec::new();
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            &mut archive,
+            flate2::Compression::fast(),
+        ));
+        for name in FILES.iter().copied().chain([backend::CLIENT]) {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(install.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(
+                &mut header,
+                format!("horizon-linux-x86_64/{name}"),
+                install.as_bytes(),
+            )
+            .unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        let sha256: String =
+            sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&archive))
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+        (archive, sha256)
+    }
+    /// `tag` installed by the launcher's own install, from a local server.
+    fn install_release(tag: &str, install: &str) -> Result<(), String> {
+        use std::io::Write;
+        let (body, sha256) = archive(install);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/horizon-linux-x86_64.tar.gz",
+            listener.local_addr().unwrap()
+        );
+        let size = body.len() as u64;
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        let release = backend::Release {
+            tag: tag.into(),
+            name: tag.into(),
+            body: String::new(),
+            date: String::new(),
+            time: String::new(),
+            asset: Some((url, size)),
+            prerelease: false,
+            nightly: None,
+        };
+        let installed = backend::install_as(&release, tag, &sha256, None, |_| {});
+        server.join().unwrap();
+        installed
+    }
+
+    /// A reinstall of a build's base waits while the build copies the base's folder, so the copy
+    /// is one install whole: the build is paused after its first copied file while the same tag
+    /// is installed again with other files, and every file it copied is the first install's.
+    #[test]
+    fn a_reinstall_of_the_base_waits_for_a_build_copying_it() {
+        if !in_own_home("native_mods::tests::a_reinstall_of_the_base_waits_for_a_build_copying_it")
+        {
+            return;
+        }
+        let base = "v2026.12.01";
+        install_release(base, "first").unwrap();
+        let binary = dir("copy-lock").join("built");
+        fs::write(&binary, b"native game").unwrap();
+        let (copying, paused) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel::<()>();
+        let native = "native-copy-lock";
+        let build = std::thread::spawn(move || {
+            let mut first = true;
+            AFTER_COPIED_ENTRY.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    if std::mem::take(&mut first) {
+                        copying.send(()).unwrap();
+                        resumed.recv().unwrap();
+                    }
+                }))
+            });
+            install(
+                base,
+                native,
+                Target::Server,
+                &binary,
+                &[],
+                &serde_json::json!({"base": base, "horizon": "0".repeat(40), "target": "server"}),
+                &[],
+                &|| sdk_cache::Provenance::Official.hold(),
+            )
+        });
+        paused.recv().unwrap();
+        let reinstall = std::thread::spawn(move || install_release(base, "second"));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let waited = !reinstall.is_finished();
+        resume.send(()).unwrap();
+        build.join().unwrap().unwrap();
+        reinstall.join().unwrap().unwrap();
+        assert!(
+            waited,
+            "the reinstall replaced the base while the build copied it"
+        );
+        let built = Target::Server.directory(native);
+        for name in FILES
+            .iter()
+            .filter(|n| carried_over(std::ffi::OsStr::new(n), Target::Server))
+        {
+            assert_eq!(
+                fs::read_to_string(built.join(name)).unwrap(),
+                "first",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(backend::version_dir(base).join("horizon-ctl")).unwrap(),
+            "second"
+        );
+    }
+
+    /// An install stages in a folder made new, never in one that is there already: a crashed
+    /// install's folder, or another's whose process id the system gave this one too, is left as
+    /// it is, and the install still succeeds.
+    #[test]
+    fn an_install_never_stages_in_a_folder_already_there() {
+        if !in_own_home("native_mods::tests::an_install_never_stages_in_a_folder_already_there") {
+            return;
+        }
+        let tag = "v2026.12.03";
+        let root = backend::version_dir(tag).parent().unwrap().to_path_buf();
+        // The names a staging folder named by process id and count would take next.
+        let left: Vec<_> = (0..16)
+            .map(|n| root.join(format!(".{tag}.partial-{}-{n}", std::process::id())))
+            .collect();
+        for folder in &left {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("download"), b"another install's").unwrap();
+        }
+        install_release(tag, "first").unwrap();
+        assert_eq!(
+            fs::read_to_string(backend::version_dir(tag).join("horizon-ctl")).unwrap(),
+            "first"
+        );
+        for folder in &left {
+            assert_eq!(
+                fs::read(folder.join("download")).unwrap(),
+                b"another install's",
+                "{}",
+                folder.display()
+            );
+        }
+    }
+
+    /// Two installs of one tag each unpack the download they checked: the first is paused once its
+    /// download is checked, the second downloads other files meanwhile, and the first still
+    /// installs its own files, then the second its own.
+    #[test]
+    fn two_installs_of_a_tag_each_unpack_their_own_download() {
+        if !in_own_home("native_mods::tests::two_installs_of_a_tag_each_unpack_their_own_download")
+        {
+            return;
+        }
+        let tag = "v2026.12.02";
+        let paused_install = |install: &'static str| {
+            let (checked, paused) = std::sync::mpsc::channel();
+            let (resume, resumed) = std::sync::mpsc::channel::<()>();
+            let installing = std::thread::spawn(move || {
+                backend::installation::AFTER_DOWNLOAD.with(|h| {
+                    *h.borrow_mut() = Some(Box::new(move || {
+                        checked.send(()).unwrap();
+                        resumed.recv().unwrap();
+                    }))
+                });
+                install_release(tag, install)
+            });
+            paused.recv().unwrap();
+            (resume, installing)
+        };
+        let (resume_first, first) = paused_install("first");
+        let (resume_second, second) = paused_install("second");
+        resume_first.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        let installed = backend::version_dir(tag);
+        assert_eq!(
+            fs::read_to_string(installed.join("horizon-ctl")).unwrap(),
+            "first"
+        );
+        assert_eq!(backend::installed_archive(tag), Some(archive("first").1));
+        resume_second.send(()).unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(installed.join("horizon-ctl")).unwrap(),
+            "second"
+        );
+        assert_eq!(backend::installed_archive(tag), Some(archive("second").1));
     }
 
     /// The player's route, from a fresh data folder with nothing registered by hand: the

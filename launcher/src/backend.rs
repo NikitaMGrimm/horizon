@@ -1575,8 +1575,8 @@ pub use developer_play::client_as;
 
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
-mod installation;
-pub(crate) use installation::{install_as, installed_archive};
+pub(crate) mod installation;
+pub(crate) use installation::{install_as, installed_archive, version_lock, version_lock_in};
 
 /// Removes `tag` unless an instance or program uses it, or a native build takes its resources.
 /// A build that predates runtime leases takes none, so no lease can ever prove its
