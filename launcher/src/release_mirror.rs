@@ -120,7 +120,7 @@ pub(crate) fn pin<'a>(entry: &Listed<'a>, file: &str) -> Option<Pin<'a>> {
 /// The signed mirror catalog's game builds ([`crate::mirror_catalog`]) stay only while the catalog
 /// in use lists them, as it lists them now.
 pub(crate) fn still_listed(body: serde_json::Value) -> Option<serde_json::Value> {
-    let catalog = crate::mirror_catalog::current();
+    let catalog = crate::mirror_catalog::binding().bound();
     let listed = |r: &serde_json::Value| {
         as_listed(r, RELEASES).or_else(|| crate::mirror_catalog::listed(r, catalog.as_deref()))
     };
@@ -253,30 +253,59 @@ impl Visibility {
 /// turned on at all is [`base`].
 const MIRROR_PRIMARY: bool = false;
 
-/// The gate, by what is believed or asked now ([`repo_hidden`]).
-pub fn gate_open() -> bool {
-    MIRROR_PRIMARY || repo_hidden()
+/// The gate in its three states. Every decision about what the signed mirror catalog binds takes
+/// this, never a yes or no: GitHub not answering is not GitHub showing Horizon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// GitHub hides Horizon (or the mirror is primary): the mirror stands in, and only now may
+    /// anything new be fetched from it.
+    Hidden,
+    /// GitHub couldn't be asked: what a catalog committed binds stays bound, from what is kept,
+    /// and nothing new is fetched from the mirror.
+    Unknown,
+    /// GitHub shows Horizon: no catalog binds anything.
+    Visible,
 }
 
-/// The gate, GitHub asked now ([`repo_hidden_now`]).
-pub fn gate_open_now() -> bool {
-    MIRROR_PRIMARY || repo_hidden_now()
-}
-
-/// The gate with "couldn't tell" as None ([`repo_hidden_known`]).
-pub fn gate_known() -> Option<bool> {
-    if MIRROR_PRIMARY {
-        return Some(true);
+impl Gate {
+    /// From "GitHub hides Horizon": Some(hidden), None when it couldn't be told.
+    pub(crate) fn of(hidden: Option<bool>) -> Self {
+        match hidden {
+            _ if MIRROR_PRIMARY => Self::Hidden,
+            Some(true) => Self::Hidden,
+            Some(false) => Self::Visible,
+            None => Self::Unknown,
+        }
     }
-    repo_hidden_known()
+
+    /// As "GitHub hides Horizon": Some(hidden), None when it couldn't be told.
+    pub(crate) fn known(self) -> Option<bool> {
+        match self {
+            Self::Hidden => Some(true),
+            Self::Visible => Some(false),
+            Self::Unknown => None,
+        }
+    }
+}
+
+/// The gate, by what is believed or asked now ([`repo_hidden_known`]).
+pub(crate) fn gate() -> Gate {
+    Gate::of(repo_hidden_known())
 }
 
 /// The gate as remembered, without asking ([`repo_hidden_remembered`]).
-pub fn gate_remembered() -> Option<bool> {
-    if MIRROR_PRIMARY {
-        return Some(true);
-    }
-    repo_hidden_remembered()
+pub(crate) fn gate_held() -> Gate {
+    Gate::of(repo_hidden_remembered())
+}
+
+/// Whether the mirror may be fetched from now: [`Gate::Hidden`] alone.
+pub fn gate_open() -> bool {
+    gate() == Gate::Hidden
+}
+
+/// [`gate_open`], GitHub asked now ([`repo_hidden_now`]).
+pub fn gate_open_now() -> bool {
+    MIRROR_PRIMARY || repo_hidden_now()
 }
 
 fn probe_hidden() -> Option<bool> {
@@ -734,27 +763,63 @@ pub(crate) fn frozen_copy_with(
 }
 
 /// The SHA-256 `url`'s copy must have: the signed catalog's when it lists one
-/// ([`crate::mirror_catalog`]), else the built-in table's.
+/// ([`crate::mirror_catalog`]), else the built-in table's. While a catalog is committed but
+/// unavailable, only an address no catalog can change keeps its built-in SHA-256; any other has
+/// none, so no copy of it is checked, nor used.
 pub(crate) fn frozen_sha256(url: &str) -> Option<String> {
-    crate::mirror_catalog::object_sha256(url)
-        .or_else(|| frozen_in(FROZEN, url).map(|f| f.sha256.to_owned()))
+    frozen_sha256_by(crate::mirror_catalog::binding(), url)
 }
 
 /// [`frozen_sha256`] by the catalog already held, never asking the network.
 pub(crate) fn frozen_sha256_held(url: &str) -> Option<String> {
-    crate::mirror_catalog::held()
-        .and_then(|c| c.object(url).map(|l| l.sha256))
-        .or_else(|| frozen_in(FROZEN, url).map(|f| f.sha256.to_owned()))
+    frozen_sha256_by(crate::mirror_catalog::held(), url)
+}
+
+fn frozen_sha256_by(catalog: crate::mirror_catalog::Binding, url: &str) -> Option<String> {
+    use crate::mirror_catalog::Binding;
+    let built_in = || frozen_in(FROZEN, url).map(|f| f.sha256.to_owned());
+    match catalog {
+        Binding::Unbound => built_in(),
+        Binding::Bound(catalog) => catalog.object(url).map(|l| l.sha256).or_else(built_in),
+        Binding::Unavailable { .. } if catalog_may_change(url) => None,
+        Binding::Unavailable { .. } => built_in(),
+    }
+}
+
+/// Whether a signed catalog could give `url` other bytes than this launcher's own table: the
+/// registry's index, the one built-in address it may change, and every address the table doesn't
+/// have (`mirror_catalog::parse` refuses a catalog that changes any other).
+fn catalog_may_change(url: &str) -> bool {
+    url == crate::browser::horizon::INDEX_URL || frozen_in(FROZEN, url).is_none()
 }
 
 /// `url`'s copy on the mirror: the one the signed catalog lists, when it lists one (and then that
 /// one alone: a newer registry index is never undone by the built-in copy), else
-/// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects, its mirror and the gate now.
+/// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects, its mirror and the gate now. While
+/// a catalog is committed but unavailable, only an address no catalog can change is read from the
+/// table.
 pub(crate) fn frozen_copy(url: &str) -> Result<Option<Vec<u8>>, String> {
-    if let Some(bytes) = crate::mirror_catalog::object_copy(url)? {
-        return Ok(Some(bytes));
+    frozen_copy_by(
+        crate::mirror_catalog::object_copy(url),
+        url,
+        frozen_copy_built_in,
+    )
+}
+
+/// [`frozen_copy`] by what the catalog gave for `url` and the built-in table's copy.
+pub(crate) fn frozen_copy_by(
+    listed: Result<Option<Vec<u8>>, String>,
+    url: &str,
+    built_in: impl FnOnce(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Option<Vec<u8>>, String> {
+    match listed {
+        Ok(Some(bytes)) => return Ok(Some(bytes)),
+        Ok(None) => {}
+        Err(why) if catalog_may_change(url) => return Err(why),
+        // Listed or not, it is the table's bytes.
+        Err(_) => {}
     }
-    frozen_copy_built_in(url)
+    built_in(url)
 }
 
 /// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects alone, its mirror and the gate now:

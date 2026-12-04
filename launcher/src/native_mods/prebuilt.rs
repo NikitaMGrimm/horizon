@@ -704,7 +704,7 @@ pub(super) fn compile(
             declared,
             resolution,
             super::registry_compile::Options {
-                provenance: package.provenance,
+                provenance: &package.provenance,
                 consent,
                 adapter: &std::env::current_exe().map_err(|e| e.to_string())?,
             },
@@ -800,7 +800,7 @@ pub(super) fn compile(
         &rlibs,
         &crate_names,
         &sdk,
-        package.provenance,
+        &package.provenance,
         |edition| rustc(rust, game, out, edition),
     )?;
     let mut installed = runtime_libraries(rust, &sdk, game)?;
@@ -1062,6 +1062,10 @@ fn kept_build(rust: &Toolchain, package: &Package) -> Result<String, String> {
     hasher.update(KEPT_BUILD_FLAGS.to_le_bytes());
     hasher.update(rust_toolchain::VERSION.as_bytes());
     hasher.update(rust.host.target.as_bytes());
+    // A package from a catalog's SDK is never another provenance's, whatever its files.
+    if package.provenance.is_catalog() {
+        hasher.update(b"mirror-catalog");
+    }
     // The package's files reach rustc and the linker through the compiler plan, which cargo
     // doesn't fingerprint: a package any of whose files differ is another key. Each file is known
     // by its slice, path, length and modified time, read from the slices themselves (the whole
@@ -1545,6 +1549,35 @@ mod tests {
         }
         fs::remove_file(dir.join(IDENTITY)).unwrap();
         assert!(check_identity(&dir, "abc123", host, Target::Client).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The routes' kept outputs of one package's files are another provenance's when its SDK came
+    /// from the signed mirror catalog: an official build never reuses them, nor the other way.
+    #[test]
+    fn a_catalog_package_keeps_its_route_outputs_apart() {
+        let dir = super::super::tests::dir("prebuilt-kept-apart");
+        let official = Package::at(&dir);
+        for slice in [&official.runtime, &official.api, &official.engine] {
+            fs::create_dir_all(slice).unwrap();
+        }
+        let identity = serde_json::json!({
+            "package_format": horizon_platform::mod_package::sdk::PACKAGE_FORMAT,
+            "commit": "abc123", "rustc": "", "target": "", "side": "client", "link_args": [],
+        });
+        fs::write(official.runtime.join(IDENTITY), identity.to_string()).unwrap();
+        let catalog = Package {
+            provenance: super::super::sdk_cache::Provenance::ours(),
+            ..Package::at(&dir)
+        };
+        let rust = Toolchain {
+            dir: PathBuf::from("toolchain"),
+            host: &rust_toolchain::hosts()[0],
+        };
+        assert_ne!(
+            kept_build(&rust, &official).unwrap(),
+            kept_build(&rust, &catalog).unwrap()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

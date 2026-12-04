@@ -149,7 +149,7 @@ impl Fixture {
             &self.base(),
             COMMIT,
             &self.keys(),
-            Provenance::Official,
+            &Provenance::Official,
         )
     }
 }
@@ -186,7 +186,7 @@ fn a_signed_index_is_read_kept_and_used_offline() {
         &fixture.base(),
         COMMIT,
         &fixture.keys(),
-        Provenance::Official,
+        &Provenance::Official,
     )
     .unwrap();
     assert_eq!(again.index, sdk.index);
@@ -197,7 +197,7 @@ fn a_signed_index_is_read_kept_and_used_offline() {
             &fixture.base(),
             "../x",
             &fixture.keys(),
-            Provenance::Official
+            &Provenance::Official
         ),
         Err(Refusal::Refused { .. })
     ));
@@ -214,7 +214,7 @@ fn an_index_is_refused_by_name_when_its_signature_or_contents_do_not_hold() {
             &fixture.base(),
             COMMIT,
             &fixture.keys(),
-            Provenance::Official,
+            &Provenance::Official,
         )
     };
     // No index at all: no SDK for that build.
@@ -648,7 +648,15 @@ fn a_superseded_nightly_uses_its_archived_signed_index() {
     for tag in ["nightly", "nightly-2026-11-18", &archive] {
         publish(&base, tag, replacement, &fixture.key, index.as_bytes(), &[]);
     }
-    let read = || build_of_in(&kept, version, &fixture.base(), &fixture.keys());
+    let read = || {
+        build_of_in(
+            &kept,
+            version,
+            &Provenance::Official,
+            &fixture.base(),
+            &fixture.keys(),
+        )
+    };
     assert!(matches!(read(), Err(Refusal::Unsigned { .. })));
     assert!(!kept.join(version).exists());
 
@@ -681,7 +689,15 @@ fn a_game_release_names_its_build_through_its_signed_index() {
         index.as_bytes(),
         &[],
     );
-    let read = |version: &str| build_of_in(&kept, version, &fixture.base(), &fixture.keys());
+    let read = |version: &str| {
+        build_of_in(
+            &kept,
+            version,
+            &Provenance::Official,
+            &fixture.base(),
+            &fixture.keys(),
+        )
+    };
     assert_eq!(read(version).unwrap(), COMMIT);
     assert_eq!(fs::read_to_string(kept.join(version)).unwrap(), COMMIT);
     // Kept: known offline.
@@ -849,7 +865,7 @@ fn use_catalog(releases: &[Listed]) {
 
 /// [`use_catalog`], read from the base `from`.
 fn use_catalog_at(releases: &[Listed], from: &str) {
-    use crate::mirror_catalog::{Build as Made, Catalog, File, Loaded, Release, IN_TEST};
+    use crate::mirror_catalog::{Binding, Build as Made, Catalog, File, Loaded, Release, IN_TEST};
     let releases = releases
         .iter()
         .map(|(tag, commit, files)| Release {
@@ -878,11 +894,32 @@ fn use_catalog_at(releases: &[Listed], from: &str) {
         releases,
         objects: Vec::new(),
     };
-    IN_TEST.with(|c| *c.borrow_mut() = Some(std::sync::Arc::new(Loaded::new(catalog, from))));
+    // Another listing is another catalog's bytes: another commit.
+    let digest = sha256_hex(format!("{catalog:?}").as_bytes());
+    IN_TEST.with(|c| {
+        *c.borrow_mut() = Binding::Bound(std::sync::Arc::new(Loaded::taken(catalog, from, digest)))
+    });
+}
+
+/// A game build of ours.
+const OURS: &str = "nightly-2026-12-03-8c40222-mirror.1";
+
+/// The provenance of a game build of ours, the catalog in use on this thread pinned; refused as a
+/// build refuses it when none binds or the one committed is unavailable.
+fn ours() -> Result<Provenance, Refusal> {
+    ours_of(OURS)
+}
+
+fn ours_of(version: &str) -> Result<Provenance, Refusal> {
+    Provenance::of(version).map_err(|why| Refusal::Refused {
+        build: version.into(),
+        why,
+    })
 }
 
 fn no_catalog() {
-    crate::mirror_catalog::IN_TEST.with(|c| *c.borrow_mut() = None);
+    crate::mirror_catalog::IN_TEST
+        .with(|c| *c.borrow_mut() = crate::mirror_catalog::Binding::Unbound);
 }
 
 #[test]
@@ -894,7 +931,99 @@ fn a_catalog_sdk_is_checked_by_its_listed_digest_and_a_newer_listing_replaces_th
     let first = index_of(&[], rust_toolchain::VERSION).to_json();
     // The mirror holds the index alone: no checksums, no signature.
     fs::write(base.join(&tag).join(INDEX), &first).unwrap();
-    let read = |provenance| {
+    let read = |provenance: Result<Provenance, Refusal>| {
+        index_in(
+            &fixture.kept(),
+            &fixture.base(),
+            COMMIT,
+            &fixture.keys(),
+            &provenance?,
+        )
+    };
+    // Kept in the folder of the catalog commit in use.
+    let mirrored = || {
+        let native = fixture.scratch.path();
+        ours()
+            .unwrap()
+            .placed(native, Path::new("sdk").join(COMMIT))
+    };
+    let official = fixture.kept().join(COMMIT);
+    no_catalog();
+    // A game build of ours with no catalog listing its SDK: none, and no signature asked for.
+    assert!(matches!(read(ours()), Err(Refusal::Refused { .. })));
+    assert!(matches!(
+        read(Ok(Provenance::Official)),
+        Err(Refusal::Unsigned { .. })
+    ));
+    // Listed by the catalog with its digest: taken for a build of ours without a release
+    // signature, and kept apart from an official build's.
+    use_catalog(&[(&tag, None, &[(INDEX, first.as_bytes())])]);
+    let sdk = read(ours()).unwrap();
+    assert_eq!((sdk.commit(), sdk.provenance.is_catalog()), (COMMIT, true));
+    assert_eq!(fs::read(mirrored().join(INDEX)).unwrap(), first.as_bytes());
+    let first_kept = mirrored();
+    // An official build of the same commit never takes the catalog's SDK, listed or kept.
+    assert!(matches!(
+        read(Ok(Provenance::Official)),
+        Err(Refusal::Unsigned { .. })
+    ));
+    assert!(!official.join(INDEX).exists());
+    // Listed with other bytes than the mirror serves: refused, and the kept copy doesn't stand in
+    // for the listed one.
+    let other = first.replace("2026-11-13", "2026-11-14");
+    use_catalog(&[(&tag, None, &[(INDEX, other.as_bytes())])]);
+    assert!(matches!(read(ours()), Err(Refusal::Unsigned { .. })));
+    // The mirror serves the newer index the catalog lists now (another system's packages added):
+    // it replaces the kept one.
+    fs::write(base.join(&tag).join(INDEX), &other).unwrap();
+    let sdk = read(ours()).unwrap();
+    assert_eq!(sdk.index.build.date, "2026-11-14");
+    assert_eq!(fs::read(mirrored().join(INDEX)).unwrap(), other.as_bytes());
+    // Each commit's own: the earlier one's folder is never read for the later one.
+    assert_ne!(mirrored(), first_kept);
+    assert_eq!(fs::read(first_kept.join(INDEX)).unwrap(), first.as_bytes());
+    // A kept copy with other bytes than the commit lists, in its own folder: read again.
+    fs::write(mirrored().join(INDEX), &first).unwrap();
+    let sdk = read(ours()).unwrap();
+    assert_eq!(sdk.index.build.date, "2026-11-14");
+    assert_eq!(fs::read(mirrored().join(INDEX)).unwrap(), other.as_bytes());
+    // The gate shuts (no catalog in use): the kept catalog SDK is used for nothing, neither for a
+    // build of ours nor for an official one.
+    no_catalog();
+    assert!(matches!(read(ours()), Err(Refusal::Refused { .. })));
+    assert!(matches!(
+        read(Ok(Provenance::Official)),
+        Err(Refusal::Unsigned { .. })
+    ));
+    // Every cache the SDK fills is named apart by provenance.
+    assert!(ours().is_err(), "no catalog binds");
+    assert_eq!(
+        Provenance::of("nightly-2026-11-22-f1bb66f"),
+        Ok(Provenance::Official)
+    );
+    assert_eq!(Provenance::Official.keyed(COMMIT), COMMIT);
+    assert_eq!(
+        unit(
+            &Provenance::ours().keyed(COMMIT),
+            "x86_64-unknown-linux-gnu",
+            Side::Client
+        ),
+        format!("{COMMIT}-mirror-x86_64-unknown-linux-gnu")
+    );
+}
+
+/// An operation reads the SDK by the catalog it pinned when it started: one committed meanwhile
+/// (listing another index) changes nothing for it, and the next operation follows the newer one.
+#[test]
+fn an_operation_reads_the_sdk_by_the_catalog_it_pinned() {
+    let fixture = Fixture::new();
+    let base = fixture.scratch.path().join("base");
+    let tag = tag(COMMIT);
+    fs::create_dir_all(base.join(&tag)).unwrap();
+    let first = index_of(&[], rust_toolchain::VERSION).to_json();
+    let other = first.replace("2026-11-13", "2026-11-14");
+    fs::write(base.join(&tag).join(INDEX), &first).unwrap();
+    let read = |provenance: &Provenance| {
         index_in(
             &fixture.kept(),
             &fixture.base(),
@@ -903,76 +1032,15 @@ fn a_catalog_sdk_is_checked_by_its_listed_digest_and_a_newer_listing_replaces_th
             provenance,
         )
     };
-    let mirrored = fixture.kept().join(format!("{COMMIT}-mirror"));
-    let official = fixture.kept().join(COMMIT);
-    no_catalog();
-    // A game build of ours with no catalog listing its SDK: none, and no signature asked for.
-    assert!(matches!(
-        read(Provenance::Catalog),
-        Err(Refusal::Refused { .. })
-    ));
-    assert!(matches!(
-        read(Provenance::Official),
-        Err(Refusal::Unsigned { .. })
-    ));
-    // Listed by the catalog with its digest: taken for a build of ours without a release
-    // signature, and kept apart from an official build's.
     use_catalog(&[(&tag, None, &[(INDEX, first.as_bytes())])]);
-    let sdk = read(Provenance::Catalog).unwrap();
-    assert_eq!(
-        (sdk.commit(), sdk.provenance),
-        (COMMIT, Provenance::Catalog)
-    );
-    assert_eq!(fs::read(mirrored.join(INDEX)).unwrap(), first.as_bytes());
-    // An official build of the same commit never takes the catalog's SDK, listed or kept.
-    assert!(matches!(
-        read(Provenance::Official),
-        Err(Refusal::Unsigned { .. })
-    ));
-    assert!(!official.join(INDEX).exists());
-    // Listed with other bytes than the mirror serves: refused, and the kept copy doesn't stand in
-    // for the listed one.
-    let other = first.replace("2026-11-13", "2026-11-14");
+    let pinned = ours().unwrap();
     use_catalog(&[(&tag, None, &[(INDEX, other.as_bytes())])]);
+    assert_eq!(read(&pinned).unwrap().index.build.date, "2026-11-13");
     assert!(matches!(
-        read(Provenance::Catalog),
+        read(&ours().unwrap()),
         Err(Refusal::Unsigned { .. })
     ));
-    // The mirror serves the newer index the catalog lists now (another system's packages added):
-    // it replaces the kept one.
-    fs::write(base.join(&tag).join(INDEX), &other).unwrap();
-    let sdk = read(Provenance::Catalog).unwrap();
-    assert_eq!(sdk.index.build.date, "2026-11-14");
-    assert_eq!(fs::read(mirrored.join(INDEX)).unwrap(), other.as_bytes());
-    // The gate shuts (no catalog in use): the kept catalog SDK is used for nothing, neither for a
-    // build of ours nor for an official one.
     no_catalog();
-    assert!(matches!(
-        read(Provenance::Catalog),
-        Err(Refusal::Refused { .. })
-    ));
-    assert!(matches!(
-        read(Provenance::Official),
-        Err(Refusal::Unsigned { .. })
-    ));
-    // Every cache the SDK fills is named apart by provenance.
-    assert_eq!(
-        Provenance::of("nightly-2026-12-03-8c40222-mirror.1"),
-        Provenance::Catalog
-    );
-    assert_eq!(
-        Provenance::of("nightly-2026-11-22-f1bb66f"),
-        Provenance::Official
-    );
-    assert_eq!(Provenance::Official.keyed(COMMIT), COMMIT);
-    assert_eq!(
-        unit(
-            &Provenance::Catalog.keyed(COMMIT),
-            "x86_64-unknown-linux-gnu",
-            Side::Client
-        ),
-        format!("{COMMIT}-mirror-x86_64-unknown-linux-gnu")
-    );
 }
 
 #[test]
@@ -984,7 +1052,15 @@ fn a_catalog_build_names_its_commit_by_its_listed_index_and_commit() {
     let index = index_of(&[], rust_toolchain::VERSION).to_json();
     fs::write(base.join(version).join(INDEX), &index).unwrap();
     let kept = fixture.scratch.path().join("versions");
-    let read = || build_of_in(&kept, version, &fixture.base(), &fixture.keys());
+    let read = || {
+        build_of_in(
+            &kept,
+            version,
+            &ours_of(version)?,
+            &fixture.base(),
+            &fixture.keys(),
+        )
+    };
     // Not listed: no release signature, refused.
     no_catalog();
     assert!(read().is_err());
@@ -1044,12 +1120,12 @@ fn an_official_sdk_file_is_never_read_from_the_catalog() {
     use_catalog_at(&[(&tag, None, &[(&name, SLICE)])], &mirror);
     let base = Base::Url(github);
     assert!(base
-        .open(&tag, &name, Provenance::Official)
+        .open(&tag, &name, &Provenance::Official)
         .unwrap()
         .is_none());
     assert_eq!(asked.load(SeqCst), 0);
     let mut read = Vec::new();
-    base.open(&tag, &name, Provenance::Catalog)
+    base.open(&tag, &name, &ours().unwrap())
         .unwrap()
         .unwrap()
         .read_to_end(&mut read)
@@ -1078,4 +1154,94 @@ fn a_kept_surface_with_other_bytes_is_read_again() {
     fs::write(sdk.dir.join("surface.json"), &earlier).unwrap();
     surface(&sdk, &fixture.base()).unwrap();
     assert_eq!(fs::read(sdk.dir.join("surface.json")).unwrap(), listed);
+}
+
+/// A newer catalog keeps a build of ours's SDK index but no longer lists its surface, or one of its
+/// slices: what was kept of it is never used again. Listed as before, they are, with nothing at
+/// the base but the index.
+#[test]
+fn what_a_newer_catalog_withdrew_from_an_sdk_is_not_used_again() {
+    let fixture = Fixture::new();
+    let base = fixture.scratch.path().join("base");
+    let tag = tag(COMMIT);
+    let (runtime, api) = (runtime(), api());
+    let surface_json = serde_json::to_vec(&serde_json::json!({
+        "schema": mod_surface::SCHEMA, "hash": "s", "functions": [],
+    }))
+    .unwrap();
+    let files: Vec<(&str, &[u8])> = vec![
+        (runtime.as_str(), SLICE),
+        (api.as_str(), SLICE),
+        ("surface.json", &surface_json),
+    ];
+    let index = index_of(&files, rust_toolchain::VERSION).to_json();
+    fs::create_dir_all(base.join(&tag)).unwrap();
+    fs::write(base.join(&tag).join(INDEX), &index).unwrap();
+    for (name, bytes) in &files {
+        fs::write(base.join(&tag).join(name), bytes).unwrap();
+    }
+    let listing = |left_out: &str| -> Vec<(&str, &[u8])> {
+        [(INDEX, index.as_bytes())]
+            .into_iter()
+            .chain(files.iter().copied())
+            .filter(|(name, _)| *name != left_out)
+            .collect()
+    };
+    let all = listing("");
+    use_catalog(&[(&tag, None, &all)]);
+    let read = || {
+        index_in(
+            &fixture.kept(),
+            &fixture.base(),
+            COMMIT,
+            &fixture.keys(),
+            &ours()?,
+        )
+    };
+    let sdk = read().unwrap();
+    let prebuilt = fixture.scratch.path().join("prebuilt");
+    let fetch = || {
+        let sdk = read()?;
+        slices_in(
+            &prebuilt,
+            &sdk,
+            &fixture.base(),
+            Route::Api,
+            TRIPLE,
+            Side::Client,
+            &|_| {},
+            &|| Ok(()),
+        )
+    };
+    // Each check pins the catalog in use when it starts, as a build does.
+    let surface_now = || surface(&read()?, &fixture.base());
+    fetch().unwrap();
+    surface(&sdk, &fixture.base()).unwrap();
+    // Nothing at the base from here on but the index, which each catalog commit keeps its own copy
+    // of: of the rest, only what was kept can be used.
+    for (name, _) in &files {
+        fs::remove_file(base.join(&tag).join(name)).unwrap();
+    }
+    assert!(fetch().is_ok());
+    assert!(surface_now().is_ok());
+    let no_surface = listing("surface.json");
+    use_catalog(&[(&tag, None, &no_surface)]);
+    assert!(surface_now().is_err());
+    assert!(fetch().is_ok(), "the route's slices are still listed");
+    let no_api = listing(&api);
+    use_catalog(&[(&tag, None, &no_api)]);
+    let refused = fetch().unwrap_err().to_string();
+    assert!(refused.contains(&api), "{refused}");
+    // Unavailable: nothing kept is used either.
+    crate::mirror_catalog::IN_TEST.with(|c| {
+        *c.borrow_mut() = crate::mirror_catalog::Binding::Unavailable {
+            damaged: false,
+            why: "the copy can't be read".into(),
+        }
+    });
+    assert!(read()
+        .unwrap_err()
+        .to_string()
+        .contains("the copy can't be read"));
+    no_catalog();
 }

@@ -11,8 +11,9 @@
 //! - **Never older.** The last catalog taken is committed in the launcher's data folder: its seq
 //!   and the SHA-256 of its bytes in one file, moved into place under a lock only once its copy is
 //!   written ([`commit`]). A lower seq is refused, and so is the same seq with other bytes, whether
-//!   or not the kept copy still verifies. With none that verifies, the last one taken stands, else
-//!   the built-in table alone.
+//!   or not the kept copy still verifies. With none that verifies, the last one taken stands; with
+//!   none ever taken, the built-in table alone. One taken that can't be read now
+//!   ([`Binding::Unavailable`]) still binds: nothing it could change is used in its place.
 //! - **Above the floor.** The built-in table stays and stays as it is: a catalog lists only tags
 //!   and addresses of its own, never a built-in release, and no game build dated on or before the
 //!   last built-in Nightly ([`FLOOR_DATE`], f1bb66f). The one built-in address it may give other
@@ -23,8 +24,10 @@
 //!   ever asked of the mirror.
 //! - **Host-neutral.** Paths are relative: a file is read from the base the catalog came from,
 //!   then from each of its `bases`. Moving hosts is an address change.
-//! - **Through the gate.** Read and used only while [`crate::release_mirror::gate_open`] says so.
-use crate::release_mirror::{self, Listed};
+//! - **Through the gate, in three states** ([`crate::release_mirror::Gate`], decided in
+//!   [`binding_by`]). Read from the mirror only while GitHub hides Horizon; while GitHub can't be
+//!   asked, the catalog taken last binds still, from what is kept; once GitHub shows Horizon, none.
+use crate::release_mirror::{self, Gate, Listed};
 use horizon_release_sign::PublicKey;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -467,6 +470,33 @@ pub(crate) struct Located {
     pub sha256: String,
 }
 
+/// What the catalog committed last gives a reader now. Uses ask for this, never for an Option: a
+/// catalog committed but unreadable must never read as none, which would lift what it binds (the
+/// registry's index and its takedowns) for an older source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Binding {
+    /// No catalog binds: none was ever committed here, the mirror is off or the gate is shut.
+    Unbound,
+    /// The committed catalog, read and checked.
+    Bound(Arc<Loaded>),
+    /// A catalog was committed but can't be read now (`why`): the record of it is damaged
+    /// (`damaged`), or its kept copy or signature can't be read or no longer checks, or other
+    /// launchers' commits kept replacing it while it was read. Every use treats it as a catalog it
+    /// doesn't have, so what it binds stays bound. Never remembered: the next ask reads again.
+    Unavailable { damaged: bool, why: String },
+}
+
+impl Binding {
+    /// The catalog, when one is bound and read: None for [`Binding::Unbound`] and
+    /// [`Binding::Unavailable`] alike, so only for uses that offer or allow nothing without one.
+    pub fn bound(self) -> Option<Arc<Loaded>> {
+        match self {
+            Self::Bound(loaded) => Some(loaded),
+            Self::Unbound | Self::Unavailable { .. } => None,
+        }
+    }
+}
+
 impl Loaded {
     #[cfg(test)]
     pub fn new(catalog: Catalog, from: &str) -> Self {
@@ -524,6 +554,31 @@ impl Loaded {
         Some(self.located(&o.path, o.size, &o.sha256))
     }
 
+    /// The SHA-256 this catalog lists for the release `tag`'s file `name`, when it lists one.
+    pub fn listed(&self, tag: &str, name: &str) -> Option<String> {
+        self.file(tag, name).map(|l| l.sha256)
+    }
+
+    /// The one check every reuse of a raw download a catalog gave goes through: this catalog lists
+    /// the release `tag`'s file `name`, with exactly `sha256`. What it doesn't list, or lists with
+    /// other bytes, is never used.
+    pub fn authorizes(&self, tag: &str, name: &str, sha256: &str) -> Result<(), String> {
+        match self.listed(tag, name) {
+            Some(listed) if listed == sha256 => Ok(()),
+            Some(_) => Err(format!(
+                "Horizon's mirror catalog lists other bytes for {tag}/{name} now"
+            )),
+            None => Err(format!(
+                "Horizon's mirror catalog doesn't list {tag}/{name} now"
+            )),
+        }
+    }
+
+    /// The full commit of the game build `tag` this catalog lists.
+    pub fn build_commit(&self, tag: &str) -> Option<String> {
+        Some(self.release(tag)?.build.as_ref()?.commit.clone())
+    }
+
     /// The game builds, as GitHub's REST API lists a release, newest first.
     pub fn builds_json(&self) -> Vec<serde_json::Value> {
         let mut builds: Vec<serde_json::Value> = self
@@ -553,9 +608,9 @@ fn build_json(release: &Release, build: &Build) -> serde_json::Value {
     })
 }
 
-/// When the catalog was last read, what was taken, and the record of the commit on disk it was
-/// read at (as [`read_mark`] gave it).
-type Held = (Instant, Option<Arc<Loaded>>, Result<Option<Mark>, String>);
+/// When the catalog was last read, what it gave ([`Binding::Bound`] or [`Binding::Unbound`], never
+/// [`Binding::Unavailable`]), and the commit on disk it holds for (None: no record).
+type Held = (Instant, Binding, Option<Mark>);
 
 /// What this process holds of the catalog.
 pub(crate) struct State {
@@ -581,115 +636,132 @@ impl State {
 
     /// The catalog read last, while it is the one committed in `dir` (another launcher may have
     /// taken a newer one since); with `fresh`, only within [`FRESH`] of its read.
-    fn held(&self, dir: &Path, fresh: bool) -> Option<Option<Arc<Loaded>>> {
-        let mark = read_mark(dir);
+    fn held(&self, dir: &Path, fresh: bool) -> Option<Binding> {
+        let mark = read_mark(dir).ok()?;
         self.current
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .filter(|(at, _, read_at)| *read_at == mark && (!fresh || at.elapsed() < FRESH))
-            .map(|(_, loaded, _)| loaded.clone())
+            .map(|(_, binding, _)| binding.clone())
     }
 }
 
-/// Whether this launcher takes the mirror's catalog at all. Off until the catalog's bindings decide
-/// through a gate that can be unknown (a later change removes the switch): a launcher built before
-/// then uses the built-in table alone, and leaves a catalog a newer launcher committed unused.
-const IN_USE: bool = false;
-
-/// [`IN_USE`], or what a test's thread stands in for it ([`IN_USE_IN_TEST`]).
-fn in_use() -> bool {
-    #[cfg(test)]
-    if let Some(on) = IN_USE_IN_TEST.with(std::cell::Cell::get) {
-        return on;
-    }
-    IN_USE
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether catalogs are taken on a test's thread: yes, unless a test asks for [`IN_USE`] (None).
-    pub static IN_USE_IN_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(Some(true)) };
-}
-
-/// The catalog in use now: None while the gate is shut or the mirror is off, and when there is
-/// none that verifies (the built-in table alone then).
-pub(crate) fn current() -> Option<Arc<Loaded>> {
-    if !in_use() {
-        return None;
-    }
+/// The catalog in use now: unbound once GitHub shows Horizon or the mirror is off, and when none
+/// was ever committed (the built-in table alone then); unavailable when one was but can't be read.
+/// While GitHub can't be asked, the one committed last, as kept ([`binding_by`]).
+pub(crate) fn binding() -> Binding {
     if cfg!(test) {
         return in_test();
     }
-    let base = release_mirror::base()?;
+    let Some(base) = release_mirror::base() else {
+        return Binding::Unbound;
+    };
     let dir = store();
-    current_in(&STATE, &dir, &release_mirror::gate_open, &|| {
-        load(
-            &base,
+    let current = || {
+        current_in(&STATE, &dir, &release_mirror::gate, &|| {
+            load(
+                &base,
+                &dir,
+                &crate::mirror_update::keys(),
+                &Floor::built_in(),
+                &|url, cap| fetch(url, cap),
+            )
+        })
+    };
+    let held = || {
+        held_in(
+            &STATE,
             &dir,
+            &base,
             &crate::mirror_update::keys(),
             &Floor::built_in(),
-            &|url, cap| fetch(url, cap),
         )
-    })
+    };
+    binding_by(release_mirror::gate(), current, held)
 }
 
-/// [`current`] with its state, its store `dir`, the gate and the read of the mirror given. The gate
-/// is asked again after a wait for another thread's read and after a read: a catalog is never
-/// handed out once the gate has shut.
+/// The binding by the gate `gate`, the one place it is decided: none once GitHub shows Horizon;
+/// the catalog in use (`current`, which may read the mirror) while GitHub hides it; and while that
+/// can't be told, the catalog committed last (`held`, which never asks the network), so a GitHub
+/// that doesn't answer never lifts what a catalog binds.
+pub(crate) fn binding_by(
+    gate: Gate,
+    current: impl FnOnce() -> Binding,
+    held: impl FnOnce() -> Binding,
+) -> Binding {
+    match gate {
+        Gate::Visible => Binding::Unbound,
+        Gate::Hidden => current(),
+        Gate::Unknown => held(),
+    }
+}
+
+/// [`binding`] while GitHub hides Horizon, with its state, its store `dir`, the gate and the read
+/// of the mirror given. The gate is asked again after a wait for another thread's read and after a
+/// read: a catalog is never handed out once GitHub shows Horizon. A gate that can't be told then
+/// leaves the catalog read bound.
 pub(crate) fn current_in(
     state: &State,
     dir: &Path,
-    gate: &dyn Fn() -> bool,
-    load: &dyn Fn() -> (Option<Loaded>, Option<String>),
-) -> Option<Arc<Loaded>> {
-    if !gate() {
-        return None;
+    gate: &dyn Fn() -> Gate,
+    load: &dyn Fn() -> (Binding, Option<String>),
+) -> Binding {
+    if gate() == Gate::Visible {
+        return Binding::Unbound;
     }
-    if let Some(loaded) = state.held(dir, true) {
-        return loaded;
+    if let Some(held) = state.held(dir, true) {
+        return held;
     }
     let reading = state.reading.lock().unwrap_or_else(PoisonError::into_inner);
     // Read by another thread while this one waited.
-    let loaded = match state.held(dir, true) {
-        Some(loaded) => loaded,
+    let binding = match state.held(dir, true) {
+        Some(held) => held,
         None => {
-            let (loaded, refused) = load();
+            let (binding, refused) = load();
             *state.refused.lock().unwrap_or_else(PoisonError::into_inner) = refused;
-            let loaded = loaded.map(Arc::new);
-            let mark = loaded
-                .as_ref()
-                .map_or_else(|| read_mark(dir), |l| Ok(Some(l.mark())));
-            *state.current.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((Instant::now(), loaded.clone(), mark));
-            loaded
+            // Only what is known is remembered: a catalog taken, for its own commit, and none
+            // while there is no record. An unavailable one is read again at the next ask, and none
+            // read while another launcher committed is never held against that commit.
+            let mark = match &binding {
+                Binding::Bound(loaded) => Some(Some(loaded.mark())),
+                Binding::Unbound => read_mark(dir).ok().filter(Option::is_none),
+                Binding::Unavailable { .. } => None,
+            };
+            if let Some(mark) = mark {
+                *state.current.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((Instant::now(), binding.clone(), mark));
+            }
+            binding
         }
     };
     drop(reading);
-    if !gate() {
-        return None;
+    if gate() == Gate::Visible {
+        return Binding::Unbound;
     }
-    loaded
+    binding
 }
 
 /// The catalog already held, without asking the network or GitHub: the one read last in this
-/// process while it is the one committed, else the one kept on disk (checked again). For callers
-/// that must not wait, which apply the gate as they remember it.
-pub(crate) fn held() -> Option<Arc<Loaded>> {
-    if !in_use() {
-        return None;
-    }
+/// process while it is the one committed, else the one kept on disk (checked again), by the gate
+/// as remembered. For callers that must not wait.
+pub(crate) fn held() -> Binding {
     if cfg!(test) {
         return in_test();
     }
-    let base = release_mirror::base()?;
-    held_in(
-        &STATE,
-        &store(),
-        &base,
-        &crate::mirror_update::keys(),
-        &Floor::built_in(),
-    )
+    let Some(base) = release_mirror::base() else {
+        return Binding::Unbound;
+    };
+    let held = || {
+        held_in(
+            &STATE,
+            &store(),
+            &base,
+            &crate::mirror_update::keys(),
+            &Floor::built_in(),
+        )
+    };
+    binding_by(release_mirror::gate_held(), held, held)
 }
 
 /// [`held`] with its state, store, base, keys and floor given.
@@ -699,27 +771,27 @@ pub(crate) fn held_in(
     base: &str,
     keys: &[PublicKey],
     floor: &Floor,
-) -> Option<Arc<Loaded>> {
-    if let Some(loaded) = state.held(dir, false) {
-        return loaded;
+) -> Binding {
+    if let Some(held) = state.held(dir, false) {
+        return held;
     }
-    read_kept(dir, keys, floor, base).ok()?.map(Arc::new)
+    read_kept(dir, keys, floor, base)
 }
 
 #[cfg(test)]
 thread_local! {
     /// The catalog a test has put in use on its thread.
-    pub static IN_TEST: std::cell::RefCell<Option<Arc<Loaded>>> = const { std::cell::RefCell::new(None) };
+    pub static IN_TEST: std::cell::RefCell<Binding> = const { std::cell::RefCell::new(Binding::Unbound) };
 }
 
 #[cfg(test)]
-fn in_test() -> Option<Arc<Loaded>> {
+fn in_test() -> Binding {
     IN_TEST.with(|c| c.borrow().clone())
 }
 
 #[cfg(not(test))]
-fn in_test() -> Option<Arc<Loaded>> {
-    None
+fn in_test() -> Binding {
+    Binding::Unbound
 }
 
 /// Why the last catalog read was refused, if it was.
@@ -734,6 +806,11 @@ pub(crate) fn refused() -> Option<String> {
 /// Where the last catalog taken is kept.
 fn store() -> PathBuf {
     crate::backend::data_dir().join("mirror-catalog")
+}
+
+/// The record of the catalog taken last ([`read_mark`]), named when it is damaged.
+pub(crate) fn record_path() -> PathBuf {
+    store().join(COMMITTED)
 }
 
 /// The mirror's file at `url`, at most `cap` bytes (None: 404).
@@ -753,15 +830,15 @@ pub(crate) type Fetch<'a> = dyn Fn(&str, u64) -> Result<Option<Vec<u8>>, String>
 
 /// The catalog to use, read from the mirror at `base` and checked against the one committed in
 /// `dir` (and committed there when it is newer), with why the mirror's was refused, if it was. The
-/// kept one stands when the mirror's can't be read, is refused or can't be committed; None when
-/// neither holds.
+/// kept one stands when the mirror's can't be read, is refused or can't be committed, as
+/// [`read_kept`] reads it.
 pub(crate) fn load(
     base: &str,
     dir: &Path,
     keys: &[PublicKey],
     floor: &Floor,
     fetch: &Fetch,
-) -> (Option<Loaded>, Option<String>) {
+) -> (Binding, Option<String>) {
     load_with(base, dir, keys, floor, fetch, &write_durable)
 }
 
@@ -776,12 +853,27 @@ pub(crate) fn load_with(
     floor: &Floor,
     fetch: &Fetch,
     put: &Put,
-) -> (Option<Loaded>, Option<String>) {
+) -> (Binding, Option<String>) {
     // A record of the last commit that can't be read refuses every catalog, kept or new.
-    let kept = |why: Option<String>| match read_kept(dir, keys, floor, base) {
-        Ok(kept) => (kept, why),
-        Err(bad) => (None, Some(bad)),
+    let damaged = |bad: String| {
+        let binding = Binding::Unavailable {
+            damaged: true,
+            why: bad.clone(),
+        };
+        (binding, Some(bad))
     };
+    let kept = |why: Option<String>| match read_kept(dir, keys, floor, base) {
+        Binding::Unavailable {
+            damaged: true,
+            why: bad,
+        } => damaged(bad),
+        kept => (kept, why),
+    };
+    // A damaged record refuses whatever the mirror serves: it is not asked, so each retry while
+    // the record stays damaged costs no download.
+    if let Err(bad) = read_mark(dir) {
+        return damaged(bad);
+    }
     // Read and checked without the lock: no launcher waits on another's download.
     let (bytes, signature, catalog) = match read_mirror(base, keys, floor, fetch) {
         Ok(Some(read)) => read,
@@ -791,19 +883,30 @@ pub(crate) fn load_with(
     let mark = (catalog.seq, horizon_release_sign::sha256_hex(&bytes));
     let committed = match read_mark(dir) {
         Ok(committed) => committed,
-        Err(bad) => return (None, Some(bad)),
+        Err(bad) => return damaged(bad),
     };
     if let Err(why) = admissible(&mark, committed.as_ref()) {
         return kept(Some(why));
     }
     // The one committed: the mirror's copy is that one, checked now, even when the kept copy is
-    // gone or no longer signed by a key this launcher knows.
+    // gone or no longer signed by a key this launcher knows. Such a kept copy is written again from
+    // it, so this launcher has it when it can't reach the mirror; failing that, it is still used.
     if committed.as_ref() != Some(&mark) {
         if let Err(why) = commit(dir, &bytes, &signature, &mark, put) {
             return kept(Some(why));
         }
+    } else if !matches!(read_kept(dir, keys, floor, base), Binding::Bound(_)) {
+        let _ = commit(dir, &bytes, &signature, &mark, put);
     }
-    (Some(Loaded::taken(catalog, base, mark.1)), None)
+    // Another launcher may have committed a newer one meanwhile: that one is followed, never
+    // handed out under this one's name.
+    match read_mark(dir) {
+        Ok(now) if now.as_ref() == Some(&mark) => {}
+        Ok(_) => return kept(None),
+        Err(bad) => return damaged(bad),
+    }
+    let loaded = Loaded::taken(catalog, base, mark.1);
+    (Binding::Bound(Arc::new(loaded)), None)
 }
 
 /// The catalog at `base` (None: 404), with its signature, when one of `keys` signs it and it holds
@@ -894,12 +997,6 @@ pub(crate) fn read_mark(dir: &Path) -> Result<Option<Mark>, String> {
     mark.map(Some).ok_or_else(|| bad(&"it is garbled"))
 }
 
-/// Whether the mirror is on and the record of the catalog taken last can't be read: no catalog is
-/// used then ([`read_mark`]), and what one would bind stays withheld rather than let go.
-pub(crate) fn record_unreadable() -> bool {
-    in_use() && !cfg!(test) && release_mirror::base().is_some() && read_mark(&store()).is_err()
-}
-
 /// Where the catalog whose bytes have the SHA-256 `digest` is kept, and its signature.
 fn generation(dir: &Path, digest: &str) -> (PathBuf, PathBuf) {
     (
@@ -909,54 +1006,84 @@ fn generation(dir: &Path, digest: &str) -> (PathBuf, PathBuf) {
 }
 
 /// The committed catalog's kept copy, read from `base`, when it is the committed bytes, still
-/// verifies by `keys` and checks against `floor`; Err when the commit's record can't be read.
-fn read_kept(
-    dir: &Path,
-    keys: &[PublicKey],
-    floor: &Floor,
-    base: &str,
-) -> Result<Option<Loaded>, String> {
+/// verifies by `keys` and checks against `floor`: unbound only with no record, unavailable when
+/// there is one but no copy of it to use.
+fn read_kept(dir: &Path, keys: &[PublicKey], floor: &Floor, base: &str) -> Binding {
     read_kept_with(dir, keys, floor, base, &|path| std::fs::read(path))
 }
 
-/// [`read_kept`], with how the kept copy is read given.
+/// [`read_kept`], with how the kept copy and its signature are read given.
 fn read_kept_with(
     dir: &Path,
     keys: &[PublicKey],
     floor: &Floor,
     base: &str,
     read: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
-) -> Result<Option<Loaded>, String> {
-    let kept = |(seq, digest): Mark| {
+) -> Binding {
+    let kept = |(seq, digest): Mark| -> Result<Loaded, String> {
         let (file, sig) = generation(dir, &digest);
-        let bytes = read(&file).ok()?;
-        (horizon_release_sign::sha256_hex(&bytes) == digest).then_some(())?;
-        let signature = std::fs::read_to_string(sig).ok()?;
-        signed(&bytes, &signature, keys).then_some(())?;
-        let catalog = parse(&bytes, floor).ok().filter(|c| c.seq == seq)?;
-        Some(Loaded::taken(catalog, base, digest))
-    };
-    let mut mark = read_mark(dir)?;
-    // Another launcher's commit may replace the generation read and delete its copy meanwhile:
-    // then the new one is read. A few tries, so commits in a row can't hold a reader forever.
-    for _ in 0..4 {
-        let Some(at) = mark else { return Ok(None) };
-        if let Some(loaded) = kept(at.clone()) {
-            return Ok(Some(loaded));
+        let unread = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+        let bytes = read(&file).map_err(|e| unread(&file, e))?;
+        if horizon_release_sign::sha256_hex(&bytes) != digest {
+            return Err(format!("{} isn't the copy taken", file.display()));
         }
-        let now = read_mark(dir)?;
+        let signature = read(&sig).map_err(|e| unread(&sig, e))?;
+        if !signed(&bytes, &String::from_utf8_lossy(&signature), keys) {
+            return Err(format!(
+                "{} isn't signed by a mirror key this launcher knows",
+                file.display()
+            ));
+        }
+        let catalog = parse(&bytes, floor)?;
+        if catalog.seq != seq {
+            return Err(format!("{} isn't seq {seq}", file.display()));
+        }
+        Ok(Loaded::taken(catalog, base, digest))
+    };
+    let damaged = |why| Binding::Unavailable { damaged: true, why };
+    let unavailable = |why| Binding::Unavailable {
+        damaged: false,
+        why,
+    };
+    let mut mark = match read_mark(dir) {
+        Ok(mark) => mark,
+        Err(bad) => return damaged(bad),
+    };
+    // Another launcher's commit may replace the generation read and delete its copy meanwhile:
+    // then the new one is read. A few tries, so commits in a row can't hold a reader forever; a
+    // reader they outlast has none it can use, never none committed.
+    for _ in 0..4 {
+        let Some(at) = mark else {
+            return Binding::Unbound;
+        };
+        let why = match kept(at.clone()) {
+            Ok(loaded) => return Binding::Bound(Arc::new(loaded)),
+            Err(why) => why,
+        };
+        let now = match read_mark(dir) {
+            Ok(now) => now,
+            Err(bad) => return damaged(bad),
+        };
         if now.as_ref() == Some(&at) {
-            return Ok(None);
+            return unavailable(format!(
+                "Horizon's mirror catalog seq {} that this launcher took last can't be read now \
+                 ({why}).",
+                at.0
+            ));
         }
         mark = now;
     }
-    Ok(None)
+    unavailable(
+        "Horizon's mirror catalog that this launcher took last kept changing while it was read."
+            .into(),
+    )
 }
 
 /// Commits a catalog taken, under the folder's lock, which it must get: its copy and signature are
 /// written first, then its [`Mark`] is moved into place, which is the commit. Checked again under
 /// the lock against what another launcher may have committed meanwhile. Any failure leaves the
-/// last commit as it was, and the catalog is not used.
+/// last commit as it was, and the catalog is not used. The catalog committed already has its copy
+/// and signature written again, and its record left as it is.
 fn commit(dir: &Path, bytes: &[u8], signature: &str, mark: &Mark, put: &Put) -> Result<(), String> {
     let not_kept = |why: String| {
         format!(
@@ -967,15 +1094,15 @@ fn commit(dir: &Path, bytes: &[u8], signature: &str, mark: &Mark, put: &Put) -> 
     let _lock = lock(dir).map_err(not_kept)?;
     let committed = read_mark(dir)?;
     admissible(mark, committed.as_ref())?;
-    if committed.as_ref() == Some(mark) {
-        return Ok(());
-    }
     let (file, sig) = generation(dir, &mark.1);
     let put = |path: &Path, data: &[u8]| {
         put(path, data).map_err(|e| not_kept(format!("{}: {e}", path.display())))
     };
     put(&sig, signature.as_bytes())?;
     put(&file, bytes)?;
+    if committed.as_ref() == Some(mark) {
+        return Ok(());
+    }
     put(
         &dir.join(COMMITTED),
         format!("{} {}\n", mark.0, mark.1).as_bytes(),
@@ -1008,26 +1135,59 @@ fn write_durable(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether `catalog` is still the commit on disk: an operation that pinned it asks before it
+/// publishes or selects what it made, and follows a newer commit instead. A record that can't be
+/// read is no longer it.
+pub(crate) fn still_committed(catalog: &Loaded) -> bool {
+    committed_now().is_ok_and(|now| now == Some(catalog.mark()))
+}
+
+#[cfg(not(test))]
+fn committed_now() -> Result<Option<Mark>, String> {
+    read_mark(&store())
+}
+
+/// In a test, the catalog it put in use is the one committed.
+#[cfg(test)]
+fn committed_now() -> Result<Option<Mark>, String> {
+    Ok(in_test().bound().map(|loaded| loaded.mark()))
+}
+
+/// The folder name of the catalog commit whose bytes have the SHA-256 `digest`: what a build of
+/// ours makes from it is kept under `native/catalog/<this>/`, and a later commit names another.
+pub(crate) fn generation_name(digest: &str) -> String {
+    digest.get(..16).unwrap_or("0").to_owned()
+}
+
+/// [`generation_name`] of the catalog committed now, when the record of one can be read.
+pub(crate) fn committed_generation() -> Option<String> {
+    let (_, digest) = committed_now().ok()??;
+    Some(generation_name(&digest))
+}
+
 /// The SHA-256 the catalog in use gives `name` of the listed release `tag`: the digest a game
 /// build, its SDK or the mixins tool is checked against instead of a release signature. Only for a
 /// tag of the catalog's own, never a built-in or official one.
 pub(crate) fn digest(tag: &str, name: &str) -> Option<String> {
-    current()?.file(tag, name).map(|l| l.sha256)
-}
-
-/// The full commit of the game build `tag` the catalog in use lists.
-pub(crate) fn build_commit(tag: &str) -> Option<String> {
-    current()?
-        .release(tag)?
-        .build
-        .as_ref()
-        .map(|b| b.commit.clone())
+    binding().bound()?.file(tag, name).map(|l| l.sha256)
 }
 
 /// The release file at `url` (GitHub's address, `…/releases/download/<tag>/<name>`) when the
-/// catalog in use lists it, read from its first base that has it: bounded to its listed size and
-/// refused at its end unless its SHA-256 holds. Ok(None): not listed, or no base has it.
+/// catalog in use lists it ([`release_file_from`]).
 pub(crate) fn release_file(url: &str) -> Result<Option<release_mirror::Fetched>, String> {
+    match binding().bound() {
+        Some(catalog) => release_file_from(&catalog, url),
+        None => Ok(None),
+    }
+}
+
+/// The release file at `url` when `catalog` lists it, read from its first base that has it:
+/// bounded to its listed size and refused at its end unless its SHA-256 holds. Ok(None): not
+/// listed, or no base has it.
+pub(crate) fn release_file_from(
+    catalog: &Loaded,
+    url: &str,
+) -> Result<Option<release_mirror::Fetched>, String> {
     let Some(rest) = url.strip_prefix(&format!(
         "{}/{}/releases/download/",
         horizon_addresses::GITHUB,
@@ -1038,25 +1198,32 @@ pub(crate) fn release_file(url: &str) -> Result<Option<release_mirror::Fetched>,
     let Some((tag, name)) = rest.split_once('/') else {
         return Ok(None);
     };
-    listed_file(tag, name)
+    match catalog.file(tag, name) {
+        Some(located) => read_located(&located),
+        None => Ok(None),
+    }
 }
 
-/// The release `tag`'s file `name` when the catalog in use lists it, read as [`release_file`]
-/// reads it; Ok(None): not listed, or no base has it.
-pub(crate) fn listed_file(
-    tag: &str,
-    name: &str,
-) -> Result<Option<release_mirror::Fetched>, String> {
-    let Some(located) = current().and_then(|c| c.file(tag, name)) else {
-        return Ok(None);
-    };
-    read_located(&located)
-}
-
-/// `url`'s copy when the catalog in use lists it (Ok(Some)), read whole and checked; Ok(None) when
-/// it doesn't. A listed copy that can't be read is an error: the built-in one is not the fallback.
+/// `url`'s copy when the catalog in use lists it ([`object_copy_from`]), Ok(None) when it doesn't
+/// or none binds; Err while one is committed but unavailable: the built-in one is not the
+/// fallback.
 pub(crate) fn object_copy(url: &str) -> Result<Option<Vec<u8>>, String> {
-    let Some(located) = current().and_then(|c| c.object(url)) else {
+    object_copy_by(&binding(), url)
+}
+
+/// [`object_copy`] by the binding `catalog`, taken once for a whole operation.
+pub(crate) fn object_copy_by(catalog: &Binding, url: &str) -> Result<Option<Vec<u8>>, String> {
+    match catalog {
+        Binding::Unbound => Ok(None),
+        Binding::Bound(catalog) => object_copy_from(catalog, url),
+        Binding::Unavailable { why, .. } => Err(why.clone()),
+    }
+}
+
+/// `url`'s copy when `catalog` lists it (Ok(Some)), read whole and checked; Ok(None) when it
+/// doesn't. A listed copy that can't be read is an error.
+pub(crate) fn object_copy_from(catalog: &Loaded, url: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(located) = catalog.object(url) else {
         return Ok(None);
     };
     let mut file = read_located(&located)?.ok_or_else(|| {
@@ -1072,27 +1239,34 @@ pub(crate) fn object_copy(url: &str) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-/// The SHA-256 the catalog in use gives `url`'s copy, when it lists one.
-pub(crate) fn object_sha256(url: &str) -> Option<String> {
-    current()?.object(url).map(|l| l.sha256)
-}
-
 /// A listed file from the first of its addresses that answers: the next is asked only when one
 /// answers 404 or can't be reached.
 pub(crate) fn read_located(located: &Located) -> Result<Option<release_mirror::Fetched>, String> {
-    read_located_with(located, &|url| {
+    read_located_with(release_mirror::gate(), located, &|url| {
         release_mirror::get(url)
             .map(|r| r.map(|r| Box::new(r.into_reader()) as Box<dyn Read + Send>))
     })
 }
 
+/// Whether the mirror may be fetched from at `gate`: only while GitHub hides Horizon. What a catalog
+/// binds while GitHub can't be asked is used from what is kept, never fetched.
+pub(crate) fn fetches(gate: Gate) -> bool {
+    gate == Gate::Hidden
+}
+
 /// One address read (None: 404).
 pub(crate) type Open<'a> = dyn Fn(&str) -> Result<Option<Box<dyn Read + Send>>, String> + 'a;
 
+/// [`read_located`] at the gate `gate`, each address read by `open`.
 pub(crate) fn read_located_with(
+    gate: Gate,
     located: &Located,
     open: &Open,
 ) -> Result<Option<release_mirror::Fetched>, String> {
+    // Bound while GitHub can't be asked, but nothing new is fetched from the mirror then.
+    if !fetches(gate) {
+        return Ok(None);
+    }
     let mut last = None;
     for at in &located.addresses {
         match open(at) {
@@ -1186,26 +1360,36 @@ pub(crate) fn listed(
     Some(build_json(r, r.build.as_ref()?))
 }
 
+/// What [`status`] says of the gate, first. While GitHub can't be asked, the catalog committed
+/// last binds still, so it is shown after this line; once GitHub shows Horizon, none is.
+fn gate_line(gate: Gate) -> &'static str {
+    match gate {
+        Gate::Hidden => "gate: open (GitHub hides Horizon)",
+        Gate::Unknown => {
+            "gate: unknown (GitHub can't be asked right now): the catalog taken last still binds, \
+             and nothing new is fetched from the mirror"
+        }
+        Gate::Visible => "The mirror's gate is shut (GitHub shows Horizon): no catalog is used.",
+    }
+}
+
 /// What `horizon-launcher mirror-catalog` prints: the catalog in use, or why there is none.
 pub fn status() -> String {
-    if !in_use() {
-        return "This launcher doesn't use the mirror's catalog yet: the built-in table alone."
-            .into();
-    }
     let Some(base) = release_mirror::base() else {
         return "Horizon's download mirror is turned off.".into();
     };
-    if !release_mirror::gate_open() {
-        return "The mirror's gate is shut (GitHub shows Horizon): no catalog is used.".into();
+    let gate = release_mirror::gate();
+    if gate == Gate::Visible {
+        return gate_line(gate).into();
     }
-    let loaded = current();
+    let loaded = binding();
     let kept = match read_mark(&store()) {
         Ok(mark) => mark.map_or(0, |(seq, _)| seq).to_string(),
         Err(_) => "unreadable".into(),
     };
-    let mut out = format!("mirror: {base}\nkept seq: {kept}\n");
+    let mut out = format!("{}\nmirror: {base}\nkept seq: {kept}\n", gate_line(gate));
     match &loaded {
-        Some(loaded) => {
+        Binding::Bound(loaded) => {
             let c = &loaded.catalog;
             out += &format!("catalog seq {} issued {}\n", c.seq, c.issued_at);
             out += &format!("bases: {}\n", loaded.bases.join(" "));
@@ -1214,7 +1398,8 @@ pub fn status() -> String {
             }
             out += &format!("objects: {}\n", c.objects.len());
         }
-        None => out += "no catalog: the built-in table alone\n",
+        Binding::Unbound => out += "no catalog: the built-in table alone\n",
+        Binding::Unavailable { why, .. } => out += &format!("unavailable: {why}\n"),
     }
     if let Some(why) = refused() {
         out += &format!("refused: {why}\n");

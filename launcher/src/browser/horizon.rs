@@ -72,57 +72,91 @@ pub fn known_index() -> Option<Arc<Index>> {
         .map(|(_, index, _, _)| index.clone())
 }
 
-/// The SHA-256 the signed mirror catalog gives the registry's index: then that index exactly is the
-/// one installs and turning mods on use, so a takedown it carries can't be dodged by withholding it
-/// ([`crate::mirror_catalog`]). Only GitHub known to show Horizon lifts it ([`bound_by`]).
-fn bound() -> Option<String> {
-    bound_by(
-        crate::release_mirror::gate_known(),
-        crate::mirror_catalog::record_unreadable,
-        || crate::mirror_catalog::object_sha256(&location()),
-        held_digest,
+/// Why nothing from the registry is installed or turned on while the launcher's record of the
+/// mirror catalog (`record`) is damaged, and what clears it: waiting for the mirror never does.
+/// Removing the record is not offered: that starts over as a first run, which takes an older
+/// catalog again.
+fn damaged_record(record: &Path) -> String {
+    trf(
+        "The launcher's record of Horizon's mirror catalog is damaged, so nothing from the mod \
+         registry is installed or turned on. Restore {path} from a backup to fix this; it also \
+         clears once GitHub shows Horizon again.",
+        &[("path", &record.display().to_string())],
     )
 }
 
-/// [`bound`] by the catalog already held, never the network: for what must not wait.
-fn bound_held() -> Option<String> {
-    bound_by(
-        crate::release_mirror::gate_remembered(),
-        crate::mirror_catalog::record_unreadable,
-        held_digest,
-        held_digest,
+/// Why nothing from the registry is installed or turned on while the catalog taken last can't be
+/// read (`why`), and what clears it.
+fn catalog_unavailable(why: &str) -> String {
+    trf(
+        "Horizon's mirror catalog that this launcher took last can't be read now ({why}), so \
+         nothing from the mod registry is installed or turned on. It clears once the launcher reads \
+         the catalog again from Horizon's download mirror, or once GitHub shows Horizon again.",
+        &[("why", why)],
     )
 }
 
-/// What [`bound_by`] binds the index to while the record of the catalog taken last can't be read:
-/// no index has it, so nothing from the registry is used then.
-const UNREADABLE: &str = "unreadable";
+/// What the signed mirror catalog binds the registry's index to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bound {
+    /// No catalog names it: GitHub's index or the one kept, as without the mirror.
+    Unbound,
+    /// That index exactly, by its SHA-256: installs and turning mods on use it alone, so a
+    /// takedown it carries can't be dodged by withholding it ([`crate::mirror_catalog`]).
+    To(String),
+    /// A catalog was taken but can't be read now: bound to an index none here is known to be, so
+    /// nothing from the registry is used ([`crate::mirror_catalog::Binding::Unavailable`]).
+    Unavailable { damaged: bool, why: String },
+}
 
-/// The index's digest by the gate (`gate`: open, shut, or None when GitHub couldn't be asked): the
-/// catalog in use's (`current`) while it is open; none once GitHub is known to show Horizon; and
-/// while that can't be told, the last catalog taken's (`held`), so a GitHub that doesn't answer
-/// never turns the registry back to an older index. Unless GitHub shows Horizon, a record of the
-/// last catalog that can't be read (`unreadable`) binds it to no index, as it refuses every
-/// catalog.
-fn bound_by(
-    gate: Option<bool>,
-    unreadable: impl FnOnce() -> bool,
-    current: impl FnOnce() -> Option<String>,
-    held: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    match gate {
-        Some(false) => None,
-        _ if unreadable() => Some(UNREADABLE.to_owned()),
-        Some(true) => current(),
-        None => held(),
+impl Bound {
+    /// The index's digest, when a catalog read names one.
+    fn digest(&self) -> Option<&str> {
+        match self {
+            Self::To(digest) => Some(digest),
+            Self::Unbound | Self::Unavailable { .. } => None,
+        }
+    }
+
+    /// Whether a catalog binds the index, read or not.
+    fn binds(&self) -> bool {
+        !matches!(self, Self::Unbound)
+    }
+
+    /// Why nothing from the registry is used, while the catalog can't be read.
+    fn unavailable(&self) -> Option<String> {
+        match self {
+            Self::Unavailable { damaged: true, .. } => {
+                Some(damaged_record(&crate::mirror_catalog::record_path()))
+            }
+            Self::Unavailable { why, .. } => Some(catalog_unavailable(why)),
+            Self::Unbound | Self::To(_) => None,
+        }
     }
 }
 
-/// The index's digest in the catalog already held (in memory or committed on disk).
-fn held_digest() -> Option<String> {
-    crate::mirror_catalog::held()?
-        .object(&location())
-        .map(|l| l.sha256)
+/// What the catalog in use binds the index to. Only GitHub known to show Horizon lifts it: while
+/// it can't be asked, the catalog committed last binds it still ([`crate::mirror_catalog::binding`]).
+fn bound() -> Bound {
+    bound_by(crate::mirror_catalog::binding())
+}
+
+/// [`bound`] by the catalog already held, never the network: for what must not wait.
+fn bound_held() -> Bound {
+    bound_by(crate::mirror_catalog::held())
+}
+
+/// The index's binding by the catalog's (`catalog`). A catalog committed but unavailable binds it
+/// to none at hand, never to none.
+fn bound_by(catalog: crate::mirror_catalog::Binding) -> Bound {
+    use crate::mirror_catalog::Binding;
+    match catalog {
+        Binding::Unbound => Bound::Unbound,
+        Binding::Bound(catalog) => catalog
+            .object(&location())
+            .map_or(Bound::Unbound, |l| Bound::To(l.sha256)),
+        Binding::Unavailable { damaged, why } => Bound::Unavailable { damaged, why },
+    }
 }
 
 /// Whether the registry's project `id` is a native mod, by the index already read (never the
@@ -180,20 +214,19 @@ pub fn index() -> Result<Arc<Index>, String> {
 fn index_with(
     loaded: &Mutex<Option<IndexRead>>,
     game: &Path,
-    bound: Option<String>,
+    bound: Bound,
     fetch: impl FnOnce() -> Result<(Index, String, Option<String>), String>,
     compiled: impl FnOnce() -> Option<String>,
     hidden: impl Fn() -> Option<bool>,
 ) -> Result<Arc<Index>, String> {
-    if bound.as_deref() == Some(UNREADABLE) {
-        return Err(withheld(tr(
-            "the record of the catalog taken last can't be read",
-        )));
+    if let Some(why) = bound.unavailable() {
+        return Err(why);
     }
+    let bound = bound.digest();
     let held = loaded.lock().unwrap().clone();
     if let Some((at, index, mirrored, digest)) = held {
         let mirror_on = crate::release_mirror::base().is_some();
-        let fits = bound.as_ref().is_none_or(|b| *b == digest);
+        let fits = bound.is_none_or(|b| b == digest);
         if fits && loaded_holds(at.elapsed(), mirrored, mirror_on, &hidden) {
             return Ok(index);
         }
@@ -203,11 +236,11 @@ fn index_with(
             let mirror = mirrored.is_some();
             let digest =
                 mirrored.unwrap_or_else(|| horizon_release_sign::sha256_hex(text.as_bytes()));
-            match &bound {
+            match bound {
                 // Some other index than the one named (GitHub's, while the gate can't be told):
                 // neither kept, which would drop the named copy, nor used; the named one kept
                 // stands in, else nothing.
-                Some(bound) if *bound != digest => {
+                Some(bound) if bound != digest => {
                     kept_exact(game, bound).ok_or_else(|| withheld(tr("another index was read")))?
                 }
                 _ => {
@@ -216,7 +249,7 @@ fn index_with(
                 }
             }
         }
-        Err(e) => match &bound {
+        Err(e) => match bound {
             Some(bound) => kept_exact(game, bound).ok_or_else(|| withheld(&e))?,
             None => kept_index(game, compiled().as_deref(), hidden).ok_or(e)?,
         },
@@ -261,25 +294,25 @@ pub fn may_turn_on(title: &str, project: &str, sha256: &str) -> Result<(), Strin
 /// [`may_turn_on`] with the catalog's digest for the index (`bound`) and the index read by it
 /// (`index`) given.
 fn may_turn_on_with(
-    bound: Option<String>,
-    index: impl FnOnce(Option<String>) -> Result<Arc<Index>, String>,
+    bound: Bound,
+    index: impl FnOnce(Bound) -> Result<Arc<Index>, String>,
     title: &str,
     project: &str,
     sha256: &str,
 ) -> Result<(), String> {
-    let bound_now = bound.is_some();
+    let bound_now = bound.binds();
     turn_on_verdict(index(bound), bound_now, title, project, sha256)
 }
 
 /// [`index`] by the digest `bound` already asked for.
-fn index_bound(bound: Option<String>) -> Result<Arc<Index>, String> {
+fn index_bound(bound: Bound) -> Result<Arc<Index>, String> {
     index_with(
         &LOADED,
         &crate::backend::game_home(),
         bound,
         fetch_index,
         kept_table,
-        crate::release_mirror::gate_known,
+        || crate::release_mirror::gate().known(),
     )
 }
 
@@ -287,16 +320,21 @@ fn index_bound(bound: Option<String>) -> Result<Arc<Index>, String> {
 /// and the catalog already held.
 pub fn may_turn_on_known(title: &str, project: &str, sha256: &str) -> Result<(), String> {
     let bound = bound_held();
-    let held = LOADED.lock().unwrap().clone();
-    let index = held
-        .filter(|(_, _, _, digest)| bound.as_ref().is_none_or(|b| b == digest))
-        .map(|(_, index, _, _)| index)
-        .or_else(|| {
-            let kept = kept_exact(&crate::backend::game_home(), bound.as_ref()?)?;
-            Some(Arc::new(kept.0))
-        })
-        .ok_or_else(|| tr("it hasn't been read yet").to_string());
-    turn_on_verdict(index, bound.is_some(), title, project, sha256)
+    let index = match bound.unavailable() {
+        Some(why) => Err(why),
+        None => {
+            let digest = bound.digest();
+            let held = LOADED.lock().unwrap().clone();
+            held.filter(|(_, _, _, d)| digest.is_none_or(|b| b == d))
+                .map(|(_, index, _, _)| index)
+                .or_else(|| {
+                    let kept = kept_exact(&crate::backend::game_home(), digest?)?;
+                    Some(Arc::new(kept.0))
+                })
+                .ok_or_else(|| tr("it hasn't been read yet").to_string())
+        }
+    };
+    turn_on_verdict(index, bound.binds(), title, project, sha256)
 }
 
 /// Whether `project` (`sha256`) may be turned on by `index`; with none, only when no catalog binds
@@ -1692,16 +1730,15 @@ pub fn before_play(home: &Path) {
     }
     let game = crate::backend::game_home();
     let kept = match bound_held() {
-        // The catalog held names an index: every takedown known is applied, from whichever copy
-        // has it, so withholding that index takes none back.
-        Some(_) => turn_off_by_every_known(home, &game, known_index()),
+        // The catalog held names an index, or can't be read: every takedown known is applied,
+        // from whichever copy has it, so withholding that index takes none back.
+        Bound::To(_) | Bound::Unavailable { .. } => {
+            turn_off_by_every_known(home, &game, known_index())
+        }
         // What GitHub is remembered to answer, never asked here: the game must not wait on it.
-        None => turn_off_by_kept(
-            home,
-            &game,
-            kept_table_held().as_deref(),
-            crate::release_mirror::gate_remembered,
-        ),
+        Bound::Unbound => turn_off_by_kept(home, &game, kept_table_held().as_deref(), || {
+            crate::release_mirror::gate_held().known()
+        }),
     };
     for line in kept {
         eprintln!("{line}");

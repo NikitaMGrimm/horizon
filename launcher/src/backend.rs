@@ -536,21 +536,38 @@ pub(crate) fn get_signed_release_file_as(
 /// The file at `url` to read through: its server's, else, when that answers 404, the frozen copy
 /// on Horizon's mirror ([`crate::release_mirror::frozen_copy`]).
 pub(crate) fn get_or_frozen(url: &str) -> Result<Box<dyn std::io::Read + Send>, String> {
-    if let Some(response) = get_unless_missing(url)? {
-        return Ok(Box::new(response.into_reader()));
-    }
-    crate::release_mirror::frozen_copy(url)?
-        .map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read + Send>)
-        .ok_or_else(|| format!("{url} answered 404"))
+    get_or_copy(url, crate::release_mirror::frozen_copy)
 }
 
 /// [`get_or_frozen`] with the built-in table alone, never a signed mirror catalog's object: for
 /// what an official build reads.
 pub(crate) fn get_or_built_in(url: &str) -> Result<Box<dyn std::io::Read + Send>, String> {
+    get_or_copy(url, crate::release_mirror::frozen_copy_built_in)
+}
+
+/// [`get_or_frozen`] by the catalog `catalog` (one a build pinned) and the built-in table.
+pub(crate) fn get_or_frozen_from(
+    url: &str,
+    catalog: &crate::mirror_catalog::Loaded,
+) -> Result<Box<dyn std::io::Read + Send>, String> {
+    get_or_copy(url, |url| {
+        crate::release_mirror::frozen_copy_by(
+            crate::mirror_catalog::object_copy_from(catalog, url),
+            url,
+            crate::release_mirror::frozen_copy_built_in,
+        )
+    })
+}
+
+/// The file at `url` from its server, else, when that answers 404, `copy`'s.
+fn get_or_copy(
+    url: &str,
+    copy: impl FnOnce(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Box<dyn std::io::Read + Send>, String> {
     if let Some(response) = get_unless_missing(url)? {
         return Ok(Box::new(response.into_reader()));
     }
-    crate::release_mirror::frozen_copy_built_in(url)?
+    copy(url)?
         .map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read + Send>)
         .ok_or_else(|| format!("{url} answered 404"))
 }
@@ -809,7 +826,8 @@ pub(crate) fn game_releases(list: &serde_json::Value) -> Vec<Release> {
         (Some(asset), fallback)
     });
     // Game builds of ours come from the signed mirror catalog in use alone, whatever list this is.
-    let list = crate::mirror_catalog::offered(list, crate::mirror_catalog::current().as_deref());
+    let list =
+        crate::mirror_catalog::offered(list, crate::mirror_catalog::binding().bound().as_deref());
     game_releases_with(&list, asset, fallback)
 }
 

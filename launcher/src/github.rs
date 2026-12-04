@@ -246,7 +246,7 @@ fn releases(url: &str) -> Option<Answer> {
     Some(crate::mirror_catalog::with_builds(
         url,
         answer,
-        crate::mirror_catalog::current().as_deref(),
+        crate::mirror_catalog::binding().bound().as_deref(),
     ))
 }
 

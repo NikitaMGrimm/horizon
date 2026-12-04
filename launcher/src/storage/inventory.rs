@@ -7,13 +7,14 @@ use crate::{backend, instances, native_mods};
 use serde::Serialize;
 use std::sync::Arc;
 
-const BUILD_CACHES: [BuildCache; 9] = [
+const BUILD_CACHES: [BuildCache; 10] = [
     BuildCache::Source,
     BuildCache::Tools,
     BuildCache::PrebuiltOutput,
     BuildCache::InternalsSync,
     BuildCache::Prebuilt,
     BuildCache::ServerBuilds,
+    BuildCache::Catalog,
     BuildCache::Rust,
     BuildCache::Cargo,
     BuildCache::Scratch,
@@ -182,6 +183,20 @@ impl Entry {
                 .bytes()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         .then_some(revision)
+    }
+
+    /// A catalog commit's folder (`native/catalog/<generation>`): what the next build of ours reads
+    /// while it is the commit `committed`, so it goes only when space is short; any other commit's
+    /// is done with, and goes once unused a while. None for any other unit.
+    fn generation_tier(&self, committed: Option<&str>) -> Option<super::policy::Tier> {
+        if self.relative.parent() != Some(Path::new("native/catalog")) {
+            return None;
+        }
+        let name = self.relative.file_name()?.to_str();
+        Some(match name.is_some() && name == committed {
+            true => super::policy::Tier::Lru,
+            false => super::policy::Tier::Expiring,
+        })
     }
 
     /// What an interrupted unpack or download left beside the units of `native/prebuilt`: a
@@ -378,6 +393,7 @@ impl Storage {
                     | BuildCache::PrebuiltOutput
                     | BuildCache::Prebuilt
                     | BuildCache::InternalsSync
+                    | BuildCache::Catalog
             ) {
                 let parent = self.root.join(cache.relative());
                 if checked(&parent, true)?.is_some() {
@@ -600,6 +616,7 @@ impl Storage {
             .map(Entry::survey)
             .collect::<Result<Vec<_>, Error>>()?;
         let total_bytes = allocated_all(&surveyed);
+        let committed = crate::mirror_catalog::committed_generation();
         let mut seen = HashSet::new();
         let units: Vec<_> = entries
             .iter()
@@ -621,6 +638,8 @@ impl Storage {
                     Tier::Protected
                 } else if entry.leftover() {
                     Tier::Expiring
+                } else if let Some(tier) = entry.generation_tier(committed.as_deref()) {
+                    tier
                 } else if [
                     "native/source",
                     "native/tools",
@@ -1134,6 +1153,38 @@ mod eviction_tests {
             assert_eq!(entry.leftover(), leftover, "{path}");
         }
     }
+    /// A catalog commit's folder is a unit of its own: kept while it is the commit in use (until
+    /// space is short), done with once another is.
+    #[test]
+    fn a_catalog_commits_folder_goes_once_another_is_committed() {
+        use policy::Tier;
+        let home = crate::storage::tests::Home::new();
+        for generation in ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"] {
+            home.seed(&format!("native/catalog/{generation}/sdk/x/sdk.json"));
+        }
+        let storage = Storage::at(&home.0).unwrap();
+        let entries = storage.entries().unwrap();
+        let generation = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.relative == Path::new("native/catalog").join(name))
+                .expect("a unit of its own")
+        };
+        let (a, b) = (
+            generation("aaaaaaaaaaaaaaaa"),
+            generation("bbbbbbbbbbbbbbbb"),
+        );
+        assert_eq!(a.generation_tier(Some("aaaaaaaaaaaaaaaa")), Some(Tier::Lru));
+        assert_eq!(
+            b.generation_tier(Some("aaaaaaaaaaaaaaaa")),
+            Some(Tier::Expiring)
+        );
+        assert_eq!(a.generation_tier(None), Some(Tier::Expiring));
+        let root = Root::open(&home.0).unwrap();
+        let source = Entry::fixed(&root, Path::new("native/source/x"), Category::BuildFiles);
+        assert_eq!(source.unwrap().generation_tier(Some("x")), None);
+    }
+
     /// #17911: one link the game made in a game folder's cache refused the whole report.
     #[test]
     fn a_game_cache_with_a_link_is_reported() {

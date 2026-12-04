@@ -277,6 +277,7 @@ fn child_cargo_locks_prevent_clear_and_survive_idle_cleanup() {
         (BuildCache::InternalsSync, "native/internals-sync"),
         (BuildCache::Prebuilt, "native/prebuilt"),
         (BuildCache::ServerBuilds, "native/server-builds"),
+        (BuildCache::Catalog, "native/catalog"),
         (BuildCache::Rust, "rust"),
         (BuildCache::Cargo, "cargo"),
         (BuildCache::Scratch, "tmp"),

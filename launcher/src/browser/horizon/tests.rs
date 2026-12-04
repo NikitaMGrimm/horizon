@@ -1785,21 +1785,37 @@ fn an_index_read_from_the_mirror_is_used_again_only_while_github_hides_horizon()
 /// A catalog naming an index that takes Coordinates HUD down was taken, and then GitHub can't be
 /// asked (a HEAD that times out): `mods enable`'s path ([`may_turn_on`]) still binds the index to
 /// that catalog's digest, so GitHub's older copy answering, or the saved one, never turns it on.
-/// Only GitHub known to show Horizon lets the registry go back to GitHub's index. A record of the
-/// last catalog that can't be read binds it to none.
+/// Only GitHub known to show Horizon lets the registry go back to GitHub's index. A last catalog
+/// that can't be read (its record damaged, its kept copy unreadable) binds it to none at hand.
 #[test]
 fn an_unknown_gate_keeps_the_last_catalogs_index_for_turning_on() {
+    use crate::mirror_catalog::{binding_by, Binding, Catalog, Loaded, Object};
+    use crate::release_mirror::Gate;
     let home = scratch("unknown-gate");
     let game = home.join("game");
     let (revoking, keeping) = (sample_text(true), sample_text(false));
     kept_as(&game, CACHE, Some(&keeping), 100);
     kept_as(&game, MIRROR_CACHE, Some(&revoking), 200);
-    let named = || Some(sha(&revoking));
-    let not_now =
-        || -> Option<String> { panic!("the catalog in use is asked only with the gate open") };
+    let catalog = Binding::Bound(Arc::new(Loaded::new(
+        Catalog {
+            seq: 1,
+            issued_at: "2026-12-03T12:00:00Z".into(),
+            bases: Vec::new(),
+            releases: Vec::new(),
+            objects: vec![Object {
+                url: location(),
+                path: "objects/index".into(),
+                size: revoking.len() as u64,
+                sha256: sha(&revoking),
+            }],
+        },
+        "https://m.test",
+    )));
+    let named = || catalog.clone();
+    let not_now = || -> Binding { panic!("the catalog in use is asked only with the gate open") };
     let never = || -> Option<String> { panic!("the built-in table is not asked") };
     let github = || Ok((parsed(keeping.clone()).unwrap().0, keeping.clone(), None));
-    let enable = |bound: Option<String>| {
+    let enable = |bound: Bound| {
         let loaded = Mutex::new(None);
         may_turn_on_with(
             bound,
@@ -1816,9 +1832,8 @@ fn an_unknown_gate_keeps_the_last_catalogs_index_for_turning_on() {
     assert_eq!(gate.ask(start, false, || Some(true)), Some(true));
     let unknown = gate.ask(start + Duration::from_secs(31), false, || None);
     assert_eq!(unknown, None);
-    let readable = || false;
-    let bound = bound_by(unknown, readable, not_now, named);
-    assert_eq!(bound, named());
+    let bound = bound_by(binding_by(Gate::of(unknown), not_now, named));
+    assert_eq!(bound, Bound::To(sha(&revoking)));
     assert_eq!(
         enable(bound.clone()).unwrap_err(),
         "Coordinates HUD was taken down: Test."
@@ -1829,20 +1844,50 @@ fn an_unknown_gate_keeps_the_last_catalogs_index_for_turning_on() {
         .unwrap_err()
         .contains("can't be turned on now"));
     // GitHub known to show Horizon: GitHub's index again, as before the catalog.
-    let bound = bound_by(Some(false), || panic!("asked"), not_now, named);
-    assert_eq!(bound, None);
+    let bound = bound_by(binding_by(
+        Gate::Visible,
+        || panic!("asked"),
+        || panic!("asked"),
+    ));
+    assert_eq!(bound, Bound::Unbound);
     assert_eq!(enable(bound), Ok(()));
     // The gate open: the catalog in use names it.
-    assert_eq!(bound_by(Some(true), readable, named, || None), named());
-    // The record of the last catalog can't be read: unless GitHub shows Horizon, no index is used,
-    // not even the one kept that takes nothing down.
+    let held = || -> Binding { panic!("the catalog held is asked only while the gate is unknown") };
+    assert_eq!(
+        bound_by(binding_by(Gate::Hidden, named, held)),
+        Bound::To(sha(&revoking))
+    );
+    // The last catalog can't be read: unless GitHub shows Horizon, no index is used, not even the
+    // one kept that takes nothing down, and never GitHub's.
     kept_as(&game, MIRROR_CACHE, Some(&keeping), 200);
-    for gate in [None, Some(true)] {
-        let bound = bound_by(gate, || true, || None, || None);
-        assert_eq!(bound.as_deref(), Some(UNREADABLE));
-        assert!(enable(bound)
-            .unwrap_err()
-            .contains("can't be turned on now"));
+    let record = crate::mirror_catalog::record_path().display().to_string();
+    for damaged in [true, false] {
+        let unavailable = || Binding::Unavailable {
+            damaged,
+            why: "the copy can't be read".into(),
+        };
+        for gate in [Gate::Unknown, Gate::Hidden] {
+            let bound = bound_by(binding_by(gate, unavailable, unavailable));
+            assert!(matches!(bound, Bound::Unavailable { .. }), "{bound:?}");
+            let refused = enable(bound).unwrap_err();
+            assert!(refused.contains("can't be turned on now"), "{refused}");
+            assert!(!refused.contains("Try again"), "{refused}");
+            if damaged {
+                // Its own message, naming the record to restore; waiting never clears it, and
+                // removing it is never offered (an older catalog would be taken again).
+                assert!(refused.contains("record of Horizon's mirror catalog is damaged"));
+                assert!(refused.contains(&format!("Restore {record} from a backup")));
+                assert!(!refused.contains("Delete"), "{refused}");
+            } else {
+                assert!(refused.contains("can't be read now (the copy can't be read)"));
+                assert!(
+                    refused.contains("once GitHub shows Horizon again"),
+                    "{refused}"
+                );
+            }
+        }
+        let bound = bound_by(binding_by(Gate::Visible, unavailable, unavailable));
+        assert_eq!(enable(bound), Ok(()));
     }
     fs::remove_dir_all(&home).unwrap();
 }
@@ -1863,7 +1908,7 @@ fn a_withheld_index_the_catalog_names_refuses_installs_and_turning_on() {
     let loaded = Mutex::new(Some((Instant::now(), older.clone(), true, sha(&keeping))));
     let withheld = || Err("https://m.test/objects/0 answered 404".to_owned());
     let never = || -> Option<String> { panic!("the built-in table is not asked") };
-    let bound = Some(sha(&revoking));
+    let bound = Bound::To(sha(&revoking));
     let why = index_with(&loaded, &game, bound.clone(), withheld, never, || {
         Some(true)
     })
@@ -1879,7 +1924,10 @@ fn a_withheld_index_the_catalog_names_refuses_installs_and_turning_on() {
         .unwrap_err();
     assert!(why.contains("another index was read"), "{why}");
     // With no catalog naming an index, the one read in this run does, as before.
-    let got = index_with(&loaded, &game, None, withheld, never, || Some(true)).unwrap();
+    let got = index_with(&loaded, &game, Bound::Unbound, withheld, never, || {
+        Some(true)
+    })
+    .unwrap();
     assert!(Arc::ptr_eq(&got, &older));
     // The moment before play: the earlier catalog's mirror copy took it down, GitHub's newer copy
     // doesn't. With the catalog naming an index that isn't here, every takedown known applies.

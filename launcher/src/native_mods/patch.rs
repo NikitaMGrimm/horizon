@@ -160,7 +160,7 @@ pub(super) fn build(
     rlibs: &HashMap<&str, PathBuf>,
     crates: &HashMap<&str, String>,
     sdk: &Identity,
-    provenance: super::sdk_cache::Provenance,
+    provenance: &super::sdk_cache::Provenance,
     rustc: impl Fn(&str) -> std::process::Command,
 ) -> Result<Option<Patch>, String> {
     let Some(prepared) = prepare(rust, game, out, projects, sdk, provenance)? else {
@@ -170,17 +170,16 @@ pub(super) fn build(
     let mut compiled = Vec::new();
     for name in &prepared.names {
         let rlib = out.join(format!("lib{name}.rlib"));
-        let mut hash = sha2::Sha256::new();
-        use sha2::Digest;
-        hash.update(sdk.commit());
+        let mut inputs = Vec::new();
         for bundle in &prepared.bundles {
-            hash.update(
+            inputs.push(
                 super::source_digest(bundle)
-                    .ok_or(crate::i18n::tr("Could not hash patch inputs"))?,
+                    .ok_or(crate::i18n::tr("Could not hash patch inputs"))?
+                    .into_bytes(),
             );
-            hash.update(fs::read(&rlibs[bundle.manifest.id.as_str()]).map_err(|e| e.to_string())?);
+            inputs.push(fs::read(&rlibs[bundle.manifest.id.as_str()]).map_err(|e| e.to_string())?);
         }
-        let fingerprint = format!("{:x}", hash.finalize());
+        let fingerprint = patched_fingerprint(sdk.commit(), &inputs, &prepared.dir.join(name))?;
         let saved = rlib.with_extension("fingerprint");
         if rlib.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint) {
             compiled.push((name.clone(), rlib));
@@ -226,6 +225,26 @@ pub(super) fn build(
         rlibs: compiled,
         installs: prepared.installs,
     }))
+}
+
+/// What a patched crate's compiled rlib is used again by: the game's `commit`, its mods' `inputs`
+/// (sources and rlibs), and the crate's own files in `dir`. Those come from the game's source and
+/// the horizon-mixins tool, which a catalog may list anew for the same commit.
+fn patched_fingerprint(commit: &str, inputs: &[Vec<u8>], dir: &Path) -> Result<String, String> {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(commit);
+    for input in inputs {
+        hash.update(input);
+    }
+    for (name, path) in super::files(dir)? {
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name);
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 /// The SDK libraries a patch crate compiles against: the game crate and the facade crates.
@@ -448,17 +467,9 @@ fn check_overwrite_fingerprints(
     }
 }
 
-/// Copies, generates and transforms the patch crates for `projects` into `out`, without
-/// compiling them; `None` when no mod has a mixin, module, bridge or loop.
-pub(super) fn prepare<'a>(
-    rust: &Toolchain,
-    game: &Path,
-    out: &Path,
-    projects: &[api::Project<'a>],
-    sdk: &Identity,
-    provenance: super::sdk_cache::Provenance,
-) -> Result<Option<Prepared<'a>>, String> {
-    let bundles: Vec<&Bundle> = projects
+/// `projects`' mods with patch crates: a mixin, state, bridge, module or loop.
+fn patched<'a>(projects: &[api::Project<'a>]) -> Vec<&'a Bundle> {
+    projects
         .iter()
         .map(|project| project.bundle)
         .filter(|bundle| {
@@ -470,7 +481,28 @@ pub(super) fn prepare<'a>(
                         || !n.r#loop.is_empty()
                 })
         })
-        .collect();
+        .collect()
+}
+
+/// The `[[native.mixin]]` rows' targets of the patched `bundles`.
+fn rows(bundles: &[&Bundle]) -> Vec<String> {
+    bundles
+        .iter()
+        .flat_map(|bundle| bundle.native().mixin.iter().map(|row| row.target.clone()))
+        .collect()
+}
+
+/// Copies, generates and transforms the patch crates for `projects` into `out`, without
+/// compiling them; `None` when no mod has a mixin, module, bridge or loop.
+pub(super) fn prepare<'a>(
+    rust: &Toolchain,
+    game: &Path,
+    out: &Path,
+    projects: &[api::Project<'a>],
+    sdk: &Identity,
+    provenance: &super::sdk_cache::Provenance,
+) -> Result<Option<Prepared<'a>>, String> {
+    let bundles = patched(projects);
     if bundles.is_empty() {
         return Ok(None);
     }
@@ -487,10 +519,7 @@ pub(super) fn prepare<'a>(
             })
         })
         .collect();
-    let rows: Vec<String> = bundles
-        .iter()
-        .flat_map(|bundle| bundle.native().mixin.iter().map(|row| row.target.clone()))
-        .collect();
+    let rows = rows(&bundles);
     // Built once per pin and patch, before the clock: the timing is the mixin build's own.
     let tool = if rows.is_empty() {
         None
@@ -672,6 +701,30 @@ pub(super) fn prepare<'a>(
 
 #[cfg(test)]
 mod refusal_tests {
+    /// A patched crate made again with other text (another source or tool listed for the same
+    /// commit) is compiled again: its kept rlib's fingerprint covers the crate's files.
+    #[test]
+    fn a_patched_crate_with_other_text_is_compiled_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let krate = dir.path().join("horizon_patch_0");
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        std::fs::write(krate.join("src/lib.rs"), "pub fn f() {}").unwrap();
+        let inputs = [b"mod source".to_vec(), b"mod rlib".to_vec()];
+        let kept = super::patched_fingerprint("abc123", &inputs, &krate).unwrap();
+        assert_eq!(
+            super::patched_fingerprint("abc123", &inputs, &krate).unwrap(),
+            kept
+        );
+        std::fs::write(krate.join("src/lib.rs"), "pub fn f() { g() }").unwrap();
+        let changed = super::patched_fingerprint("abc123", &inputs, &krate).unwrap();
+        assert_ne!(changed, kept);
+        std::fs::write(krate.join("src/extra.rs"), "").unwrap();
+        assert_ne!(
+            super::patched_fingerprint("abc123", &inputs, &krate).unwrap(),
+            changed
+        );
+    }
+
     #[test]
     fn a_stale_patch_applied_directory_is_cleared_before_apply() {
         let out = tempfile::tempdir().unwrap();

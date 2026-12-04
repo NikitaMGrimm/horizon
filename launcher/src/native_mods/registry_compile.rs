@@ -144,7 +144,7 @@ fn stage_shared_libraries(
 
 pub(super) struct Options<'a> {
     /// Where the SDK came from ([`super::sdk_cache::Provenance`]).
-    pub provenance: super::sdk_cache::Provenance,
+    pub provenance: &'a super::sdk_cache::Provenance,
     pub consent: Option<&'a dyn Fn(&super::RegistryInventory) -> bool>,
     pub adapter: &'a Path,
 }
@@ -1037,7 +1037,7 @@ mod tests {
             &declared,
             &resolution,
             Options {
-                provenance: crate::native_mods::sdk_cache::Provenance::Official,
+                provenance: &crate::native_mods::sdk_cache::Provenance::Official,
                 consent: Some(&|inventory| {
                     eprintln!("{}\n{}", inventory.label(), inventory.detail());
                     approve

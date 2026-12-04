@@ -99,6 +99,8 @@ pub enum BuildCache {
     InternalsSync,
     Prebuilt,
     ServerBuilds,
+    /// Each catalog commit's own folder (`sdk_cache::Provenance::placed`).
+    Catalog,
     Rust,
     Cargo,
     Scratch,
@@ -113,6 +115,7 @@ impl BuildCache {
             Self::InternalsSync => "native/internals-sync",
             Self::Prebuilt => "native/prebuilt",
             Self::ServerBuilds => "native/server-builds",
+            Self::Catalog => "native/catalog",
             Self::Rust => "rust",
             Self::Cargo => "cargo",
             Self::Scratch => "tmp",

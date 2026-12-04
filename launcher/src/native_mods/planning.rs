@@ -8,7 +8,7 @@ pub fn routes(home: &Path, base: Option<&str>) -> Result<Routes, Failed> {
     let Some(folder) = stage_installed(home, root().join(CHECKED))? else {
         return Ok(Routes::default());
     };
-    classify(&folder, base)
+    classify(&folder, base, None)
 }
 
 /// Where the checks stage the installed mods. Not `installed.routes`, which an older launcher
@@ -24,8 +24,13 @@ fn check_turn() -> Result<crate::native_cache::Locked, Failed> {
         .map_err(|error| cache_error(error).into())
 }
 
-/// Each mod's route. The SDK's index and surface it reads and keeps need no build lease.
-pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Failed> {
+/// Each mod's route. The SDK's index and surface it reads and keeps need no build lease. A build
+/// passes the provenance it pinned (`pinned`); a check alone pins its own.
+pub(super) fn classify(
+    folder: &Path,
+    base: Option<&str>,
+    pinned: Option<&sdk_cache::Provenance>,
+) -> Result<Routes, Failed> {
     let found = scan_bundles(folder)?;
     let mut result = Routes::default();
     let mut projects = Vec::new();
@@ -52,7 +57,15 @@ pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Fail
     let base = base.ok_or_else(|| tr("Install Horizon first.").to_string())?;
     let built_on = checked_about(base)?;
     let origin = built_on.as_ref().map_or(base, |about| about.base.as_str());
-    let revision = build_revision(base, built_on.as_ref())?;
+    let own;
+    let provenance = match pinned {
+        Some(pinned) => pinned,
+        None => {
+            own = pin_for(base)?;
+            &own
+        }
+    };
+    let revision = build_revision(base, built_on.as_ref(), provenance)?;
     // A developer install's checkout has no published surface: its mods are made for it exactly.
     if crate::developer_install::is_developer(origin) {
         if let Some(list) = mismatch(&found, &revision) {
@@ -62,7 +75,6 @@ pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Fail
     }
     let sdk_base = sdk_cache::Base::from_env();
     let keys = horizon_release_sign::sdk_keys_for(backend::REPO);
-    let provenance = sdk_cache::Provenance::of(origin);
     let sdk = match sdk_cache::index(&sdk_base, &revision, &keys, provenance) {
         Ok(sdk) => sdk,
         Err(refusal) => {
@@ -150,12 +162,12 @@ pub fn update_check(home: &Path, to: &str) -> Result<UpdateCheck, Failed> {
         .iter()
         .filter_map(|bundle| api::Project::read(bundle).ok())
         .collect();
-    let revision = build_revision(to, None)?;
+    let provenance = pin_for(to)?;
+    let revision = build_revision(to, None, &provenance)?;
     let sdk_base = sdk_cache::Base::from_env();
     let keys = horizon_release_sign::sdk_keys_for(backend::REPO);
-    let provenance = sdk_cache::Provenance::of(to);
     let sdk =
-        sdk_cache::index(&sdk_base, &revision, &keys, provenance).map_err(|r| r.to_string())?;
+        sdk_cache::index(&sdk_base, &revision, &keys, &provenance).map_err(|r| r.to_string())?;
     let verdicts = judge_all(&projects, &sdk, &sdk_base).map_err(|r| r.to_string())?;
     let shown = sdk.shown();
     let unfit: Vec<LeftOut> = verdicts
