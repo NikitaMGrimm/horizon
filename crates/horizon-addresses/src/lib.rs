@@ -110,3 +110,14 @@ pub const DOWNLOAD_MIRROR: &str = "https://dl.playhorizon.dev";
 /// GitHub's web address: the launcher checks whether Horizon's repository page answers, and maps its
 /// release downloads to the download mirror's files.
 pub const GITHUB: &str = "https://github.com";
+
+/// The mod registry's site (its index, icons and screenshots), which the download mirror keeps a
+/// frozen copy of.
+pub const MOD_REGISTRY_SITE: &str = "https://horizon-rust.github.io/horizon-mods/";
+
+/// horizon-mixins' source archives by commit, which the download mirror keeps frozen copies of.
+pub const HORIZON_MIXINS_ARCHIVES: &str =
+    "https://codeload.github.com/horizon-rust/horizon-mixins/tar.gz/";
+
+/// Horizon's source archives by commit, which the download mirror keeps frozen copies of.
+pub const HORIZON_ARCHIVES: &str = "https://codeload.github.com/horizon-rust/horizon/tar.gz/";

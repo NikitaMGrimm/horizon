@@ -335,6 +335,18 @@ present an older or newer build, signed or not; everything from it is still chec
 built-in release keys like a download from GitHub. Launcher updates never come from it. While GitHub
 shows the repository, GitHub's answer is the only one.
 
+Mods use the same mirror while GitHub hides the repository. Each of these files is fetched from
+GitHub first, and the mirror's copy is used only when GitHub answers 404:
+- the registry's index, icons and screenshots (`mods/pages/`);
+- the registry's files (`mods/releases/<tag>/<file>`);
+- the source archives a native build downloads: horizon-mixins at the pinned tool commit, and
+  Horizon at the listed SDK's commit (`source/<repo>/<commit>.tar.gz`).
+
+Only the copies listed in `launcher/release-mirror/frozen.txt` are used. That table holds each
+object's key, size and SHA-256, taken at horizon-mods `edad6b6` when this launcher was built. Each
+copy is read whole, and it is used only if it has exactly that size and SHA-256. No other address is
+ever asked of the mirror. A registry file is still checked against the index like any download.
+
 It also updates itself from GitHub releases tagged `launcher@X.Y.Z` (the game's are `nightly`, and
 `vX.Y.Z` before 2026-10-28; neither is ever taken for the other). Before 0.2 they were `launcher-vX.Y.Z` and `vYYYY.MM.DD`:
 every 0.2 tag counts as newer than all of those ([docs/versioning.md](../docs/versioning.md)). It downloads the new build, checks it

@@ -16,6 +16,10 @@
 //! the builds GitHub had when this launcher was built: not an older one, not a newer one, not
 //! another build under a listed tag, nor a file of one mixed into another.
 //! `HORIZON_RELEASE_MIRROR` ([`BASE_VAR`]) replaces the base; an empty value turns the mirror off.
+//!
+//! The registry and the native builds' sources are mirrored too, frozen when this launcher was
+//! built ([`FROZEN`]): an address GitHub answers 404 for is read from the mirror only when the
+//! table lists it, and used only when it is exactly the listed bytes ([`frozen_copy`]).
 use crate::backend::REPO;
 use crate::github::Answer;
 use std::io::Read;
@@ -426,5 +430,128 @@ pub(crate) fn api_answer(
             .into_iter()
             .find(|r| r["tag_name"].as_str() == Some(tag))
             .map_or(Answer::NotFound, |r| Answer::Fresh(r, None)),
+    })
+}
+
+/// Where a hidden repository's files are kept on the mirror: an address under `.0` is the object
+/// `.1` + the rest of the address + `.2`. The registry's site (its index, icons and screenshots) and
+/// its release files, and the source archives a native build downloads (horizon-mixins for the
+/// tool, Horizon at the SDK's commit for patches).
+const FROZEN_PLACES: &[(&str, &str, &str)] = &[
+    (horizon_addresses::MOD_REGISTRY_SITE, "mods/pages/", ""),
+    (
+        horizon_platform::mod_package::index::FILE_HOST,
+        "mods/releases/",
+        "",
+    ),
+    (
+        horizon_addresses::HORIZON_MIXINS_ARCHIVES,
+        "source/horizon-mixins/",
+        ".tar.gz",
+    ),
+    (
+        horizon_addresses::HORIZON_ARCHIVES,
+        "source/horizon/",
+        ".tar.gz",
+    ),
+];
+
+/// Every object of the hidden repositories the mirror may serve, frozen when this launcher was
+/// built: `<sha256> <size> <key>` a line (`launcher/release-mirror/frozen.txt`). Nothing else under
+/// [`FROZEN_PLACES`] is ever asked of the mirror.
+const FROZEN: &str = include_str!("../release-mirror/frozen.txt");
+
+/// One of [`FROZEN`]'s objects: its key on the mirror and what its bytes must be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Frozen<'a> {
+    pub key: &'a str,
+    pub sha256: &'a str,
+    pub size: u64,
+}
+
+/// The objects a table in [`FROZEN`]'s form lists; a line not in that form lists nothing.
+pub(crate) fn frozen_table(table: &str) -> impl Iterator<Item = Frozen<'_>> {
+    table.lines().filter_map(|line| {
+        let mut parts = line.split(' ');
+        let (sha256, size, key) = (parts.next()?, parts.next()?, parts.next()?);
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+                && s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/')
+                })
+        };
+        (parts.next().is_none()
+            && sha256.len() == 64
+            && sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && plain(key))
+        .then_some(())?;
+        Some(Frozen {
+            key,
+            sha256,
+            size: size.parse().ok()?,
+        })
+    })
+}
+
+/// The object `table` lists for `url`, by [`FROZEN_PLACES`]; None for any other address. The
+/// registry's site names an icon with its SHA-256's start as `?v=` (to defeat stale caches): that
+/// address is the object only when its SHA-256 starts so. No other query is ever one.
+pub(crate) fn frozen_in<'t>(table: &'t str, url: &str) -> Option<Frozen<'t>> {
+    let (url, version) = match url.split_once('?') {
+        Some((url, query)) => (url, Some(query.strip_prefix("v=")?)),
+        None => (url, None),
+    };
+    let key = FROZEN_PLACES.iter().find_map(|(place, key, suffix)| {
+        let rest = url.strip_prefix(place)?;
+        (!rest.is_empty() && !rest.contains('#')).then(|| format!("{key}{rest}{suffix}"))
+    })?;
+    frozen_table(table)
+        .find(|f| f.key == key && version.is_none_or(|v| !v.is_empty() && f.sha256.starts_with(v)))
+}
+
+/// `url`'s frozen copy, for an address GitHub answered 404: only for an object `table` lists, only
+/// while GitHub hides Horizon's repository (`hidden`, asked only for a listed one), and only when
+/// the mirror's bytes (`mirror` fetches one address; None: 404) are exactly the listed size and
+/// SHA-256. They are read whole and checked before the caller sees one, so an archive is never
+/// unpacked, nor an index or an image read, from bytes that aren't the frozen ones. None: there is
+/// no copy to use, and the caller's 404 stands.
+pub(crate) fn frozen_copy_with(
+    table: &str,
+    url: &str,
+    base: Option<&str>,
+    hidden: impl FnOnce() -> bool,
+    mirror: impl FnOnce(&str) -> Result<Option<Box<dyn Read + Send>>, String>,
+) -> Result<Option<Vec<u8>>, String> {
+    let (Some(frozen), Some(base)) = (frozen_in(table, url), base) else {
+        return Ok(None);
+    };
+    if !hidden() {
+        return Ok(None);
+    }
+    let at = format!("{base}/{}", frozen.key);
+    let reader = mirror(&at)?.ok_or_else(|| format!("{at} answered 404"))?;
+    let mut bytes = Vec::new();
+    reader
+        .take(frozen.size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Download interrupted: {e}"))?;
+    let holds = bytes.len() as u64 == frozen.size
+        && horizon_release_sign::sha256_hex(&bytes) == frozen.sha256;
+    holds.then_some(bytes).map(Some).ok_or_else(|| {
+        crate::i18n::trf(
+            "{url} is not the copy this launcher knows, so nothing from Horizon's download \
+             mirror was used.",
+            &[("url", &at)],
+        )
+    })
+}
+
+/// [`frozen_copy_with`] for this launcher's [`FROZEN`] objects, its mirror and GitHub's answer now.
+pub(crate) fn frozen_copy(url: &str) -> Result<Option<Vec<u8>>, String> {
+    frozen_copy_with(FROZEN, url, base().as_deref(), repo_hidden, |at| {
+        Ok(get(at)?.map(|r| Box::new(r.into_reader()) as Box<dyn Read + Send>))
     })
 }

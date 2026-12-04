@@ -196,12 +196,19 @@ pub fn fetch(file: &FileRef, folder: &Path, progress: &dyn Fn(f32)) -> Result<Pa
     if let Some(why) = refuse(file) {
         return Err(why);
     }
-    let response = agent(&file.url)
-        .get(&file.url)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("{} answered {code}.", file.url),
-            ureq::Error::Transport(t) => format!("No connection: {t}"),
-        })?;
+    let response = match agent(&file.url).get(&file.url).call() {
+        // Its frozen copy, checked as any download is: the registry's own pins still hold.
+        Err(ureq::Error::Status(404, response)) => {
+            match crate::release_mirror::frozen_copy(&file.url)? {
+                Some(bytes) => return save(file, std::io::Cursor::new(bytes), folder, progress),
+                None => Err(ureq::Error::Status(404, response)),
+            }
+        }
+        other => other,
+    }
+    .map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("{} answered {code}.", file.url),
+        ureq::Error::Transport(t) => format!("No connection: {t}"),
+    })?;
     save(file, response.into_reader(), folder, progress)
 }

@@ -1092,3 +1092,179 @@ fn a_saved_mirror_answer_offers_only_the_listed_releases() {
     .unwrap();
     assert_eq!(kept, None);
 }
+
+mod frozen {
+    use crate::release_mirror::{frozen_copy_with, frozen_in, frozen_table, Frozen};
+    use std::cell::Cell;
+    use std::io::Read;
+
+    const INDEX: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
+    const BODY: &[u8] = b"{\"schema\": 1}";
+    const MIXINS: &str = "https://codeload.github.com/horizon-rust/horizon-mixins/tar.gz/e59da9094f0c2fdda6c627fe9eff22dec6a906f0";
+
+    fn table() -> String {
+        let sha = horizon_release_sign::sha256_hex(BODY);
+        format!(
+            "{sha} {n} mods/pages/index.json\n\
+             {sha} {n} mods/releases/zoom-0.2.0/zoom.hmod\n\
+             {sha} {n} source/horizon-mixins/e59da9094f0c2fdda6c627fe9eff22dec6a906f0.tar.gz\n",
+            n = BODY.len()
+        )
+    }
+
+    fn body(bytes: &'static [u8]) -> Box<dyn Read + Send> {
+        Box::new(bytes)
+    }
+
+    /// The copy of `url` with GitHub hidden or not, from a mirror serving `served`; with what was
+    /// asked of the mirror and whether GitHub was asked if it hides the repository.
+    fn copy(
+        url: &str,
+        hidden: bool,
+        served: Option<&'static [u8]>,
+    ) -> (Result<Option<Vec<u8>>, String>, Vec<String>, bool) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let probed = Cell::new(false);
+        let got = frozen_copy_with(
+            &table(),
+            url,
+            Some("https://mirror.test"),
+            || {
+                probed.set(true);
+                hidden
+            },
+            |at| {
+                asked.borrow_mut().push(at.to_owned());
+                Ok(served.map(body))
+            },
+        );
+        (got, asked.into_inner(), probed.get())
+    }
+
+    #[test]
+    fn a_listed_object_is_its_frozen_bytes_while_github_hides_horizon() {
+        let (got, asked, _) = copy(INDEX, true, Some(BODY));
+        assert_eq!(got, Ok(Some(BODY.to_vec())));
+        assert_eq!(asked, ["https://mirror.test/mods/pages/index.json"]);
+        let (got, asked, _) = copy(MIXINS, true, Some(BODY));
+        assert_eq!(got, Ok(Some(BODY.to_vec())));
+        assert_eq!(
+            asked,
+            ["https://mirror.test/source/horizon-mixins/e59da9094f0c2fdda6c627fe9eff22dec6a906f0.tar.gz"]
+        );
+        // An icon's address carries its SHA-256's start.
+        let versioned = format!(
+            "{INDEX}?v={}",
+            &horizon_release_sign::sha256_hex(BODY)[..12]
+        );
+        assert_eq!(
+            copy(&versioned, true, Some(BODY)).0,
+            Ok(Some(BODY.to_vec()))
+        );
+        let file =
+            "https://github.com/horizon-rust/horizon-mods/releases/download/zoom-0.2.0/zoom.hmod";
+        assert_eq!(copy(file, true, Some(BODY)).0, Ok(Some(BODY.to_vec())));
+    }
+
+    #[test]
+    fn the_mirror_is_never_asked_while_github_shows_horizon() {
+        let (got, asked, probed) = copy(INDEX, false, Some(BODY));
+        assert_eq!(got, Ok(None));
+        assert!(probed && asked.is_empty());
+    }
+
+    #[test]
+    fn an_unlisted_address_is_never_asked_of_the_mirror_nor_probed() {
+        for url in [
+            "https://horizon-rust.github.io/horizon-mods/icons/zoom.png",
+            "https://github.com/horizon-rust/horizon-mods/releases/download/zoom-0.2.1/zoom.hmod",
+            "https://github.com/horizon-rust/horizon-mods/releases/download/zoom-0.2.0/zoom.hmod?x",
+            "https://horizon-rust.github.io/horizon-mods/index.json?v=",
+            "https://horizon-rust.github.io/horizon-mods/index.json?v=0",
+            "https://horizon-rust.github.io/horizon-mods/index.json?w=1",
+            "https://horizon-rust.github.io/horizon-mods/index.json#x",
+            "https://codeload.github.com/horizon-rust/horizon-mixins/tar.gz/0000000000000000000000000000000000000000",
+            "https://codeload.github.com/horizon-rust/horizon/tar.gz/e59da9094f0c2fdda6c627fe9eff22dec6a906f0",
+            "https://cdn.modrinth.com/data/x/zoom.jar",
+            "https://horizon-rust.github.io/horizon-mods/",
+        ] {
+            let (got, asked, probed) = copy(url, true, Some(BODY));
+            assert_eq!(got, Ok(None), "{url}");
+            assert!(asked.is_empty() && !probed, "{url}");
+        }
+        // No mirror (`HORIZON_RELEASE_MIRROR` empty): nothing is asked either.
+        let probed = Cell::new(false);
+        let got = frozen_copy_with(
+            &table(),
+            INDEX,
+            None,
+            || {
+                probed.set(true);
+                true
+            },
+            |_| panic!("asked"),
+        );
+        assert_eq!(got, Ok(None));
+        assert!(!probed.get());
+    }
+
+    #[test]
+    fn other_bytes_are_refused_before_the_caller_reads_one() {
+        // Another body, the frozen one padded (JSON that would still parse), one cut short, none.
+        for served in [
+            &b"{\"schema\": 2}"[..],
+            b"{\"schema\": 1}   ",
+            b"{\"schema\": 1",
+            b"",
+        ] {
+            let (got, ..) = copy(INDEX, true, Some(served));
+            assert!(got.is_err(), "{:?}", String::from_utf8_lossy(served));
+        }
+        // A listed object the mirror lacks fails; it is never "no such file".
+        assert!(copy(INDEX, true, None).0.unwrap_err().contains("404"));
+    }
+
+    #[test]
+    fn the_built_in_table_is_every_object_once_in_plain_form() {
+        let table = include_str!("../../release-mirror/frozen.txt");
+        let objects: Vec<Frozen> = frozen_table(table).collect();
+        assert_eq!(objects.len(), table.lines().count());
+        let mut keys: Vec<&str> = objects.iter().map(|f| f.key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), objects.len());
+        // The registry's index, the horizon-mixins source the launcher pins and Horizon's source
+        // at the listed SDK's commit are among them.
+        assert!(frozen_in(table, INDEX).is_some());
+        let mixins = format!(
+            "https://codeload.github.com/horizon-rust/horizon-mixins/tar.gz/{}",
+            crate::native_mods::MIXINS_REV
+        );
+        assert!(frozen_in(table, &mixins).is_some());
+        let sdk = crate::release_mirror::RELEASES
+            .iter()
+            .find_map(|r| r.tag.strip_prefix("sdk-"))
+            .unwrap();
+        assert!(frozen_in(
+            table,
+            &format!("https://codeload.github.com/horizon-rust/horizon/tar.gz/{sdk}")
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn a_malformed_line_lists_nothing() {
+        let sha = "a".repeat(64);
+        for line in [
+            format!("{sha} 1 mods/../x"),
+            format!("{sha} 1 /mods/x"),
+            format!("{sha} 1 mods//x"),
+            format!("{sha} 1 mods/x y"),
+            format!("{} 1 mods/x", "A".repeat(64)),
+            format!("{sha} -1 mods/x"),
+            format!("{sha} 1 mods/x?y"),
+        ] {
+            assert_eq!(frozen_table(&line).count(), 0, "{line}");
+        }
+    }
+}

@@ -516,6 +516,17 @@ pub(crate) fn get_signed_release_file(
 }
 
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
+/// The file at `url` to read through: its server's, else, when that answers 404, the frozen copy
+/// on Horizon's mirror ([`crate::release_mirror::frozen_copy`]).
+pub(crate) fn get_or_frozen(url: &str) -> Result<Box<dyn std::io::Read + Send>, String> {
+    if let Some(response) = get_unless_missing(url)? {
+        return Ok(Box::new(response.into_reader()));
+    }
+    crate::release_mirror::frozen_copy(url)?
+        .map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read + Send>)
+        .ok_or_else(|| format!("{url} answered 404"))
+}
+
 pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, String> {
     let mut request = agent(url).get(url);
     // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.

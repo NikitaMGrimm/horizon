@@ -1674,8 +1674,8 @@ pub(super) fn unpack_archive_until(
     stop()?;
     let _ = fs::remove_dir_all(partial);
     fs::create_dir_all(partial).map_err(|e| e.to_string())?;
-    let unpacked = backend::get(url).and_then(|response| {
-        let reader = flate2::read::GzDecoder::new(response.into_reader()).take(limit);
+    let unpacked = backend::get_or_frozen(url).and_then(|body| {
+        let reader = flate2::read::GzDecoder::new(body).take(limit);
         unpack_source(reader, partial, stop)
     });
     if let Err(error) = unpacked {
@@ -5769,3 +5769,7 @@ mod registry_binary_tests {
 #[cfg(all(test, unix))]
 #[path = "native_mods/tests/runtime_leases.rs"]
 mod runtime_leases_tests;
+
+#[cfg(test)]
+#[path = "native_mods/tests/frozen_sources.rs"]
+mod frozen_sources_tests;

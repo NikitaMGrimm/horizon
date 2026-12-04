@@ -138,7 +138,18 @@ fn fetch_index() -> Result<(Index, String), String> {
     use std::io::Read;
     let at = location();
     let text = if at.starts_with("https://") {
-        let response = download::agent(&at).get(&at).call().map_err(|e| match e {
+        let response = match download::agent(&at).get(&at).call() {
+            Err(ureq::Error::Status(404, response)) => {
+                match crate::release_mirror::frozen_copy(&at)? {
+                    Some(bytes) => {
+                        return parsed(String::from_utf8(bytes).map_err(|e| e.to_string())?)
+                    }
+                    None => Err(ureq::Error::Status(404, response)),
+                }
+            }
+            other => other,
+        }
+        .map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("The mod registry answered {code}."),
             ureq::Error::Transport(t) => format!("The mod registry can't be reached: {t}"),
         })?;
@@ -152,6 +163,10 @@ fn fetch_index() -> Result<(Index, String), String> {
     } else {
         fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?
     };
+    parsed(text)
+}
+
+fn parsed(text: String) -> Result<(Index, String), String> {
     let index = match local() {
         true => Index::parse_local(&text)?,
         false => Index::parse(&text)?,
