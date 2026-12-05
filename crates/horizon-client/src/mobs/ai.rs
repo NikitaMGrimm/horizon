@@ -364,11 +364,11 @@ mod inside_walk_tests {
 #[cfg(test)]
 #[path = "fall_flying_tests.rs"]
 mod fall_flying_tests;
+#[path = "ai_glide.rs"]
+mod glide;
 #[cfg(test)]
 #[path = "no_ai_chicken_tests.rs"]
 mod no_ai_chicken_tests;
-#[path = "ai_glide.rs"]
-mod glide;
 use glide::update_fall_flying;
 #[cfg(test)]
 #[path = "cramming_tests.rs"]
