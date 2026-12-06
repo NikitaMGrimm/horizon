@@ -55,6 +55,8 @@ pub(super) fn add_fonts(cx: &mut App) {
 fn run_launcher() {
     // First, before any other thread reads the environment.
     horizon_launcher::update_handoff::take_min_restarted_env();
+    // Steam's Game Mode: a scale for its screen, not the one gamescope's made-up monitor size gives.
+    crate::gamescope::set_scale();
     horizon_platform::mod_package::holder::retain_capability();
     if let Some(code) = native_mods::internals_rustc_wrapper() {
         std::process::exit(code);

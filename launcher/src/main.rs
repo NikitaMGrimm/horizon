@@ -28,6 +28,7 @@ mod developer_play;
 mod export_page;
 mod frame;
 mod game_tools;
+mod gamescope;
 mod github_mods_page;
 mod glass_account;
 mod glass_home;
