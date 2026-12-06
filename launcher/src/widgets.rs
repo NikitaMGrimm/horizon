@@ -215,9 +215,19 @@ pub(crate) fn mark(size: f32, t: &Theme) -> Div {
 pub(crate) static KEYBOARD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Makes a control reachable with Tab, pressed with Enter or Space, with a ring when the keyboard
-/// put it in focus.
+/// Makes a control reachable with Tab and a controller's D-pad (`pad_nav`), pressed with Enter,
+/// Space or A, with a ring when the keyboard or the controller put it in focus.
 pub(crate) fn keyboard(el: Stateful<Div>, t: &Theme) -> Stateful<Div> {
+    keyboard_as(el, t, crate::pad_nav::Kind::Control)
+}
+
+/// [`keyboard`] for Play: where a controller's focus starts when nothing has it.
+pub(crate) fn keyboard_home(el: Stateful<Div>, t: &Theme) -> Stateful<Div> {
+    keyboard_as(el, t, crate::pad_nav::Kind::Home)
+}
+
+fn keyboard_as(el: Stateful<Div>, t: &Theme, kind: crate::pad_nav::Kind) -> Stateful<Div> {
+    let el = el.child(crate::pad_nav::mark(kind));
     let (ring, gap) = (t.accent, t.page);
     // A ring with a gap of page colour, so it shows around filled buttons too. GPUI draws nothing
     // for a shadow without blur: half a pixel keeps it crisp.
