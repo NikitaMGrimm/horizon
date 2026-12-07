@@ -110,6 +110,9 @@ struct Place {
     pitch: f32,
 }
 
+/// Teleports kept waiting for an accept; older ones are folded into the place.
+const MAX_PENDING_TELEPORTS: usize = 64;
+
 /// A `player_position` the server sent.
 #[derive(Clone, Copy, Debug)]
 struct Teleport {
@@ -997,7 +1000,16 @@ impl ClientSession {
             pitch: r.f32()?,
         };
         let relatives = r.i32()?;
-        self.teleports.lock().unwrap().push_back(Teleport {
+        let mut place = self.place.lock().unwrap();
+        let mut teleports = self.teleports.lock().unwrap();
+        // A client that never accepts would grow the queue with every resend: past the cap, the oldest is
+        // taken as applied (an accept of any later one applies it first anyway).
+        while teleports.len() >= MAX_PENDING_TELEPORTS {
+            if let Some(t) = teleports.pop_front() {
+                *place = t.applied(*place);
+            }
+        }
+        teleports.push_back(Teleport {
             id,
             to,
             relatives,
@@ -1268,6 +1280,9 @@ fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
         }
     };
     match value {
+        // DYE_COLOR (43) came with 26.3 and only the cushion (also new in 26.3, never spawned for an older
+        // client) uses it: no older client can read it ("Unknown serializer type 43" drops the connection).
+        _ if kind == serializer::DYE_COLOR => false,
         Value::Id(id)
             if matches!(
                 kind,
@@ -2006,6 +2021,32 @@ mod tests {
     }
 
     #[test]
+    fn teleports_never_accepted_stay_capped_and_still_count_toward_the_place() {
+        use play::relative as rel;
+        let s = in_play();
+        for id in 1..=200 {
+            let p = play::Clientbound::PlayerPosition(play::PlayerPosition {
+                teleport: id,
+                position: [1.0, 0.0, 0.0],
+                delta: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+                relatives: rel::X | rel::Y | rel::Z | rel::Y_ROT | rel::X_ROT,
+            });
+            s.clientbound(&p.encode()).unwrap().unwrap();
+        }
+        assert_eq!(s.teleports.lock().unwrap().len(), MAX_PENDING_TELEPORTS);
+        // Accepting the last one applies all 200 moves of one block, the dropped ones included.
+        let mut w = Writer::new();
+        w.varint(200);
+        let (pinned, payload) = s.serverbound(0, w.data).unwrap().unwrap();
+        match play::Serverbound::decode(pinned, &payload).unwrap() {
+            play::Serverbound::AcceptTeleportation(p) => assert_eq!(p.x, 200.0),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn block_states_the_client_lacks_get_a_stand_in() {
         let s = in_play();
         let update = |state: i32| {
@@ -2627,6 +2668,33 @@ mod tests {
         }
     }
 
+    /// A cushion (new in 26.3) is not spawned for an older client, but its entity data still arrives: its colour
+    /// uses serializer 43 (`DYE_COLOR`, added in 26.3), which no older client can read ("Unknown serializer type
+    /// 43" drops the connection). The value is left out; the rest of the packet goes through.
+    #[test]
+    fn a_dye_colour_value_never_reaches_an_older_client() {
+        let data = play::Clientbound::SetEntityData(play::SetEntityData {
+            id: 5,
+            values: vec![
+                (8, serializer::DYE_COLOR, Value::Id(14)),
+                (0, serializer::BYTE, Value::Byte(0)),
+            ],
+        })
+        .encode();
+        for version in [
+            ServerVersion::V26_2,
+            ServerVersion::V1_21_11,
+            ServerVersion::V1_21_5,
+            ServerVersion::V1_20_6,
+        ] {
+            let s = ClientSession::new(version);
+            s.reading.store(to_u8(State::Play), Ordering::Release);
+            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let sent = s.clientbound(&data).unwrap().unwrap();
+            // Entity id 5, index 0 as a byte (serializer 0) set to 0, the end marker: no index 8.
+            assert!(sent.ends_with(&[5, 0, 0, 0, 0xff]), "{version:?}: {sent:?}");
+        }
+    }
     /// 1.21.2 split `boat` and `chest_boat` into one type per wood; a client through 1.21.1 knows the two
     /// types (10 and 17) and takes the wood from entity data index 11 (Boat.Type's ordinal), where the
     /// paddles and the bubble time move up by one.

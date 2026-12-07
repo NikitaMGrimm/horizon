@@ -5,9 +5,12 @@
 mod control;
 mod event_timings;
 #[cfg(test)]
+mod game_rule_sync_tests;
+#[cfg(test)]
 mod level_event_targets;
 mod mob_metadata;
 mod mob_states;
+pub(super) mod publish_message;
 mod raw_inbox;
 mod residency;
 pub(super) mod sync;
@@ -103,6 +106,9 @@ pub(super) struct LanHost {
     pub(super) states_next_entity: Option<u32>,
     /// Last tick's states of the idle mobs and items (game/network/lan_idle.rs).
     pub(super) idle_states: super::lan_idle::IdleStates,
+    /// Pearls from the players' files waiting for their chunks
+    /// (game/network/lan_ender_pearls.rs).
+    pub(super) ender_pearls: Vec<super::lan_ender_pearls::WaitingPearl>,
 }
 
 impl Game<'_> {
@@ -129,7 +135,6 @@ impl Game<'_> {
                 .add(ty.strip_prefix("minecraft:").unwrap_or(&ty), &key, n);
         }
     }
-
     /// `PlayerList.removeAll`: every player who joined leaves with the world.
     pub(super) fn award_leave_game_to_all(&mut self) {
         let Some(host) = self.lan.as_ref() else {
@@ -361,12 +366,14 @@ pub(super) fn mob_meta_sync(
     // Entity.DATA_SHARED_FLAGS_ID: on fire 0x01, sprinting 0x08 (a dashing
     // cat or ocelot), swimming 0x10 (a drowned under water,
     // `Drowned.setSwimming`), invisible 0x20 (the effect's flag) and glowing
-    // 0x40 (LivingEntity.updateGlowingStatus).
+    // 0x40 (LivingEntity.updateGlowingStatus), and a mannequin's glide 0x80
+    // (Entity.isFallFlying, which its client draws as a player's).
     let shared = i8::from(m.is_on_fire())
         | i8::from(m.extra.sprinting) << 3
         | i8::from(m.species() == Species::Drowned && m.extra.flag) << 4
         | i8::from(m.is_invisible()) << 5
-        | i8::from(m.is_currently_glowing()) << 6;
+        | i8::from(m.is_currently_glowing()) << 6
+        | i8::from(m.species() == Species::Mannequin && m.extra.fall_flying) << 7;
     if shared != 0 {
         meta.push((0, serializer::BYTE, Value::Byte(shared)));
     }
@@ -531,18 +538,22 @@ pub(super) fn mob_meta_sync(
             defaults.push((19, serializer::BYTE, Value::Byte(0)));
         }
         "minecraft:parrot" => {
+            tame_owner_meta(e.owner, meta, defaults);
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
             let flags = i8::from(e.sitting_pose) | if e.tame { 4 } else { 0 };
             if flags != 0 {
                 meta.push((18, serializer::BYTE, Value::Byte(flags)));
             }
+            defaults.push((18, serializer::BYTE, Value::Byte(0)));
         }
         "minecraft:cat" | "minecraft:wolf" => {
+            tame_owner_meta(e.owner, meta, defaults);
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
             let flags = i8::from(e.sitting_pose) | if e.tame { 4 } else { 0 };
             if flags != 0 {
                 meta.push((18, serializer::BYTE, Value::Byte(flags)));
             }
+            defaults.push((18, serializer::BYTE, Value::Byte(0)));
             let (index, registry, name) = if kind == "minecraft:cat" {
                 let v = horizon_client::mobs::tame::CAT_VARIANTS[(e.variant as usize).min(10)];
                 (20, "minecraft:cat_variant", v)
@@ -990,6 +1001,27 @@ pub(super) fn mob_meta_sync(
     }
 }
 
+/// `TamableAnimal.DATA_OWNERUUID_ID`: the owner reference follows the flags
+/// for parrots, cats and wolves and defaults to an empty optional value.
+fn tame_owner_meta(
+    owner: Option<[i32; 4]>,
+    meta: &mut Vec<(u8, i32, Value)>,
+    defaults: &mut Vec<(u8, i32, Value)>,
+) {
+    if let Some(owner) = owner {
+        meta.push((
+            19,
+            serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+            Value::OptUuid(Some(playerdata::ints_uuid(owner))),
+        ));
+    }
+    defaults.push((
+        19,
+        serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+        Value::OptUuid(None),
+    ));
+}
+
 /// AbstractVillager.DATA_UNHAPPY_COUNTER (after AgeableMob's two): the head
 /// shake of a villager saying no counts it down from 40.
 use super::villager_client::unhappy_counter;
@@ -1102,7 +1134,6 @@ impl Game<'_> {
                 [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]
             })
     }
-
     /// MinecraftServer.setRespawnData: every placed player hears a changed world spawn.
     pub(super) fn lan_broadcast_world_spawn(&self) {
         if let Some(host) = &self.lan {
@@ -1115,7 +1146,6 @@ impl Game<'_> {
             }
         }
     }
-
     /// `horizon-ctl lan ...`.
     pub(super) fn lan_control(&mut self, words: &[&str]) -> Result<Option<serde_json::Value>> {
         use serde_json::json;
@@ -1213,10 +1243,7 @@ impl Game<'_> {
         } else {
             return Err("no world of this game to open".into());
         };
-        self.system_message(Text::translate(
-            "menu.multiplayerOptions.publish.started.lan",
-            &[Text::literal(port.to_string())],
-        ));
+        self.system_message(publish_message::lan_started(i32::from(port)));
         Ok(())
     }
     pub(super) fn start_lan_hub(
@@ -1329,6 +1356,7 @@ impl Game<'_> {
             states: Default::default(),
             states_next_entity: None,
             idle_states: Default::default(),
+            ender_pearls: Vec::new(),
         });
         self.audio.capture = Some(Vec::new());
         Ok(())
@@ -1426,6 +1454,8 @@ impl Game<'_> {
             }
             let _logout = host.hub.hold_player_logout(host.hub.guests[i].uuid);
             let mut g = host.hub.guests.take_for_save(i);
+            // PlayerList.remove: their ender pearls go into their file and leave the world.
+            self.take_ender_pearls(&mut g);
             self.take_parent_vehicle(&mut g);
             self.save_guest(&mut g);
             let Some(host) = self.lan.as_mut() else {
@@ -2345,7 +2375,9 @@ impl Game<'_> {
                     if guest.placed {
                         self.award_leave_game(guest.conn, guest.uuid, &guest.name);
                     }
-                    // PlayerList.remove: the vehicle it alone rides goes too.
+                    // PlayerList.remove: their ender pearls go into their file and leave the
+                    // world, and the vehicle it alone rides goes too.
+                    self.take_ender_pearls(&mut guest);
                     self.take_parent_vehicle(&mut guest);
                     self.save_guest(&mut guest);
                     drop(logout);
@@ -2454,6 +2486,13 @@ impl Game<'_> {
                         self.run_guest_commands();
                     }
                 }
+                // handleClientTickEnd's movement reset, in packet order behind the
+                // MoveVehicle the hub queued for this drain (a rider's move of the tick).
+                HostEvent::TickEnd(conn) => {
+                    if let Some(host) = self.lan.as_mut() {
+                        host.hub.client_tick_end(conn);
+                    }
+                }
                 HostEvent::Jump { conn, from, yaw } => {
                     self.guest_jump(conn, from, yaw);
                 }
@@ -2488,6 +2527,8 @@ impl Game<'_> {
         // Last tick's tracked entities: enough for place collision and joins
         // before this tick moves anyone.
         let entities = std::mem::take(&mut host.states);
+        // What the guests' moves collide with, as last tick left it.
+        self.guest_entity_collisions(&mut host.hub.entity_colliders);
         let spawn = self.world_spawn_position();
         let events = {
             let clock_rate = self.network_clock_rate();
@@ -2516,6 +2557,13 @@ impl Game<'_> {
                 self.ui
                     .rules
                     .bool_at(horizon_client::gamerules::vanilla::ELYTRA_MOVEMENT_CHECK),
+            );
+            // Before `poll`: a player placed while the packets drain gets the
+            // rule as it is now in Login (`PlayerList.placeNewPlayer`).
+            host.hub.set_reduced_debug_info(
+                self.ui
+                    .rules
+                    .bool_at(horizon_client::gamerules::vanilla::REDUCED_DEBUG_INFO),
             );
             Self::sync_hub_mod_flags(&mut host.hub);
             let pass = self.level_pass;
@@ -2625,7 +2673,6 @@ impl Game<'_> {
         self.lan = Some(host);
         self.flush_attachment_sync();
     }
-
     /// Deliver start/stop callbacks before sounds and attachment snapshots.
     /// A callback can spawn another entity, whose pairing is part of the same
     /// operation, as a nested ChunkMap.addEntity would be in vanilla.
@@ -2644,7 +2691,6 @@ impl Game<'_> {
                 .expect("the hub is back after the tracking events");
         }
     }
-
     /// Pair late arrivals before a sound flush as well as at the end of the
     /// tick. The counter prevents taking or draining an entity's state twice.
     pub(super) fn lan_pair_joined(&mut self, host: &mut LanHost) {
@@ -2813,23 +2859,29 @@ impl Game<'_> {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            // An entity that left the level since the last tick (a snowball
-            // that hit) is dropped by the tracker below: its event goes out
-            // first, as `Level.broadcastEntityEvent` precedes the discard.
+            // Break events precede equipment updates; events of removed entities
+            // precede their discard, as in Level.broadcastEntityEvent.
             let (gone, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.lan_entity_events)
                 .into_iter()
-                .partition(|(id, ..)| !entities.iter().any(|e| e.id == *id));
+                .partition(|(id, event)| {
+                    horizon_client::mobs::item_break::equipment_break_slot(*event).is_some()
+                        || !entities.iter().any(|e| e.id == *id)
+                });
             self.lan_entity_events = later;
             for (id, event) in gone {
                 host.hub.entity_event(id, event);
             }
             host.hub.far_level(&self.save);
+            // What the guests' moves collide with (a paused tick drains here).
+            let mut colliders = std::mem::take(&mut host.hub.entity_colliders);
+            self.guest_entity_collisions(&mut colliders);
             let spawn = self.world_spawn_position();
             let events = {
                 let clock_rate = self.network_clock_rate();
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
+                host.hub.entity_colliders = colliders;
                 let mut ctx = TickCtx {
                     sea_level: self.end.locator().map_or(63, |terrain| terrain.sea_level()),
                     world: &mut self.world,
@@ -2873,6 +2925,13 @@ impl Game<'_> {
                         .rules
                         .bool_at(horizon_client::gamerules::vanilla::LIMITED_CRAFTING),
                 );
+                // `MinecraftServer.onGameRuleChanged` sends entity event 22 / 23,
+                // and `PlayerList.placeNewPlayer` puts the rule in Login.
+                host.hub.set_reduced_debug_info(
+                    self.ui
+                        .rules
+                        .bool_at(horizon_client::gamerules::vanilla::REDUCED_DEBUG_INFO),
+                );
                 // A server with several levels runs a pass for each
                 // (`tick_server`): the network is read once, before the first.
                 // Player packets may already have been drained before
@@ -2905,6 +2964,7 @@ impl Game<'_> {
                 return;
             };
             host.states = states;
+            self.lan_vehicle_effects();
         }
         if self.lan.as_ref().is_some_and(|host| !host.quiet.is_empty()) {
             self.run_quiet_commands();
@@ -2977,6 +3037,8 @@ impl Game<'_> {
         entities: &[EntityState],
         spawn: [f64; 3],
     ) {
+        // The player's stacks are built against this world's item prototypes.
+        let prototypes = self.items().component_defaults.clone();
         let Some(host) = self.lan.as_mut() else {
             return;
         };
@@ -2990,8 +3052,8 @@ impl Game<'_> {
             // PlayerList.loadPlayerData: the owner gets the world's player file,
             // everyone else their own.
             let known = match owner.filter(|o| o.uuid == g.uuid) {
-                Some(o) => playerdata::load_owner(g, &root, o.saved.take().as_deref()),
-                None => playerdata::load(g, &root),
+                Some(o) => playerdata::load_owner(g, &root, o.saved.take().as_deref(), &prototypes),
+                None => playerdata::load(g, &root, &prototypes),
             };
             // `PlayerList.placeNewPlayer`: a saved level the world no longer has is the Overworld.
             if !levels.has(&g.dimension) {
@@ -3054,6 +3116,7 @@ impl Game<'_> {
                 return;
             }
         }
+        self.mods_place_joining_player(conn);
         // A server places each player in their own level (`PlayerList.placeNewPlayer`).
         let Some(host) = self.lan.as_mut() else {
             return;
@@ -3123,8 +3186,59 @@ impl Game<'_> {
         if elsewhere && let Err(e) = self.enter_level(back) {
             log::error!("could not reopen {}: {e}", back.id());
         }
+        // PrepareSpawnTask.Ready.spawn: the ender pearls their file holds, after placeNewPlayer.
+        self.load_and_spawn_ender_pearls(conn);
     }
 
+    /// `AsyncPlayerSpawnLocationEvent`: the mods may move a joining player, whose saved place is
+    /// read, before they are placed.
+    fn mods_place_joining_player(&mut self, conn: u32) {
+        if !mod_api::__private::listened(mod_api::HookId::PlayerSpawnLocation) {
+            return;
+        }
+        let Some((uuid, name, dim, mut position, mut yaw, mut pitch)) = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guest(conn))
+            .map(|g| {
+                (
+                    g.uuid,
+                    g.name.clone(),
+                    super::Dim::from_id(&g.dimension),
+                    g.position,
+                    g.yaw,
+                    g.pitch,
+                )
+            })
+        else {
+            return;
+        };
+        let mut level = dim.level();
+        self.native_player_spawn_location(mod_api::__private::PlayerSpawnLocationCall {
+            player: uuid,
+            name: &name,
+            level: &mut level,
+            position: &mut position,
+            yaw: &mut yaw,
+            pitch: &mut pitch,
+        });
+        let Some(to) = super::Dim::from_level(level) else {
+            log::warn!("Horizon: a mod placed a joining player in a level the world does not have");
+            return;
+        };
+        if !position.iter().all(|v| v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() {
+            return;
+        }
+        if let Some(host) = self.lan.as_mut() {
+            let _ = host.hub.update_guest(conn, |g| {
+                g.position = position;
+                g.previous_position = position;
+                (g.yaw, g.pitch) = (yaw, pitch);
+                g.head_yaw = yaw;
+                g.dimension = to.id().to_owned();
+            });
+        }
+    }
     /// Level events the game queued, for the guests (`process_level_events`).
     pub(super) fn lan_record_events(&mut self, events: &[horizon_world::level::LevelEvent]) {
         if self.audio.capture.is_none() {
@@ -3174,6 +3288,13 @@ impl Game<'_> {
         // Event 16: zombie villagers play their cure sound on each client.
         if event == 16 && self.options.execution_role.is_client() {
             self.zombie_villager_cure_sound(id as u32);
+        }
+        // Event 32: a window that simulates the world itself wobbles the
+        // stand and hears its hit (ArmorStand.handleEntityEvent).
+        if event == super::armor_stands::ARMOR_STAND_HIT_EVENT
+            && self.options.execution_role.is_client()
+        {
+            self.armor_stand_hit_event(id as u32);
         }
         // Event 63: a sniffer's digging sound loop starts (ClientPacketListener.handleEntityEvent 63).
         if event == 63 && self.options.execution_role.is_client() {
@@ -3251,6 +3372,23 @@ impl Game<'_> {
         // LivingEntity.breakItem: the stack's break sound where it stands, then the crumbs.
         self.break_sound_at(stack, at);
         self.eat_particles(stack, 5);
+    }
+    /// `LivingEntity.onEquippedItemBroken` for a mob: the slot's break event to the
+    /// guests, and, in a window that is its own client, `breakItem` of the stack that
+    /// broke here — its own copy of the mob has already lost it (the clients the event
+    /// precedes still have it, `remote_equipment_break`).
+    pub(super) fn mob_equipment_broke(
+        &mut self,
+        id: u32,
+        slot: horizon_core::equipment_slot::EquipmentSlot,
+        stack: &horizon_client::items::ItemStack,
+        at: [f64; 3],
+    ) {
+        let event = horizon_client::mobs::item_break::equipment_break_event(slot);
+        self.lan_entity_event(id as i32, event, at);
+        if self.options.execution_role.is_client() {
+            self.mob_break_item(id as i32, stack, at);
+        }
     }
     /// `ServerPlayer.crit` (or `magicCrit` when `magic`): this window's
     /// emitter, and an animation for the attacker's client and observers once
@@ -3411,8 +3549,16 @@ impl Game<'_> {
                 && !dead
                 && old.and_then(|o| o.2).is_none_or(|before| time < before)
             {
-                host.hub
-                    .swing(m.id as i32, i32::from(m.swing_is_off_hand()), at, None);
+                // The packet names the hand and the animation the swing started
+                // with; the swing records the arm, so the main hand is the
+                // right one unless the mob is left-handed.
+                host.hub.swing(
+                    m.id as i32,
+                    m.swing_is_off_hand(),
+                    m.anim.swing_animation,
+                    at,
+                    None,
+                );
             }
             seen.insert(m.id, (m.hurt_time, dead, swing));
         }
@@ -3820,6 +3966,7 @@ mod tests {
             states: Default::default(),
             states_next_entity: None,
             idle_states: Default::default(),
+            ender_pearls: Vec::new(),
         });
         for (block, expected) in [
             ("minecraft:ladder", false),
@@ -4388,6 +4535,49 @@ mod tests {
             meta.contains(&(13, serializer::INT, Value::Int(2))),
             "{meta:?}"
         );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn tamable_owner_is_sent_and_can_be_cleared() {
+        let hub = meta_hub("TamableOwnerMetaTest");
+        let owner = [1, 2, 3, 4];
+        let expected = Value::OptUuid(Some(0x00000001000000020000000300000004));
+        for kind in ["minecraft:parrot", "minecraft:cat", "minecraft:wolf"] {
+            let mut mob =
+                mob_of(kind).unwrap_or_else(|| panic!("prepared mob data missing for {kind}"));
+            mob.extra.tame = true;
+            mob.extra.owner = Some(owner);
+            let metadata = |mob: &Mob| {
+                let (mut meta, mut defaults) = (Vec::new(), Vec::new());
+                super::mob_meta(mob, &hub, None, 0, &mut meta, &mut defaults);
+                (meta, defaults)
+            };
+
+            let (meta, defaults) = metadata(&mob);
+            assert!(
+                meta.contains(&(
+                    19,
+                    serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+                    expected.clone(),
+                )),
+                "{kind}: {meta:?}"
+            );
+            assert!(defaults.contains(&(
+                19,
+                serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+                Value::OptUuid(None)
+            )));
+
+            mob.extra.owner = None;
+            let (meta, defaults) = metadata(&mob);
+            assert!(meta.iter().all(|entry| entry.0 != 19), "{kind}: {meta:?}");
+            assert!(defaults.contains(&(
+                19,
+                serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+                Value::OptUuid(None)
+            )));
+        }
     }
 
     /// A mod's custom name and its visibility reach the tracking players
@@ -5264,6 +5454,7 @@ mod sources_tests {
             overlay_key(&PackOverlay {
                 conditions: &horizon_world::conditions::LoadConditions::vanilla(),
                 files,
+                hidden: &[],
             })
         };
         assert_eq!(key(&files), key(&files.clone()));
@@ -5417,10 +5608,16 @@ pub(crate) mod world_spawn_sync_tests {
             // RespawnData.of(level.dimension(), ..): the same block set from the
             // End is a changed RespawnData, sent with the End as its dimension.
             game.as_console(|game| {
-                assert!(game.run_command("execute in minecraft:the_end run setworldspawn 100 140 -20"))
+                assert!(
+                    game.run_command("execute in minecraft:the_end run setworldspawn 100 140 -20")
+                )
             });
             let sent = spawns(&rx);
-            assert_eq!(sent.len(), 1, "a spawn that only changes dimension is broadcast");
+            assert_eq!(
+                sent.len(),
+                1,
+                "a spawn that only changes dimension is broadcast"
+            );
             assert_eq!(sent[0].pos.dimension, "minecraft:the_end");
             assert_eq!(sent[0].pos.pos, [100, 140, -20]);
             game.as_console(|game| {
@@ -5658,7 +5855,7 @@ mod mob_pickup_sync_tests {
 }
 
 #[cfg(test)]
-mod mob_swing_sync_tests {
+pub(super) mod mob_swing_sync_tests {
     use super::*;
     use horizon_client::{
         first_person::SwingAnimation,
@@ -5667,14 +5864,17 @@ mod mob_swing_sync_tests {
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
     /// A server with one placed guest beside the mobs.
-    fn guest_at(game: &mut Game<'_>, at: [f64; 3]) -> mpsc::Receiver<Out> {
+    pub(in crate::game) fn guest_at(game: &mut Game<'_>, at: [f64; 3]) -> mpsc::Receiver<Out> {
         game.lan_host(
             LanSettings {
                 port: 0,
                 guest_commands: true,
                 force_game_mode: false,
             },
-            NetConfig::loopback(0, String::new(), 2),
+            NetConfig {
+                listen: false,
+                ..NetConfig::loopback(0, String::new(), 2)
+            },
             HubConfig {
                 default_game_mode: 0,
                 guest_commands: true,
@@ -5715,7 +5915,7 @@ mod mob_swing_sync_tests {
         rx
     }
 
-    fn swings(rx: &mpsc::Receiver<Out>) -> Vec<play::SwingAnimation> {
+    pub(super) fn swings(rx: &mpsc::Receiver<Out>) -> Vec<play::SwingAnimation> {
         rx.try_iter()
             .flat_map(|out| match out {
                 Out::Packet(body) => vec![body],
@@ -6023,7 +6223,9 @@ mod merchant_restock_tests {
         game.set_allow_commands(true);
         let rx = super::world_spawn_sync_tests::host_for(&mut game);
         let mut host = game.lan.take().unwrap();
-        host.hub.guests.update(0, |guest| guest.dimension = "minecraft:overworld".into());
+        host.hub
+            .guests
+            .update(0, |guest| guest.dimension = "minecraft:overworld".into());
         game.lan = Some(host);
         assert!(game.run_command(concat!(
             "summon villager 0.5 80 2.5 {NoAI:1b,Silent:1b,Xp:20,",
@@ -6077,9 +6279,13 @@ mod merchant_restock_tests {
         live.offers[0].uses = 0;
         live.offers[0].demand = 12;
         game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
-            guest.effects.add(horizon_client::effects::EffectInstance::new(
-                "hero_of_the_village", 1000, 0,
-            ));
+            guest
+                .effects
+                .add(horizon_client::effects::EffectInstance::new(
+                    "hero_of_the_village",
+                    1000,
+                    0,
+                ));
         });
         game.merchant_restocked(id);
         let restocked = offers();
@@ -6215,6 +6421,7 @@ mod merchant_packet_tests {
                 states: Default::default(),
                 states_next_entity: None,
                 idle_states: Default::default(),
+                ender_pearls: Vec::new(),
             });
 
             use crate::game::trading::MerchantState;
@@ -6429,6 +6636,48 @@ mod merchant_packet_tests {
             let content = contents.last().expect("level-up take sends contents");
             assert_eq!(content.items[0].as_ref().unwrap().count, 4);
             assert_eq!(content.carried.as_ref().unwrap().count, 3);
+        });
+    }
+}
+
+#[cfg(test)]
+mod spawn_location_hook_tests {
+    use mod_api::{Hooks, ModEntry, PlayerSpawnLocationEvent, ServerHost};
+
+    /// Places every joining player at `1, 70, 2` facing 90 degrees.
+    struct Lobby;
+    #[mod_api::__subscriptions]
+    impl Hooks for Lobby {
+        fn player_spawn_location(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut PlayerSpawnLocationEvent<'_>,
+        ) {
+            *event.position = [1.0, 70.0, 2.0];
+            event.yaw = 90.0;
+        }
+    }
+
+    /// A listener's position and look are what the joining guest is placed with, and the level
+    /// they were in stays.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_moves_a_joining_player_before_placement() {
+        let mods: mod_api::Mods = vec![ModEntry::new("lobby", Box::new(Lobby))].into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                game.mods_place_joining_player(13);
+                let g = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
+                assert_eq!(g.position, [1.0, 70.0, 2.0]);
+                assert_eq!(g.yaw, 90.0);
+                assert_eq!(g.dimension, "minecraft:overworld");
+                let other = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                assert_eq!(
+                    other.position,
+                    [3.0, 64.0, 5.0],
+                    "another guest is not moved"
+                );
+            });
         });
     }
 }

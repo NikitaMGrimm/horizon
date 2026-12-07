@@ -90,20 +90,20 @@ fn adjacent_manifests(executable: &Path) -> Vec<horizon_mod_package::Manifest> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|entry| {
-            match horizon_mod_package::packages::read_native(&entry.path()) {
+        .filter_map(
+            |entry| match horizon_mod_package::packages::read_native(&entry.path()) {
                 Ok(package) => Some(package.manifest),
                 Err(why) => {
                     log::warn!("native package {}: not read: {why}", entry.path().display());
                     None
                 }
-            }
-        })
+            },
+        )
         .collect()
 }
 
 impl Game<'_> {
-    fn title_state(&self) -> TitleState {
+    pub(in crate::game) fn title_state(&self) -> TitleState {
         if self.screen != Screen::Playing {
             return TitleState::Elsewhere;
         }

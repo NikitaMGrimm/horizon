@@ -98,8 +98,16 @@ impl Game<'_> {
             (path, outcome)
         });
         // The renderer's offer can change while the game runs (Vulkan's formats follow desktop
-        // HDR and the window's output), and the frame with it.
-        let request = shader_packs::picked_pack_shape(&self.settings).frame();
+        // HDR and the window's output), and the frame with it. The pick's shape is read as often
+        // as `resolve_path` looks: reading it scans every pack.
+        let request = if picked.is_empty() {
+            shader_packs::PickedPack::default()
+        } else {
+            let settings = &self.settings;
+            self.native_shaders
+                .shape(outcome, || shader_packs::picked_pack_shape(settings))
+        }
+        .frame();
         let wanted = self
             .renderer
             .as_ref()
@@ -171,18 +179,21 @@ impl Game<'_> {
                 s.biome_blend,
                 s.smooth_lighting,
                 s.cutout_leaves,
+                s.better_grass_mode(),
                 s.horizon.opaque_ice,
                 leaf_culling,
             ) != (
                 st.biome_blend,
                 st.smooth_lighting,
                 st.cutout_leaves,
+                st.better_grass_mode,
                 st.opaque_ice,
                 st.leaf_culling,
             );
         self.streaming.biome_blend = self.settings.biome_blend;
         self.streaming.smooth_lighting = self.settings.smooth_lighting;
         self.streaming.cutout_leaves = self.settings.cutout_leaves;
+        self.streaming.better_grass_mode = self.settings.better_grass_mode();
         self.streaming.opaque_ice = self.settings.horizon.opaque_ice;
         self.streaming.leaf_culling = leaf_culling;
         if reload {
@@ -265,6 +276,8 @@ impl Game<'_> {
         self.map_patches.clear();
         self.text_patches.get_mut().clear();
         self.kept_block_entities.get_mut().clear();
+        // Mods' dynamic textures keep their names: only their pixels go up again.
+        self.dynamic_textures.forget_uploads();
         horizon_client::ui_theme::reset_atlas();
     }
 
@@ -306,8 +319,7 @@ impl Game<'_> {
     /// discarded, then every loaded section is rebuilt.
     pub(super) fn all_sections_changed(&mut self) {
         self.clear_lod();
-        self.streaming
-            .free(std::mem::take(&mut self.pending_uploads));
+        self.streaming.free(self.pending_uploads.take_all());
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.clear_sections(self.world.layout());
         }

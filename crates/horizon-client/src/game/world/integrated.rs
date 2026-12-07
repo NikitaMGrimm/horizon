@@ -269,6 +269,7 @@ impl Integrated {
         self.call(move |g| {
             if let Some(host) = g.lan.as_mut() {
                 host.hub.ops.remove(&uuid);
+                host.hub.split_players.remove(&uuid);
             }
         });
     }
@@ -284,6 +285,7 @@ impl Integrated {
                 let owner = host.owner.as_ref()?.uuid;
                 let level = host.hub.ops.get(&owner).copied().unwrap_or(0);
                 host.hub.ops.insert(uuid, level);
+                host.hub.split_players.insert(uuid);
                 host.hub.lan.connect_local().ok()
             })
             .flatten();
@@ -920,8 +922,12 @@ impl Game<'_> {
                 }
                 was_paused = paused;
                 if paused {
-                    // Only the connections run.
+                    // IntegratedServer.tickPaused: only the connections run,
+                    // then every player counts Time with World Open.
                     self.tick_server_measured(true)?;
+                    if !export_clock {
+                        self.award_paused_world_time();
+                    }
                 } else {
                     self.follow_distances(flags);
                     let cpu = horizon_client::spans::thread_cpu();
@@ -1093,7 +1099,7 @@ impl Game<'_> {
         };
         startup::time("server.lan_host", || self.lan_host(settings, net, config))?;
         let commands = self.allow_commands();
-        let pipe = {
+        {
             let host = self
                 .lan
                 .as_mut()
@@ -1106,8 +1112,7 @@ impl Game<'_> {
                 uuid: owner,
                 saved: Some(saved),
             });
-            host.hub.lan.connect_local()?
-        };
+        }
         self.serving = Some(Serving {
             flags: flags.clone(),
             tasks,
@@ -1121,6 +1126,15 @@ impl Game<'_> {
         view.start(Stage::LoadInitialChunks, 0);
         startup::time("server.prepare_levels", || self.prepare_levels())?;
         view.finish(Stage::LoadInitialChunks);
+        // The local login timer starts with the connection. Don't start it while
+        // saved tickets are still loading and the client has no pipe to use.
+        let pipe = self
+            .lan
+            .as_ref()
+            .ok_or("the integrated server did not start")?
+            .hub
+            .lan
+            .connect_local()?;
         let _ = ready.send(Ok((pipe, self.level.name.clone())));
         startup::time("server.settle_spawn", || self.settle_spawn())
     }
