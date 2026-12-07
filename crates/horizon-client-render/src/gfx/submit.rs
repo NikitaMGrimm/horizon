@@ -95,11 +95,13 @@ impl Queue {
                 for Sent { job, first, device } in job_rx {
                     let device = device.as_ref();
                     // What goes ahead of the frame is submitted on its own, so the frame running
-                    // out of video memory does not take it along.
-                    let ((), ahead) = out_of_memory(device, || {
-                        if let Some(first) = first {
+                    // out of video memory does not take it along. Skip the error scope when no
+                    // copies were staged ahead of the frame (steady-state frames).
+                    let ahead = first.and_then(|first| {
+                        out_of_memory(device, || {
                             queue.submit([first]);
-                        }
+                        })
+                        .1
                     });
                     let (commands, lost) = out_of_memory(device, || job.encoder.finish());
                     // Given up where finishing it ran out of video memory (#13624), as its

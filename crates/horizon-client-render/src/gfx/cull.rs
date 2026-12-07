@@ -865,11 +865,13 @@ impl Cull {
             )
             .then_some(depth_test)
     }
-    /// Where the device can run the test, if it can: compute Hi-Z on Vulkan,
-    /// Metal and DirectX 12 when compute + `R32Float` storage + depth texture
-    /// reads are supported; otherwise raster fallback (`Early` on Vulkan/GL with
-    /// early depth tests, `InShader` on Metal/DX12/Adreno). All paths require
-    /// `INDIRECT_FIRST_INSTANCE` for phase 2's indirect draws.
+    /// Where the device can run the test, if it can: forced early-Z box rasterization
+    /// (`Early`) on Vulkan/GL adapters with hardware `SHADER_EARLY_DEPTH_TEST` (tests exact
+    /// 3D box silhouettes inside phase 1's render pass at ZCULL rate with no pass split or
+    /// Hi-Z downsample); compute Hi-Z (`Compute`) on backends without forced early depth
+    /// tests (Metal, DX12, Adreno) when compute + `R32Float` storage + depth texture reads
+    /// are supported; otherwise `InShader`. All paths require `INDIRECT_FIRST_INSTANCE` for
+    /// phase 2's indirect draws.
     pub fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<DepthTest> {
         if !device
             .features()
@@ -877,10 +879,14 @@ impl Cull {
         {
             return None;
         }
+        let raster = Self::supported_raster(adapter, device);
+        if raster == Some(DepthTest::Early) {
+            return raster;
+        }
         if compute_hiz_supported(adapter, device) {
             return Some(DepthTest::Compute);
         }
-        Self::supported_raster(adapter, device)
+        raster
     }
     /// Builds an occlusion culler trying `primary` first, and when `primary` is
     /// [`DepthTest::Compute`] and compute or Hi-Z setup fails, falling back to
@@ -2403,7 +2409,7 @@ struct Rect {
         assert_eq!(fallback.depth_test, raster);
         assert!(fallback.hiz_read_layout().is_none());
 
-        // Without OOM, Compute remains the primary choice.
+        // Without OOM, Compute remains selectable explicitly via Cull::pick.
         let compute = Cull::pick(
             &adapter,
             &device,
@@ -2413,5 +2419,30 @@ struct Rect {
         .expect("Cull::pick(Compute) must succeed on qualifying adapter");
         assert_eq!(compute.depth_test, DepthTest::Compute);
         assert!(compute.hiz_read_layout().is_some());
+    }
+
+    #[test]
+    fn supported_prefers_hardware_early_depth_over_compute_hiz() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+            return;
+        };
+        let features = (adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE)
+            | Cull::features(&adapter);
+        if !features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
+            eprintln!("skipped: adapter lacks INDIRECT_FIRST_INSTANCE");
+            return;
+        }
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                ..Default::default()
+            }))
+            .expect("GPU test device creation failed");
+        if Cull::supported_raster(&adapter, &device) == Some(DepthTest::Early) {
+            assert_eq!(Cull::supported(&adapter, &device), Some(DepthTest::Early));
+        } else if compute_hiz_supported(&adapter, &device) {
+            assert_eq!(Cull::supported(&adapter, &device), Some(DepthTest::Compute));
+        }
     }
 }
