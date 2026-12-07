@@ -86,7 +86,8 @@ WINDOWS_WASM_CHECK = {".github/workflows/ci.yml", "tools/ci/rust_changes.py", "t
 
 
 def needs_windows_wasm_cache(paths):
-    return any(path in WINDOWS_WASM_CHECK or path.startswith(("crates/horizon-mod-wasm/", ".cargo/"))
+    return any(path in WINDOWS_WASM_CHECK or path.startswith(("crates/horizon-mod-wasm/",
+                                                             "crates/horizon-chunk-store/", ".cargo/"))
                for path in paths)
 
 

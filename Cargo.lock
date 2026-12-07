@@ -1829,6 +1829,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-chunk-store"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "horizon-client"
 version = "0.1.0"
 dependencies = [
