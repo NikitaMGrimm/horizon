@@ -142,7 +142,19 @@ fn conversion_journal_refuses_biome_region_adoption() {
         Action::None
     );
     assert!(
-        matches!(&f.title.mode, Mode::Error { message, .. } if message.contains("re-run the conversion"))
+        matches!(&f.title.mode, Mode::Error { message, return_to, .. }
+        if message.starts_with(
+            lang::get("horizon.biome_regions.save_failed")
+                .split("%s")
+                .next()
+                .unwrap_or_default()
+        ) && (!lang::has("horizon.biome_regions.save_failed")
+            || message.contains("re-run the conversion"))
+            && matches!(&**return_to, Mode::AdoptBiomeRegions { .. }))
     );
+    let err = crate::save::biome_regions::choose(&world_dir, false, true)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("re-run the conversion"), "{err}");
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
