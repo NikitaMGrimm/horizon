@@ -515,34 +515,53 @@ impl Launcher {
                                     since
                                         .and_then(|since| backend::crash_report_since(&home, since))
                                 });
-                            let switched = if native_crash && report.is_none() {
-                                self.switched_after_start_crash()
+                            let start_crash = if native_crash && report.is_none() {
+                                self.start_crash_action()
                             } else {
                                 None
                             };
                             // The game may have changed its graphics settings, or the launcher
                             // just did: the instance's notice is read again.
                             self.api_notice.replace(None);
-                            if let Some((crashed, api)) = switched {
-                                let line = format!(
-                                    "Horizon launcher: the {crashed} renderer crashed while starting in {}, so graphicsApi was switched from auto to {api}",
-                                    home.display()
-                                );
-                                // Windows only, as the record and the notice are.
-                                if std::env::consts::OS == "windows" {
-                                    eprintln!("{line}");
-                                    console_page::keep_line(
-                                        &mut self.prepare_log,
-                                        &mut self.log_revision,
-                                        line,
-                                    );
-                                }
-                                self.client_error = Some(trf(
-                                    "Horizon's {crashed} renderer crashed while starting on this \
-                                     graphics card, so the game now uses {api}. Press Play to \
-                                     start it again. Video Settings > Graphics API switches back.",
-                                    &[("crashed", crashed), ("api", api)],
-                                ));
+                            if let Some(action) = start_crash {
+                                self.client_error = Some(match action {
+                                    backend::StartCrashAction::Switched { crashed, api_label } => {
+                                        let line = format!(
+                                            "Horizon launcher: the {crashed} renderer crashed while starting in {}, so graphicsApi was switched from auto to {api_label}",
+                                            home.display()
+                                        );
+                                        // Windows only, as the record and the notice are.
+                                        if std::env::consts::OS == "windows" {
+                                            eprintln!("{line}");
+                                            console_page::keep_line(
+                                                &mut self.prepare_log,
+                                                &mut self.log_revision,
+                                                line,
+                                            );
+                                        }
+                                        trf(
+                                            "Horizon's {crashed} renderer crashed while starting on this \
+                                             graphics card, so the game now uses {api}. Press Play to \
+                                             start it again. Video Settings > Graphics API switches back.",
+                                            &[("crashed", crashed), ("api", api_label)],
+                                        )
+                                    }
+                                    backend::StartCrashAction::Manual {
+                                        crashed,
+                                        fallback_key,
+                                        fallback_label,
+                                    } => trf(
+                                        "Horizon's {crashed} renderer crashed while starting on this \
+                                         graphics card. {crashed} was kept because it is set in your \
+                                         graphics settings; change graphicsApi:{fallback_key} (or \
+                                         graphicsApi:auto) in horizon-graphics.txt to use {fallback_label}.",
+                                        &[
+                                            ("crashed", crashed),
+                                            ("fallback_key", fallback_key),
+                                            ("fallback_label", fallback_label),
+                                        ],
+                                    ),
+                                });
                             } else if error.is_some() || report.is_some() {
                                 let summary = report
                                     .as_ref()

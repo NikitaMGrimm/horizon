@@ -2880,6 +2880,52 @@ pub fn start_crash_fallback(crashed: StartCrash, os: &str) -> Option<(&'static s
     }
 }
 
+/// What the launcher tells the player after a native crash at the renderer's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartCrashAction {
+    /// `graphicsApi` was `auto` (or unset) and has been switched to `api_label`.
+    Switched {
+        crashed: &'static str,
+        api_label: &'static str,
+    },
+    /// The player explicitly chose the crashed API, so settings were left untouched;
+    /// `fallback_key` and `fallback_label` tell them what to switch to.
+    Manual {
+        crashed: &'static str,
+        fallback_key: &'static str,
+        fallback_label: &'static str,
+    },
+}
+
+/// Resolves a renderer start crash in `lines` on `os`: switches `run_home` (and `game_home` when
+/// also on Auto) to the fallback API, or reports [`StartCrashAction::Manual`] when the player
+/// explicitly chose the crashed API.
+pub fn start_crash_action<S: AsRef<str>>(
+    lines: impl IntoIterator<Item = S>,
+    os: &str,
+    run_home: &Path,
+    game_home: &Path,
+    build: &str,
+) -> Option<StartCrashAction> {
+    let crashed = renderer_start_crash(lines)?;
+    let (api, label) = start_crash_fallback(crashed, os)?;
+    match switch_after_start_crash(run_home, game_home, api, build) {
+        Ok(true) => Some(StartCrashAction::Switched {
+            crashed: crashed.label(),
+            api_label: label,
+        }),
+        Ok(false) => Some(StartCrashAction::Manual {
+            crashed: crashed.label(),
+            fallback_key: api,
+            fallback_label: label,
+        }),
+        Err(e) => {
+            eprintln!("Horizon launcher: could not switch to {label}: {e}");
+            None
+        }
+    }
+}
+
 /// Whether a game's exit can be a native crash in a graphics driver. On Windows, an NTSTATUS error
 /// code such as 0xC0000005; Stop's `TerminateProcess` leaves exit code 1. On Unix, a signal other
 /// than the SIGKILL Stop sends to the game's group or the SIGTERM and SIGINT of a shutdown; or
@@ -6229,6 +6275,48 @@ pub fn {f}("
         // The next crash (OpenGL had no GPU either and Vulkan ran again) leaves it: no loop.
         assert_eq!(switch_from_auto(&home, api), Ok(false));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn start_crash_action_guides_players_who_chose_their_own_api() {
+        let root =
+            std::env::temp_dir().join(format!("horizon-manual-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let log = [
+            "Horizon renderer: Intel(R) HD Graphics 4000 (Gl, IntegratedGpu)",
+            "Horizon renderer: creating the pipelines",
+        ];
+
+        // Manual graphicsApi:opengl keeps the setting and returns Manual guidance.
+        fs::write(root.join(GRAPHICS_FILE), "graphicsApi:opengl\n").unwrap();
+        assert_eq!(
+            start_crash_action(&log, "windows", &root, &root, ""),
+            Some(StartCrashAction::Manual {
+                crashed: "OpenGL",
+                fallback_key: "dx12",
+                fallback_label: "DirectX 12",
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:opengl\n"
+        );
+
+        // Auto switches to DirectX 12 and returns Switched.
+        fs::write(root.join(GRAPHICS_FILE), "graphicsApi:auto\n").unwrap();
+        assert_eq!(
+            start_crash_action(&log, "windows", &root, &root, ""),
+            Some(StartCrashAction::Switched {
+                crashed: "OpenGL",
+                api_label: "DirectX 12",
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:dx12\n"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
