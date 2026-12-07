@@ -51,7 +51,8 @@ nibble, or `3` and 4096 combined bytes. Unlit chunks omit light.
 
 After the sections come the block ticks and then the fluid ticks. Each list starts with its varint count.
 Each tick has a varint type ID, four `i32`s (absolute X, Y, Z, delay), and an `i8` priority. Then a `u32`
-byte length and the vanilla named NBT from `save::encode_rest_saved`. That tag has no heightmaps or tick
+byte length and the vanilla named NBT from `BlockEntityCache::encode_rest_saved` (the same bytes as
+`save::encode_rest_saved`). That tag has no heightmaps or tick
 lists and an empty `sections` list. It can be read without decoding the sections or opening the ID tables.
 Decoding a full chunk requires the current Minecraft `DataVersion` and matching positions in the rest tag.
 The NBT `yPos` is the first section in build height, which need not be the first resident section.

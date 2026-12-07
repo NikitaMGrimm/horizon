@@ -1,4 +1,4 @@
-//! Lazy cache of block entity tags for repeated saves in one dimension.
+//! Lazy cache of block entity tags for repeated saves.
 //!
 //! A saved block entity is a function of the live block entity, its block's
 //! name, its `CustomName`, and the source NBT it was loaded with. The live
@@ -113,7 +113,9 @@ impl Shard {
     }
 }
 
-/// Cached serialization for revisions from a single dimension's block entity store.
+/// Cached serialization of block entities by position and revision. Revisions must
+/// come from `BlockEntities::revision`, a process-wide counter that never repeats a
+/// value, not be made by hand: a repeated revision returns a tag saved for older contents.
 pub struct BlockEntityCache {
     shards: [Mutex<Shard>; SHARDS],
     shard_bytes: usize,

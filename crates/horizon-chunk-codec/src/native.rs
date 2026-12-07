@@ -21,8 +21,10 @@ const TAIL_FIELD: usize = 22;
 const MIN_TICK_BYTES: usize = 18;
 const MAX_TICKS: usize = 1 << 20;
 
-/// A codec bound to one dimension and its block entity store, block and biome tables, and shape.
+/// A codec bound to one dimension's block and biome tables and shape.
 /// Reuse it within that context; create another when any of those change.
+/// Share one codec per dimension: `encode_chunk` takes `&self`, and its block entity cache
+/// (up to 64 MiB) only saves work across saves made through the same codec.
 pub struct ChunkCodec<'a> {
     context: BackendContext<'a>,
     codec: Codec,
