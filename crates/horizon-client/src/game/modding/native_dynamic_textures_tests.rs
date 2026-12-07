@@ -86,12 +86,9 @@ fn title_previews_an_owned_skin_with_both_models_and_outer_layers() {
                     .player_skin(&skin, model, view)
                     .unwrap();
                 let pixels = render_hud(&batch, &game.gui.atlas, SIZE).expect("player skin draw");
-                assert!(pixels.chunks_exact(4).any(|p| p[1] > 80 && p[0] == 0));
-                assert!(
-                    pixels
-                        .chunks_exact(4)
-                        .any(|p| p[0] > 80 && p[2] > 80 && p[1] == 0)
-                );
+                let colors = pixels.as_chunks::<4>().0;
+                assert!(colors.iter().any(|p| p[1] > 80 && p[0] == 0));
+                assert!(colors.iter().any(|p| p[0] > 80 && p[2] > 80 && p[1] == 0));
                 assert_eq!(pixel(&pixels, 32, 58), BLACK, "box clipping");
                 pixels
             };
