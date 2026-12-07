@@ -209,6 +209,12 @@ pub fn unmet(requires: &[Requirement], ctx: GateCtx) -> Option<Requirement> {
     })
 }
 
+/// Whether built-in effects run on this frame: a real world frame. A frame that frame
+/// generation made carries its real frame's effects already, and the title screen has no world.
+pub fn runs(real: bool, title: bool, gui_only: bool) -> bool {
+    real && !title && !gui_only
+}
+
 /// Bloom's values for this configuration.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BloomConfig {
@@ -311,6 +317,15 @@ mod tests {
                 assert!(s.step > 0.0);
             }
         }
+    }
+
+    #[test]
+    fn effects_run_on_real_world_frames_only() {
+        assert!(runs(true, false, false));
+        // A frame generation made frame already carries its real frame's effects.
+        assert!(!runs(false, false, false));
+        assert!(!runs(true, true, false));
+        assert!(!runs(true, false, true));
     }
 
     #[test]
