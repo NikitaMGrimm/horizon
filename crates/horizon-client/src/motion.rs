@@ -58,6 +58,23 @@ pub fn native_living_jump(context: &LoopContext, entity: u32, kind: &str) {
     crate::native_client_hooks::living_jump(context, entity, kind);
 }
 
+/// A living entity jumped (`LivingEvent.LivingJumpEvent`), with its post-write jump velocity.
+#[inline(never)]
+pub fn native_living_jump_velocity(
+    context: &LoopContext,
+    entity: u32,
+    kind: &str,
+    velocity: [f64; 3],
+) {
+    crate::native_client_hooks::living_jump_velocity(context, entity, kind, velocity);
+}
+
+/// Notify both `living_jump` and `living_jump_velocity` after a living entity writes its jump velocity.
+pub(crate) fn fire_living_jump(context: &LoopContext, entity: u32, kind: &str, velocity: Vec3) {
+    native_living_jump(context, entity, kind);
+    native_living_jump_velocity(context, entity, kind, [velocity.x, velocity.y, velocity.z]);
+}
+
 /// A living entity's jump power is about to be used (beyond NeoForge: there is no counterpart).
 /// Mods may change it. Fires on replayed ticks too, so a listener must be a pure function of its inputs.
 #[inline(never)]
@@ -152,7 +169,8 @@ pub mod ladder;
 pub mod surface;
 pub use fluids::{
     BubbleColumn, FluidResources, FluidTags, LAVA, PlayerFluids, RiddenBoat, WATER,
-    bubble_column_at, bubble_column_push, bubble_column_push_over, bubble_column_surfaces,
+    bubble_column_at, bubble_column_at_fluids, bubble_column_push, bubble_column_push_over,
+    bubble_column_surfaces,
 };
 pub(crate) use surface::ModBlockFactors;
 pub use surface::{
@@ -553,6 +571,9 @@ pub struct PlayerMotion {
     pub leather_boots: bool,
     /// An armor piece in `#freeze_immune_wearables` (`LivingEntity.canFreeze`).
     pub freeze_immune: bool,
+    /// `LivingEntity.canBreatheUnderwater`: `minecraft:player` in the world's
+    /// `#can_breathe_under_water`, which only a data pack puts it in.
+    pub breathes_under_water: bool,
     /// A worn enchantment's `damage_immunity` to `#burn_from_stepping` (frost walker).
     pub burn_from_stepping_immune: bool,
     /// `Entity.oldPosition`: where this tick started.
@@ -2422,10 +2443,11 @@ impl MotionWorld<'_, '_, '_> {
     pub fn jump_from_ground(&mut self) -> Result<()> {
         living_motion::jump_from_ground(self)?;
         if !self.player.replaying {
-            native_living_jump(
+            fire_living_jump(
                 self.loop_context,
                 self.player.entity_id as u32,
                 "minecraft:player",
+                self.player.velocity,
             );
         }
         self.player

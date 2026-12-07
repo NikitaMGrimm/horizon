@@ -21,7 +21,19 @@ impl Game<'_> {
         conn: u32,
         f: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, TurnRefused> {
-        let swap = self.enter_guest_at(gi, conn, self.dim)?;
+        self.as_guest_at_from(gi, conn, self.dim, f)
+    }
+
+    /// `as_guest_at` after the caller put the guest's level in place: the outer body is still
+    /// in `outer_dimension`, as for `enter_guest_in_dimension`.
+    fn as_guest_at_from<R>(
+        &mut self,
+        gi: usize,
+        conn: u32,
+        outer_dimension: Dim,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Result<R, TurnRefused> {
+        let swap = self.enter_guest_at(gi, conn, outer_dimension)?;
         // The mod calls this turn makes are this player's, for an event trace that follows them.
         let _turn = crate::game::native_profile_session::turn(self.lan_acting_uuid);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -61,15 +73,29 @@ impl Game<'_> {
         conn: u32,
         f: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
+        self.as_guest_messaged_from(conn, self.dim, f)
+    }
+
+    /// `as_guest_messaged` after the caller put the guest's level in place: the outer body is
+    /// still in `outer_dimension` (`for_player`'s order).
+    pub(in crate::game) fn as_guest_messaged_from<R>(
+        &mut self,
+        conn: u32,
+        outer_dimension: Dim,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
         // The outer capture comes back even when `f` panics (a native callback can), so later
         // feedback isn't trapped in this guest's capture. What the guest was already told still
         // reaches them before the panic goes on, after `as_guest` has restored the swap.
-        let (result, lines) = self.as_guest(conn, |game| {
-            let outer = game.chat_capture.replace(Vec::new());
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(game)));
-            let lines = std::mem::replace(&mut game.chat_capture, outer).unwrap_or_default();
-            (result, lines)
-        })?;
+        let gi = self.guest_index(conn)?;
+        let (result, lines) = self
+            .as_guest_at_from(gi, conn, outer_dimension, |game| {
+                let outer = game.chat_capture.replace(Vec::new());
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(game)));
+                let lines = std::mem::replace(&mut game.chat_capture, outer).unwrap_or_default();
+                (result, lines)
+            })
+            .ok()?;
         if let Some(host) = self.lan.as_ref() {
             for line in lines {
                 host.hub.send_to(
@@ -374,6 +400,9 @@ impl Game<'_> {
         let last_inventory = std::mem::replace(&mut self.adv.last_inventory, play.last_inventory);
         let levitation = std::mem::replace(&mut self.adv.levitation, play.levitation);
         let marks = std::mem::replace(&mut self.adv.marks, std::mem::take(&mut play.marks));
+        // `ServerPlayer.readAdditionalSaveData`: the Nether entry and the last blast's
+        // impact come back from the guest's file on their first turn.
+        self.adv.marks.restore(self.level.player_extra.as_ref());
         let death_cause = std::mem::replace(&mut self.ui.death_cause, play.death_cause.take());
         let [x, y, z] = g.known_movement;
         let known_movement = std::mem::replace(&mut self.known_movement, Vec3::new(x, y, z));
@@ -393,7 +422,7 @@ impl Game<'_> {
         let entity_events = std::mem::take(&mut self.guest_entity_events);
         let cooldown_events = std::mem::take(&mut self.guest_cooldowns);
         let player_sounds = std::mem::take(&mut self.guest_player_sounds);
-        let block_sounds = std::mem::take(&mut self.guest_block_sounds);
+        let level_sounds = std::mem::take(&mut self.guest_level_sounds);
         let equipment_breaks = std::mem::take(&mut self.guest_equipment_breaks);
         let swings = self.swings_started;
         let projectiles = self.creatures.projectiles.len();
@@ -493,7 +522,7 @@ impl Game<'_> {
             modifiers,
             cooldown_events,
             player_sounds,
-            block_sounds,
+            level_sounds,
             combat: host_combat,
             building_boxes,
         })
@@ -635,7 +664,7 @@ impl Game<'_> {
             modifiers,
             cooldown_events,
             player_sounds,
-            block_sounds,
+            level_sounds,
         } = swap;
         // `ServerPlayer.permissions()` back to the host's after the turn.
         self.ui.registries.permission = permission;
@@ -695,11 +724,12 @@ impl Game<'_> {
             let sound = LevelSound::new(&name, at, volume, pitch).in_source(SoundSource::Players);
             self.send_level_sound(sound, Some(conn));
         }
-        // Block-source sounds exclude the acting player, like player sounds.
-        for (name, at, volume, pitch) in
-            std::mem::replace(&mut self.guest_block_sounds, block_sounds)
+        // `Level.playSound(player, …)` excludes the acting player too, in the
+        // source its caller named.
+        for (name, at, volume, pitch, source) in
+            std::mem::replace(&mut self.guest_level_sounds, level_sounds)
         {
-            let sound = LevelSound::new(&name, at, volume, pitch).in_source(SoundSource::Blocks);
+            let sound = LevelSound::new(&name, at, volume, pitch).in_source(source);
             self.send_level_sound(sound, Some(conn));
         }
         let outgoing = std::mem::replace(&mut self.guest_packets, packets);
@@ -814,6 +844,9 @@ impl Game<'_> {
         let new_mode = self.mode_id();
         let turn_previous = std::mem::replace(&mut self.previous_mode, outer_previous);
         let turn_abilities = std::mem::replace(&mut self.acting_abilities, outer_abilities);
+        // `ServerPlayer.addAdditionalSaveData`: the guest's saved compound, which every save
+        // of the guest writes from, carries the marks as the turn left them.
+        self.adv.marks.store(&mut self.level.player_extra);
         let Some(host) = self.lan.as_mut() else {
             unreachable!("LanHost dropped inside a guest turn; closes are deferred");
         };

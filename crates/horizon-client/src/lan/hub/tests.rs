@@ -7,11 +7,14 @@ mod effect_meta_tests;
 #[path = "far_tests.rs"]
 mod far_tests;
 mod glide_motion_tests;
+mod gravity_floating_tests;
 mod ground_claim_tests;
 mod impulse_grace_tests;
 mod live_player_limit_tests;
 mod main_hand_tests;
+mod may_fly_float_tests;
 mod menu_sync_tests;
+mod move_obstacle_tests;
 mod ordered_inbox_tests;
 mod pending_move_bound_tests;
 mod pending_move_scope_tests;
@@ -485,6 +488,17 @@ fn hub_with_a_guest() -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
     hub_with_sync(sync)
 }
 
+/// ServerPlayer.createCommonSpawnInfo: the Login, Respawn and level-change packets carry the
+/// player's previous game mode, so F3+N leaves spectator for it on the client (#20711).
+#[test]
+fn spawn_info_carries_the_previous_game_mode() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    assert_eq!(hub.spawn_info(0, 0, 63).previous_game_type, None);
+    hub.guests.update(0, |g| g.change_game_mode(3));
+    let info = hub.spawn_info(0, 0, 63);
+    assert_eq!((info.game_type, info.previous_game_type), (3, Some(0)));
+}
+
 #[test]
 fn modprofile_guest_tree_survives_refresh_with_permissions() {
     for level in 0..=4 {
@@ -778,6 +792,19 @@ fn add_alice(hub: &mut Hub) -> std::sync::mpsc::Receiver<crate::lan::Out> {
     alice.dimension = "minecraft:overworld".into();
     hub.guests.push(alice);
     rx
+}
+
+/// handleUseItem's turn: the yaw is wrapped, the pitch wrapped and clamped to 90 degrees, and a
+/// value that isn't finite leaves the old one (Entity.setYRot/setXRot).
+#[test]
+fn a_use_item_turn_is_wrapped_and_drops_values_that_are_not_finite() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.snap_rotation(0, Some((540.0, 135.0)));
+    assert_eq!((hub.guests[0].yaw, hub.guests[0].pitch), (-180.0, 90.0));
+    hub.snap_rotation(0, Some((f32::NAN, -100.0)));
+    assert_eq!((hub.guests[0].yaw, hub.guests[0].pitch), (-180.0, -90.0));
+    hub.snap_rotation(0, Some((30.0, f32::INFINITY)));
+    assert_eq!((hub.guests[0].yaw, hub.guests[0].pitch), (30.0, -90.0));
 }
 
 /// A mod's list name is kept by UUID and goes to every client that has the player's Tab entry, and
@@ -2304,6 +2331,85 @@ fn an_effect_synced_after_its_command_is_sent_once_at_its_full_duration() {
     assert_eq!(sent_durations(&rx), vec![599]);
 }
 
+/// A horse's Levitation and Slow Falling reach the player riding it, whose client moves the
+/// horse by them: `ServerPlayer.startRiding` sends each effect unblended, `tickEffects`'
+/// `onEffectUpdated` refreshes one at 600 ticks left and `addEffect` a changed one
+/// (`sendEffectToPassengers`), `onEffectsRemoved` takes one away and `ServerPlayer.removeVehicle`
+/// takes the rest as the player gets off (#20814).
+#[test]
+fn a_ridden_mobs_effects_go_to_its_rider_from_mounting_to_dismounting() {
+    let mut sync = SyncData::empty();
+    sync.builtin.registries.insert(
+        "minecraft:mob_effect".to_string(),
+        horizon_protocol::registry::Ids::from_names(vec![
+            "minecraft:levitation".to_string(),
+            "minecraft:slow_falling".to_string(),
+        ]),
+    );
+    let (mut hub, rx) = hub_with_sync(sync);
+    let sent = || {
+        let mut packets = Vec::new();
+        while let Ok(out) = rx.try_recv() {
+            let crate::lan::Out::Packet(body) = out else {
+                continue;
+            };
+            let mut r = horizon_protocol::buf::Reader::new(&body);
+            let id = r.varint().unwrap();
+            match C::decode(id, r.rest()) {
+                Ok(C::UpdateMobEffect(p)) => packets.push(format!(
+                    "update {} {} {}x{} flags {}",
+                    p.id, p.effect, p.duration, p.amplifier, p.flags
+                )),
+                Ok(C::RemoveMobEffect(p)) => packets.push(format!("remove {} {}", p.id, p.effect)),
+                _ => {}
+            }
+        }
+        packets
+    };
+    let effect = |id, duration, amplifier| VehicleEffect {
+        id,
+        amplifier,
+        duration,
+        flags: 6,
+    };
+    let levitation = "minecraft:levitation";
+    // On foot: nothing to tell.
+    hub.sync_vehicle_effects(0, None);
+    assert!(sent().is_empty());
+    // It gets on horse 40, levitating for 601 more ticks.
+    hub.sync_vehicle_effects(0, Some((40, &[effect(levitation, 601, 2)])));
+    assert_eq!(sent(), ["update 40 0 601x2 flags 6"]);
+    // 600 left refreshes it; a tick that only counts down does not.
+    hub.sync_vehicle_effects(0, Some((40, &[effect(levitation, 600, 2)])));
+    hub.sync_vehicle_effects(0, Some((40, &[effect(levitation, 599, 2)])));
+    assert_eq!(sent(), ["update 40 0 600x2 flags 6"]);
+    // The same duration again: it was given again, not counted down.
+    hub.sync_vehicle_effects(0, Some((40, &[effect(levitation, 599, 2)])));
+    assert_eq!(sent(), ["update 40 0 599x2 flags 6"]);
+    // A stronger Levitation and a new Slow Falling.
+    hub.sync_vehicle_effects(
+        0,
+        Some((
+            40,
+            &[
+                effect(levitation, 598, 3),
+                effect("minecraft:slow_falling", 200, 0),
+            ],
+        )),
+    );
+    assert_eq!(
+        sent(),
+        ["update 40 0 598x3 flags 6", "update 40 1 200x0 flags 6"]
+    );
+    // Levitation ends.
+    hub.sync_vehicle_effects(0, Some((40, &[effect("minecraft:slow_falling", 199, 0)])));
+    assert_eq!(sent(), ["remove 40 0"]);
+    // It gets off: what the horse still has goes, and nothing more afterwards.
+    hub.sync_vehicle_effects(0, None);
+    hub.sync_vehicle_effects(0, None);
+    assert_eq!(sent(), ["remove 40 1"]);
+}
+
 /// Minecraft.startAttack sends the attack, then the arm swing, and the next client tick
 /// a turn. Vanilla handles both in the tick they came in; the swing starts the attack
 /// strength again, so a swing left for the next tick took a tick off every hit's
@@ -2667,7 +2773,9 @@ fn maximum_flying_ticks_follow_gravity() {
     assert_eq!(maximum_flying_ticks(0.16), 80);
     assert_eq!(maximum_flying_ticks(0.04), 160);
     assert_eq!(maximum_flying_ticks(0.03), 214);
+    assert_eq!(maximum_flying_ticks(0.02), 320);
     assert_eq!(maximum_flying_ticks(0.0), i32::MAX);
+    assert_eq!(maximum_flying_ticks(-0.08), i32::MAX);
     assert_eq!(maximum_flying_ticks(1.0E-6), i32::MAX);
 }
 
