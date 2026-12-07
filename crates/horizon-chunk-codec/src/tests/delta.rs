@@ -291,6 +291,38 @@ fn load_between_planning_and_encoding_invalidates_the_reservation() {
     take_full(&tracker.encode(&replacement, None).unwrap());
 }
 
+#[test]
+fn load_during_a_delta_plan_makes_the_next_save_full() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    chunk.set(3, chunk.min_y(), 3, 1);
+    let plan = tracker.plan(&chunk, None);
+
+    tracker.decode_durable(&base, None).unwrap();
+    let prepared = plan.encode().unwrap();
+    take_delta(&prepared);
+    tracker.confirm_durable(prepared);
+    chunk.set(3, chunk.min_y() + 16, 3, 1);
+    take_full(&tracker.encode(&chunk, None).unwrap());
+}
+
+#[test]
+fn forget_between_planning_and_confirming_drops_the_reservation() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    save_base(&mut tracker, &chunk);
+    chunk.set(3, chunk.min_y(), 3, 1);
+    let plan = tracker.plan(&chunk, None);
+
+    tracker.forget((chunk.x, chunk.z));
+    let prepared = plan.encode().unwrap();
+    take_delta(&prepared);
+    tracker.confirm_durable(prepared);
+    chunk.set(3, chunk.min_y() + 16, 3, 1);
+    take_full(&tracker.encode(&chunk, None).unwrap());
+}
+
 fn finish_durable_load(
     tracker: &mut DeltaCodec<'_>,
     position: (i32, i32),
@@ -298,6 +330,22 @@ fn finish_durable_load(
 ) -> BackendChunk {
     let load = DurableLoad::decode(&tracker.codec(), position, base, None).unwrap();
     tracker.finish_load(load)
+}
+
+#[test]
+fn durable_native_load_seeds_a_delta() {
+    let chunk = dense_chunk();
+    let position = (chunk.x, chunk.z);
+    let base = save_base(
+        &mut DeltaCodec::new(context(), Codec::None).unwrap(),
+        &chunk,
+    );
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let BackendChunk::Chunk(mut loaded) = finish_durable_load(&mut tracker, position, &base) else {
+        panic!("expected a native chunk");
+    };
+    loaded.set(3, loaded.min_y(), 3, 1);
+    take_delta(&tracker.encode(&loaded, None).unwrap());
 }
 
 #[test]
@@ -313,6 +361,23 @@ fn durable_nbt_load_forgets_a_native_baseline() {
     assert_eq!(nbt_bytes(&tag), nbt_bytes(&export(&chunk)));
     chunk.set(3, chunk.min_y(), 3, 1);
     take_full(&tracker.encode(&chunk, None).unwrap());
+}
+
+#[test]
+fn durable_load_during_a_plan_invalidates_the_reservation() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let chunk = dense_chunk();
+    let position = (chunk.x, chunk.z);
+    let base = save_base(&mut tracker, &chunk);
+    let mut replacement = chunk.clone();
+    replacement.lit = false;
+    let plan = tracker.plan(&replacement, None);
+
+    finish_durable_load(&mut tracker, position, &base);
+    let prepared = plan.encode().unwrap();
+    take_full(&prepared);
+    tracker.confirm_durable(prepared);
+    take_full(&tracker.encode(&replacement, None).unwrap());
 }
 
 #[test]
