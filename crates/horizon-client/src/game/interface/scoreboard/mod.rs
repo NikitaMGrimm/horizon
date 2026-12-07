@@ -993,7 +993,7 @@ impl Game<'_> {
 impl Game<'_> {
     /// Advance the skin slots to a new frame with what the last one drew, and
     /// store any finished skin downloads into the atlas.
-    pub(super) fn flush_skin_slots(&mut self) {
+    pub(super) fn flush_skin_atlas(&mut self) {
         let (ready, drawn) = {
             let mut downloads = self.skin_downloads.borrow_mut();
             (downloads.take_ready(), downloads.take_drawn())
@@ -1002,6 +1002,10 @@ impl Game<'_> {
         for (location, rgba) in ready {
             self.store_skin(location, rgba);
         }
+    }
+
+    pub(super) fn flush_skin_slots(&mut self) {
+        self.flush_skin_atlas();
         self.client_hooks_frame();
     }
     /// `Hud.extractTabList`: the player list while the player-list key is

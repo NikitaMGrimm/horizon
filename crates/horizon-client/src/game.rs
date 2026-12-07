@@ -1627,6 +1627,7 @@ struct Game<'a> {
     /// `ProfileResolver.Cached`: `Dynamic` profiles (name- or id-only heads
     /// and mannequins) resolve through the services in the background.
     skin_profiles: RefCell<horizon_client::skins::Resolver>,
+    player_preview_account: RefCell<gui_entity::PlayerPreviewAccount>,
     skin_slots: horizon_client::skins::SkinSlots,
     /// Cosmetics on players (game/cosmetics.rs), off by default.
     cosmetics: cosmetics::Cosmetics,
@@ -4965,6 +4966,9 @@ impl Game<'_> {
     }
     fn hud_layers_into(&mut self, size: [u32; 2], batch: &mut HudBatch) {
         self.input_hud_begin();
+        if self.title.is_some() {
+            self.flush_skin_atlas();
+        }
         batch.reset(size, self.settings.gui_scale_inputs());
         batch.glint_colour = self.pvp_glint_texel();
         // GlobalSettingsUniform's GameTime, for a resource pack's text shader.
@@ -11592,6 +11596,7 @@ impl<'a> Game<'a> {
                 downloads
             }),
             skin_profiles: RefCell::new(horizon_client::skins::Resolver::new()),
+            player_preview_account: RefCell::default(),
             skin_slots: horizon_client::skins::SkinSlots::new(horizon_client::hud::SKIN_SLOTS),
             cosmetics: Default::default(),
             skin_3d: Default::default(),

@@ -234,6 +234,15 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_draw_player_skin(&mut *self.surface, texture, model, view)
     }
+    fn player_profile(
+        &mut self,
+        profile: &GuiPlayerProfile,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerProfileError> {
+        let view = self.translated_entity_view(view);
+        self.game
+            .native_draw_player_profile(&mut *self.surface, profile, view)
+    }
     fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
         let rect = self.translated_rect(rect);
         self.game

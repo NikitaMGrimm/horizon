@@ -236,6 +236,17 @@ pub trait DrawContext {
     ) -> Result<(), GuiPlayerSkinError> {
         Err(GuiPlayerSkinError::Unavailable)
     }
+    /// Draws a Minecraft player profile without a world, with the skin and arm width chosen
+    /// by the profile. The client resolves names and UUIDs through its bounded profile cache.
+    /// Until resolution and upload finish, returns [`GuiPlayerProfileError::Pending`].
+    /// An offline local profile uses the launcher's local skin or its usual default model.
+    fn player_profile(
+        &mut self,
+        profile: &GuiPlayerProfile,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerProfileError> {
+        Err(GuiPlayerProfileError::Unavailable)
+    }
     /// `Screen.extractMenuBackground`: draws the tiled menu background (32x32) across `rect`
     /// (`[x, y, w, h]` in GUI pixels). If `in_world` is true, uses the dark translucent
     /// texture (`gui/inworld_menu_background`); otherwise uses the opaque dirt-like

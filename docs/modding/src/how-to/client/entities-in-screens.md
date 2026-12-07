@@ -42,6 +42,12 @@ arms. The preview draws the player model and its outer skin layers on the title 
 model has loaded. Only the mod that created an image can use it as a preview. The method returns
 `GuiPlayerSkinError::BadTexture` for missing, incorrectly sized or unowned images.
 
+Use `draw.player_profile(&GuiPlayerProfile::Local, view)` to preview the current account's skin.
+For another Minecraft profile use `GuiPlayerProfile::ById(uuid)` or
+`GuiPlayerProfile::ByName(name)`. The client uses its profile and skin caches. It draws once the
+skin is ready, including at the title screen. Retry on a later frame after
+`GuiPlayerProfileError::Pending`. A resolved profile with no skin texture uses its default skin.
+
 ## How it is drawn
 
 - **Turned.** `GuiEntityLook::At(point)` turns the body and head toward `point` with vanilla's
