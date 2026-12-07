@@ -157,6 +157,10 @@ pub enum H {
     ShaderPacks,
     GraphicsApi,
     TranslucentBatching,
+    /// A built-in shader effect's switch, by effect id (`crate::builtin`).
+    BuiltinToggle(&'static str),
+    /// A built-in shader effect's setting, by effect id and setting key.
+    BuiltinSetting(&'static str, &'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -566,26 +570,41 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
         ),
         (
             Page::Shaders,
-            vec![(
-                "Shader packs",
-                vec![
-                    h(
-                        H::ShaderPacks,
-                        High,
-                        "Picks a shader pack, Horizon's or a shaders/ folder one, and sets its options.",
-                    ),
-                    h(
-                        H::ShadowCache,
-                        Saves,
-                        "Reuses the pack shadow map when sun, view and world match. Off by default.",
-                    ),
-                    h(
-                        H::RayTracing,
-                        High,
-                        "Ray tracing for packs that use it: Auto as the pack asks, On always, Off never.",
-                    ),
-                ],
-            )],
+            vec![
+                (
+                    "Built-in effects",
+                    crate::builtin::EFFECTS
+                        .iter()
+                        .flat_map(|e| {
+                            std::iter::once(h(H::BuiltinToggle(e.id), e.cost, e.about)).chain(
+                                e.settings.iter().map(move |s| {
+                                    h(H::BuiltinSetting(e.id, s.key), e.cost, s.about)
+                                }),
+                            )
+                        })
+                        .collect(),
+                ),
+                (
+                    "Shader packs",
+                    vec![
+                        h(
+                            H::ShaderPacks,
+                            High,
+                            "Picks a shader pack, Horizon's or a shaders/ folder one, and sets its options.",
+                        ),
+                        h(
+                            H::ShadowCache,
+                            Saves,
+                            "Reuses the pack shadow map when sun, view and world match. Off by default.",
+                        ),
+                        h(
+                            H::RayTracing,
+                            High,
+                            "Ray tracing for packs that use it: Auto as the pack asks, On always, Off never.",
+                        ),
+                    ],
+                ),
+            ],
         ),
         (
             Page::Advanced,
@@ -826,6 +845,14 @@ fn labelled(caption: &str, value: impl std::fmt::Display) -> Text {
         Text::literal(lang::get(&value)),
     )
 }
+/// A built-in effect value: a whole number for a step of one or more, else two decimals.
+fn builtin_value_text(value: f32, step: f32) -> String {
+    if step >= 1.0 {
+        format!("{}", value.round() as i32)
+    } else {
+        format!("{value:.2}")
+    }
+}
 /// "Caption: 50%" (`options.percent_value`, Options.percentValueLabel): French and German put a
 /// space before the `%`.
 fn labelled_percent(caption: &str, percent: u32) -> Text {
@@ -876,6 +903,11 @@ impl H {
             }),
             H::HdrBlackLevel => Some(g.hdr_black_level as f32 / 100.0),
             H::HdrColorBoost => Some(g.hdr_color_boost as f32 / 100.0),
+            H::BuiltinSetting(id, key) => crate::builtin::effect(id)
+                .and_then(|e| e.setting(key))
+                .map(|s| {
+                    (g.builtin_value(id, key) - s.range.start()) / (s.range.end() - s.range.start())
+                }),
             _ => None,
         }
     }
@@ -893,6 +925,9 @@ impl H {
             H::HdrBlackLevel => Some(100),
             // 0..100% by 5.
             H::HdrColorBoost => Some(20),
+            H::BuiltinSetting(id, key) => crate::builtin::effect(id)
+                .and_then(|e| e.setting(key))
+                .map(|s| ((s.range.end() - s.range.start()) / s.step).round() as u32),
             _ => None,
         }
     }
@@ -1049,6 +1084,19 @@ impl H {
                     Overlay::Graph => "FPS and Graph",
                 },
             ),
+            H::BuiltinToggle(id) => labelled(
+                crate::builtin::effect(id).map_or("", |e| e.name),
+                on_off(g.builtin_on(id)),
+            ),
+            H::BuiltinSetting(id, key) => {
+                match crate::builtin::effect(id).and_then(|e| e.setting(key)) {
+                    Some(s) => labelled(
+                        s.label,
+                        builtin_value_text(g.builtin_value(id, key), s.step),
+                    ),
+                    None => labelled("", ""),
+                }
+            }
         }
     }
     fn set_slider(self, s: &mut Settings, v: f32) {
@@ -1077,6 +1125,17 @@ impl H {
             }
             H::HdrBlackLevel => g.hdr_black_level = (v * 100.0).round() as u32,
             H::HdrColorBoost => g.hdr_color_boost = (v * 20.0).round() as u32 * 5,
+            H::BuiltinSetting(id, key) => {
+                if let Some(s) = crate::builtin::effect(id).and_then(|e| e.setting(key)) {
+                    let raw =
+                        s.range.start() + v.clamp(0.0, 1.0) * (s.range.end() - s.range.start());
+                    let stepped = (raw / s.step).round() * s.step;
+                    g.builtin.insert(
+                        format!("{id}.{key}"),
+                        stepped.clamp(*s.range.start(), *s.range.end()),
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -1127,6 +1186,10 @@ impl H {
             H::AnimatedTextures => g.animated_textures = !g.animated_textures,
             H::DynamicResolution => g.dynamic_resolution = !g.dynamic_resolution,
             H::DitherCutoutMips => g.dither_cutout_mips = !g.dither_cutout_mips,
+            H::BuiltinToggle(id) => {
+                let on = g.builtin_on(id);
+                g.builtin.insert(id.to_owned(), if on { 0.0 } else { 1.0 });
+            }
             H::PresentMode => g.present_mode = step(&PresentMode::ALL, g.present_mode, back),
             // Off, FXAA, TAA, and 4x MSAA where the renderer can draw it.
             H::Antialiasing => {
@@ -1321,6 +1384,7 @@ impl Item {
             Item::Horizon(H::TranslucentBatching) => {
                 g.translucent_batching && crate::graphics::translucent_batching_offered()
             }
+            Item::Horizon(H::BuiltinToggle(id)) => g.builtin_on(id),
             Item::Vanilla(Opt::Vsync) => s.vsync,
             Item::Extra(e) => return e.switch(&s.extras),
             Item::Vanilla(Opt::Fullscreen) => s.fullscreen,
@@ -1402,6 +1466,8 @@ impl Item {
                         | H::RayTracing
                         | H::GraphicsApi
                         | H::TranslucentBatching
+                        | H::BuiltinToggle(_)
+                        | H::BuiltinSetting(..)
                 )
                 | Item::Vanilla(
                     Opt::GuiScale
@@ -1742,6 +1808,36 @@ mod tests {
             reading,
         )
     }
+    /// Every registry effect has one switch row and one row per setting, and its
+    /// description is short enough for the row.
+    #[test]
+    fn every_builtin_effect_shows_once_with_a_short_description() {
+        let all: Vec<_> = rows()
+            .into_iter()
+            .flat_map(|(_, groups)| groups)
+            .flat_map(|(_, rows)| rows)
+            .collect();
+        for e in crate::builtin::EFFECTS {
+            let toggle = all
+                .iter()
+                .filter(|r| r.item == Item::Horizon(H::BuiltinToggle(e.id)))
+                .count();
+            assert_eq!(toggle, 1, "{}", e.id);
+            for s in e.settings {
+                let n = all
+                    .iter()
+                    .filter(|r| r.item == Item::Horizon(H::BuiltinSetting(e.id, s.key)))
+                    .count();
+                assert_eq!(n, 1, "{} {}", e.id, s.key);
+            }
+            assert!(
+                all.iter().any(|r| r.text == e.about && r.text.len() < 80),
+                "{}",
+                e.id
+            );
+        }
+    }
+
     fn items() -> Vec<(Page, Item)> {
         rows()
             .into_iter()
