@@ -103,8 +103,13 @@ write immediately; `SavePlan::encode` can then run on a worker and returns the s
 receipt as `DeltaCodec::encode`. Forget aborted plans and discard their records. Confirm a
 prepared write only after it is durable, using
 the receipt from the tracker that prepared it. Load into the tracker only from a pair known
-to be durable. A load during an unconfirmed write invalidates the baseline for the next
-save. Forget tracking on an unload, failed write or failed sync. Call `writes_drained`
+to be durable, decoded with `DeltaCodec::codec`. For each position, the pair read,
+`DurableLoad::decode` and `finish_load` must not overlap the span from `plan` to
+`confirm_durable` or `forget` of a write to that position. If a load overlaps one anyway,
+it invalidates the baseline for the next save. A load of an NBT record leaves no baseline
+for its position. When a non-native write or a delete of a position is queued, forget the
+position at once, before any later `plan` for it. Forget tracking on an unload, failed
+write or failed sync. Call `writes_drained`
 to let durable loads seed absent positions again only after all outstanding writes for
 the tracker, including evicted writes, are durable and none are queued or in flight, for
 example after a successful sync with an empty queue. This is not a substitute for confirming

@@ -203,7 +203,8 @@ impl<'a> DeltaCodec<'a> {
 
     /// Reserve a write and capture any eligible durable delta base. Plan a batch in order,
     /// at most once per position, then encode the plans independently of this tracker.
-    /// A reservation counts as outstanding until confirmed or cancelled.
+    /// A reservation counts as outstanding until confirmed or forgotten, or superseded by
+    /// another plan for the same position.
     pub fn plan<'chunk>(
         &mut self,
         chunk: &'chunk Chunk,
@@ -257,7 +258,7 @@ impl<'a> DeltaCodec<'a> {
     }
 
     /// Confirm only after this write is durable, using the receipt from this tracker.
-    /// A receipt superseded by another encode, forget, or eviction is ignored.
+    /// A receipt superseded by another plan or encode, forget, or eviction is ignored.
     pub fn confirm_durable(&mut self, mut prepared: PreparedSave) {
         if Arc::ptr_eq(&self.issuer, &prepared.issuer)
             && let Some(entry) = self.entries.get_mut(&prepared.position)
