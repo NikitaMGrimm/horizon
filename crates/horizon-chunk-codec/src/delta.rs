@@ -102,12 +102,20 @@ impl SavePlan<'_, '_> {
 pub struct DurableLoad {
     chunk: BackendChunk,
     baseline: Option<Baseline>,
+    /// The store position the pair was read from.
+    position: (i32, i32),
 }
 
 impl DurableLoad {
-    /// Decode a pair known to be durable. Serialize the pair read, decode and any
-    /// subsequent installation with writes to the position.
-    pub fn decode(codec: &ChunkCodec<'_>, base: &[u8], delta: Option<&[u8]>) -> io::Result<Self> {
+    /// Decode the pair stored at `position`, known to be durable, with the tracker's
+    /// [`DeltaCodec::codec`]. Serialize the pair read, decode and any subsequent installation
+    /// with writes to the position.
+    pub fn decode(
+        codec: &ChunkCodec<'_>,
+        position: (i32, i32),
+        base: &[u8],
+        delta: Option<&[u8]>,
+    ) -> io::Result<Self> {
         if !matches!(
             base.first(),
             Some(&NATIVE_NONE | &NATIVE_LZ4 | &NATIVE_ZSTD)
@@ -115,6 +123,7 @@ impl DurableLoad {
             return Ok(Self {
                 chunk: BackendChunk::Tag(read_tag(base)?),
                 baseline: None,
+                position,
             });
         }
         let (chunk, stamp, mask) = codec.decode_native(base, delta)?;
@@ -122,11 +131,8 @@ impl DurableLoad {
         Ok(Self {
             chunk: BackendChunk::Chunk(chunk),
             baseline: Some(baseline),
+            position,
         })
-    }
-
-    pub fn into_chunk(self) -> BackendChunk {
-        self.chunk
     }
 }
 
@@ -173,6 +179,12 @@ impl<'a> DeltaCodec<'a> {
             issuer: Arc::new(()),
             evicted_pending: false,
         })
+    }
+
+    /// Share the codec with readers that decode before acquiring the tracker lock.
+    /// Decode every [`DurableLoad`] for this tracker with it.
+    pub fn codec(&self) -> Arc<ChunkCodec<'a>> {
+        Arc::clone(&self.codec)
     }
 
     /// Prepare one write. Apply writes in preparation order for each position. Until confirmed,
@@ -278,9 +290,20 @@ impl<'a> DeltaCodec<'a> {
     }
 
     /// Install a load from this dimension and codec context while still excluding writes.
+    /// An NBT record leaves no baseline: a confirmed entry for its position is forgotten,
+    /// and an outstanding plan for it is invalidated.
     pub fn finish_load(&mut self, load: DurableLoad) -> BackendChunk {
-        if let (BackendChunk::Chunk(chunk), Some(baseline)) = (&load.chunk, load.baseline) {
-            self.install_baseline((chunk.x, chunk.z), baseline);
+        match (&load.chunk, load.baseline) {
+            (BackendChunk::Chunk(chunk), Some(baseline)) => {
+                self.install_baseline((chunk.x, chunk.z), baseline);
+            }
+            _ => match self.entries.get_mut(&load.position) {
+                Some(Baseline {
+                    pending: Some(pending),
+                    ..
+                }) => pending.invalidated = true,
+                _ => self.forget(load.position),
+            },
         }
         load.chunk
     }

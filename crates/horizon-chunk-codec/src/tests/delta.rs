@@ -291,6 +291,30 @@ fn load_between_planning_and_encoding_invalidates_the_reservation() {
     take_full(&tracker.encode(&replacement, None).unwrap());
 }
 
+fn finish_durable_load(
+    tracker: &mut DeltaCodec<'_>,
+    position: (i32, i32),
+    base: &[u8],
+) -> BackendChunk {
+    let load = DurableLoad::decode(&tracker.codec(), position, base, None).unwrap();
+    tracker.finish_load(load)
+}
+
+#[test]
+fn durable_nbt_load_forgets_a_native_baseline() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let position = (chunk.x, chunk.z);
+    save_base(&mut tracker, &chunk);
+    let record = encode_tag(&export(&chunk), Codec::None).unwrap();
+    let BackendChunk::Tag(tag) = finish_durable_load(&mut tracker, position, &record) else {
+        panic!("expected an NBT record");
+    };
+    assert_eq!(nbt_bytes(&tag), nbt_bytes(&export(&chunk)));
+    chunk.set(3, chunk.min_y(), 3, 1);
+    take_full(&tracker.encode(&chunk, None).unwrap());
+}
+
 #[test]
 fn plans_encode_independently_and_confirm_against_their_own_positions() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
