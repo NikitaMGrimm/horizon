@@ -38,6 +38,11 @@ fn queue(
             return NativeTitleResult::InvalidRequest;
         }
     }
+    if let TitleRequest::OptionsPage(name) = &request
+        && Game::named_options_page(name).is_none()
+    {
+        return NativeTitleResult::InvalidRequest;
+    }
     *pending = Some(request);
     NativeTitleResult::Queued
 }
@@ -117,6 +122,12 @@ impl Game<'_> {
             }
             TitleRequest::Connect(address) => title.direct_join(&address),
             TitleRequest::Options => Some(horizon_client::title::Action::Options),
+            TitleRequest::OptionsPage(name) => {
+                if let Some(page) = Self::named_options_page(&name) {
+                    self.open_options_at(true, page);
+                }
+                None
+            }
             TitleRequest::Mods => Some(horizon_client::title::Action::Mods),
             TitleRequest::Quit => Some(horizon_client::title::Action::Quit),
             TitleRequest::MainPage => {
@@ -135,6 +146,48 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_named_options_page_opens_on_the_next_title_frame_and_closes_to_title() {
+        struct TestLoop;
+        impl EventLoopCtl for TestLoop {
+            fn exit(&self) {
+                panic!("changing the options page must not exit");
+            }
+            fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
+        }
+
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let mut title = game.new_title(game.save.root.clone());
+            title.mode = horizon_client::title::Mode::Main;
+            game.title = Some(title);
+            game.player = None;
+            game.screen = Screen::Playing;
+
+            assert_eq!(
+                game.request_title(TitleRequest::OptionsPage("other".into())),
+                NativeTitleResult::InvalidRequest
+            );
+            assert!(game.native_title_request.is_none());
+            assert_eq!(
+                game.request_title(TitleRequest::OptionsPage("controls".into())),
+                NativeTitleResult::Queued
+            );
+            assert_eq!(game.title_state(), TitleState::Main);
+            game.drain_native_title_request(&TestLoop).unwrap();
+            assert_eq!(game.options_page().as_deref(), Some("controls"));
+            assert_eq!(
+                game.request_title(TitleRequest::OptionsPage("sound".into())),
+                NativeTitleResult::NotTitle
+            );
+
+            game.options_key(winit::keyboard::KeyCode::Escape, None)
+                .unwrap();
+            assert_eq!(game.title_state(), TitleState::Main);
+            assert!(game.options_page().is_none());
+        });
+    }
 
     #[test]
     fn only_the_main_page_queues_and_only_a_granted_mod_joins() {

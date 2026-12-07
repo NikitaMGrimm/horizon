@@ -23,6 +23,10 @@ pub enum TitleRequest {
     /// Back to the title's main page from any title screen (the server list, a disconnect screen, the world list),
     /// as their Back or Done goes: for a mod that keeps its players on its own page.
     MainPage,
+    /// Opens a named Options page directly. Uses the IDs returned by
+    /// `ScreensClientHost::options_page`, such as `"controls"`. Done or Escape
+    /// returns to the title. Unknown IDs, including `"other"`, are refused.
+    OptionsPage(String),
 }
 
 /// What `request_title` answered: a code, never a message (no UI text).
@@ -37,7 +41,7 @@ pub enum NativeTitleResult {
     /// `Connect` from a mod whose own bundle does not declare `world_control` in its `[native]` section, or whose
     /// caller is unidentified; another enabled mod's declaration does not count.
     NotPermitted,
-    /// `Connect` to an address Direct Connection would not join (not `host` or `host:port`).
+    /// The `Connect` address or the `OptionsPage` ID is invalid.
     InvalidRequest,
     /// Another request is queued for the next title frame, or a world entry is already waiting for its resources.
     Busy,

@@ -8,7 +8,8 @@ pub trait TitleRequestClientHost {
     /// Side: client.
     /// Asks the title for what its main page's buttons do, for a mod that draws its own page there (it cancels
     /// `screen_render_pre` on the `title` screen and takes the clicks in the screen input hooks): `WorldList`
-    /// (Singleplayer), `CreateWorld`, `ServerList` (Multiplayer), `Connect(address)`, `Options`, `Mods`, `Quit` or `MainPage`. The
+    /// (Singleplayer), `CreateWorld`, `ServerList` (Multiplayer), `Connect(address)`, `Options`, `OptionsPage(id)`,
+    /// `Mods`, `Quit` or `MainPage`. The
     /// request is queued, and the title's next frame runs it through the same path as the button, so a world list,
     /// a create screen or the server list opens over the title as usual and their Cancel or Back comes back to
     /// the main page. Only on the title's main page with no world open; `MainPage` goes from any title screen (the server
