@@ -44,21 +44,23 @@ starts and writes them when the player changes a setting.
 - **When a change applies.** Every change above applies at the next start. While the game plays, its own
   screens switch packs, shader packs and assets-only content mods live; a content mod that adds blocks, items,
   entity types or world generation loads only at start ([mods.md](../mods.md)).
+- **Loot tables** from enabled data packs are available to `/loot` by namespaced ID. Command completions
+  use the server's current tables, including after `/reload` or a data pack selection change.
 - **Native mods** need Horizon rebuilt with them (horizon-mixins, [native-mods.md](../native-mods.md)). A launcher
   that doesn't build Horizon doesn't offer them.
 - **A modpack** isn't copied into the game folder. A launcher reads its `horizon-modpack.toml`, installs each mod
   it lists from the index with the checks below, writes `mod.<id>:true` for those with `on` (the default), and
-  copies `overrides/` into the game folder. `overrides/` may hold only what [mod-index.md](mod-index.md#hpack)
+  copies `overrides/` into the game folder. `overrides/` may hold only what [registry-index.md](../modding/src/reference/registry-index.md#hpack)
   lists, within its size limits.
 
 ## Before installing a file
 
-The checks `horizon_mod_package::index::check_file` makes, which [mod-index.md](mod-index.md#before-a-file-is-installed)
+The checks `horizon_mod_package::index::check_file` makes, which [registry-index.md](../modding/src/reference/registry-index.md#before-a-file-is-installed)
 specifies. A launcher that installs from the index makes the same ones:
 
 1. **Where it comes from.** An `https://` address of the index's shape: a registry release
-   (`https://github.com/horizon-rust/horizon-mods/releases/download/...`) or a release asset of the project's own
-   GitHub repository. Anything else is refused.
+   (`https://gitlab.com/horizon-rust/horizon-mods/-/releases/<tag>/downloads/<file>`) or a release asset of the project's own
+   GitLab repository. Anything else is refused.
 2. **Size and SHA-256.** The size is at most 64 MiB and equals the entry's, and the SHA-256 is the entry's.
    Check both before the file reaches the game folder.
 3. **Signature.** When the project has a minisign `key`, the version's `signature` verifies with it, and a

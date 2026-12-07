@@ -129,6 +129,12 @@ impl Game<'_> {
         r.position_sender = Default::default();
         r.predictions.clear();
         self.set_mode_id(spawn.game_type);
+        // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
+        // previousGameType.orElse(null))` takes the server's previous mode as it is,
+        // not the one the client happened to leave.
+        self.previous_mode = spawn
+            .previous_game_type
+            .map(crate::game::game_mode::mode_from_id);
         self.dim = Dim::from_id(&spawn.dimension);
         self.audio.set_world(&spawn.dimension);
         // ClientPacketListener.handleLogin / handleRespawn: the server's
@@ -183,7 +189,7 @@ impl Game<'_> {
                 // A new ClientLevel: a new chunk storage, centred on 0, 0.
                 r.chunk_center = (0, 0);
             }
-            self.clear_lod();
+            self.clear_lod_for_world_entry();
             self.pending_uploads.clear();
             if let Some(renderer) = self.renderer.as_mut() {
                 renderer.clear_sections(self.world.layout());

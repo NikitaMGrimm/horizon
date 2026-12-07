@@ -5,6 +5,9 @@
 //! furnace and TNT variants, saving, and `AbstractMinecartRenderer`'s old
 //! rail-following render with the display block.
 #[cfg(test)]
+#[path = "minecarts/dismount_tests.rs"]
+mod dismount_tests;
+#[cfg(test)]
 #[path = "minecarts/lifetime_tests.rs"]
 mod lifetime_tests;
 #[path = "minecarts/save_lending.rs"]
@@ -17,12 +20,12 @@ use horizon_client::actions::Action;
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::mobs::seen_grid::SeenGrid;
 use horizon_client::{
-    blocks::Fluid,
     containers::BlockEntity,
     items::ItemStack,
     mesher::Vertex,
     mobs::{Species, Who, anim::Poses, riders},
     particles::{ParticleOptions, ParticleType},
+    pose::{Dimensions, Pose},
     random_source,
     scoreboard::pushable_by,
     sound_engine::{BLOCKS, CartSound, PlayResult, SoundInstance, Sounds},
@@ -902,12 +905,14 @@ impl Game<'_> {
         if self.minecart_improvements() {
             self.move_along_track_new(c, intent);
         } else if let Some(rail) = self.rail(Some(c.id), pos[0], pos[1], pos[2]) {
+            c.on_rails = true;
             self.move_along_track(c, pos, &rail, intent, slot);
             self.note_cart_pass(c, pos);
             if &*rail.name == "minecraft:activator_rail" {
                 self.activate_cart(c, rail.powered);
             }
         } else {
+            c.on_rails = false;
             self.come_off_track(c);
             c.fire_move_at = Some(c.position);
         }
@@ -1624,7 +1629,7 @@ impl Game<'_> {
         true
     }
     /// `getDismountLocationForPassenger`: beside the cart's motion direction,
-    /// else on top.
+    /// else on top, in the pose that fits there (`LivingEntity.setPose`).
     pub(super) fn dismount_cart(&mut self, i: usize) {
         let id = self.carts[i].id;
         if self.riding == Some(id) && !self.native_may_leave(id) {
@@ -1634,46 +1639,101 @@ impl Game<'_> {
         if self.dismount_in_portal(self.carts[i].position) {
             return;
         }
-        let target = self.cart_player_dismount_target(i);
+        let poses = self
+            .player
+            .as_ref()
+            .map_or_else(Vec::new, super::mounts::rider_poses);
+        let (target, pose) = self.cart_player_dismount(i, &poses);
         let from = self.player.as_ref().map(|player| player.position);
         if let Some(p) = self.player.as_mut() {
             p.position = target;
             p.velocity = Vec3::ZERO;
+            if let Some(pose) = pose
+                && let Err(e) = p.set_pose(pose)
+            {
+                log::warn!("cart dismount pose: {e}");
+            }
         }
         section_steps::tell_player(self, from.map(|from| (from, target)));
     }
-    /// Where the cart at `i` lets a player off.
-    pub(super) fn cart_player_dismount_target(&self, i: usize) -> Vec3 {
+    /// `AbstractMinecart.getDismountLocationForPassenger` for a player whose box
+    /// in each of `Player.getDismountPoses` is `poses`: the first pose, then
+    /// height (`POSE_DISMOUNT_HEIGHTS`), then cell beside the cart
+    /// (`DismountHelper.offsetsForDirection`) with a floor under
+    /// `nonClimbableShape` and room for the box (`canDismountTo`: no block
+    /// collision, inside the border; fluids don't count). Else the top of the
+    /// cart (`Entity.getDismountLocationForPassenger`) in the first pose that
+    /// fits under the ceiling there (`findCeilingFrom`). The pose is the one
+    /// to set, `None` when none fits.
+    pub(super) fn cart_player_dismount(
+        &self,
+        i: usize,
+        poses: &[(Pose, Dimensions)],
+    ) -> (Vec3, Option<Pose>) {
+        use horizon_core::geometry::{Axis, VoxelShape, block_floor_height};
         let c = &self.carts[i];
         let (bx, by, bz) = (
             c.position.x.floor() as i32,
             c.position.y.floor() as i32,
             c.position.z.floor() as i32,
         );
-        let mut target = None;
         let face = cart_motion_face(c.yaw, c.flipped, self.minecart_improvements());
-        'search: for dy in [0, 1, -1] {
-            for (dx, dz) in dismount_offsets(face) {
-                let (x, y, z) = (bx + dx, by + dy, bz + dz);
-                let below = self.res.facts().get(self.world.block(x, y - 1, z));
-                let here = self.res.facts().get(self.world.block(x, y, z));
-                let head = self.res.facts().get(self.world.block(x, y + 1, z));
-                if (below.full_collision || below.legacy_solid)
-                    && !here.full_collision
-                    && !head.full_collision
-                    && here.fluid == Fluid::None
-                {
-                    target = Some(Vec3::new(
-                        f64::from(x) + 0.5,
-                        f64::from(y),
-                        f64::from(z) + 0.5,
-                    ));
-                    break 'search;
+        let offsets = dismount_offsets(face);
+        let level = self.stand_up_level();
+        for &(pose, dimensions) in poses {
+            let reach = f64::from(dimensions.width.min(1.0) / 2.0);
+            let heights: &[i32] = if pose == Pose::Swimming {
+                &[0, 1]
+            } else {
+                &[0, 1, -1]
+            };
+            for &dy in heights {
+                for (dx, dz) in offsets {
+                    let p = [bx + dx, by + dy, bz + dz];
+                    let shape = level.non_climbable_shape(p);
+                    let below = std::cell::OnceCell::<VoxelShape>::new();
+                    let floor = block_floor_height(&shape, || {
+                        below.get_or_init(|| level.non_climbable_shape([p[0], p[1] - 1, p[2]]))
+                    });
+                    // DismountHelper.isBlockFloorValid.
+                    if floor.is_infinite() || floor >= 1.0 {
+                        continue;
+                    }
+                    // Vec3.upFromBottomCenterOf.
+                    let at = Vec3::new(
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]) + floor,
+                        f64::from(p[2]) + 0.5,
+                    );
+                    let bounds = Aabb::new(
+                        Vec3::new(at.x - reach, at.y, at.z - reach),
+                        Vec3::new(
+                            at.x + reach,
+                            at.y + f64::from(dimensions.height),
+                            at.z + reach,
+                        ),
+                    );
+                    if self.can_dismount_to(bounds) {
+                        return (at, Some(pose));
+                    }
                 }
             }
         }
         let top = c.bounds().max_position().y;
-        target.unwrap_or(Vec3::new(c.position.x, top, c.position.z))
+        let ty = top.floor() as i32;
+        let fit = poses.iter().find_map(|&(pose, dimensions)| {
+            let height = f64::from(dimensions.height);
+            let blocks = (top - f64::from(ty) + height).ceil() as i32;
+            // DismountHelper.findCeilingFrom with the plain collision shapes.
+            let ceiling = (0..blocks)
+                .find_map(|y| {
+                    let shape = self.block_collision_shape([bx, ty + y, bz]);
+                    (!shape.is_empty()).then(|| f64::from(ty + y) + shape.min(Axis::Y))
+                })
+                .unwrap_or(f64::INFINITY);
+            (top + height <= ceiling).then_some(pose)
+        });
+        (Vec3::new(c.position.x, top, c.position.z), fit)
     }
     /// `MinecartItem.useOn`: a cart on the clicked rail.
     pub(super) fn place_minecart(&mut self, hit: &Hit, stack: &ItemStack) -> bool {
@@ -1810,10 +1870,15 @@ impl Game<'_> {
             }
             // AbstractMinecartContainer.interact: no sneak check.
             CartKind::Chest | CartKind::Hopper => self.open_cart_container(i),
+            // `MinecartFurnace.addFuel`: the held stack `is(#furnace_minecart_fuel)`,
+            // the world's data packs' tag (vanilla's holds coal and charcoal).
             CartKind::Furnace => {
-                let fuel = held
-                    .as_ref()
-                    .is_some_and(|s| matches!(&*s.item, "minecraft:coal" | "minecraft:charcoal"));
+                let fuel = held.as_ref().is_some_and(|s| {
+                    self.items()
+                        .item_tags
+                        .get("minecraft:furnace_minecart_fuel")
+                        .is_some_and(|tag| tag.contains(&*s.item))
+                });
                 // Java int arithmetic: a mod can set any fuel.
                 let fueled = self.carts.update(i, |c| {
                     if !fuel {
@@ -2102,6 +2167,9 @@ impl Game<'_> {
         alpha: f64,
         out: &mut Vec<Vertex>,
     ) {
+        if self.carts.is_empty() {
+            return;
+        }
         let a = alpha as f32;
         let Some(uv) = self
             .gui
@@ -2112,6 +2180,7 @@ impl Game<'_> {
         else {
             return;
         };
+        let mut poses = Poses::pooled();
         // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's mean
         // edge, scaled by the view scale.
         let range = (WIDTH + HEIGHT + WIDTH) / 3.0 * 64.0 * self.view_scale();
@@ -2268,7 +2337,7 @@ impl Game<'_> {
                 }
             }
             let m = base * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
-            let poses = Poses::new(model);
+            poses.reset(model);
             horizon_client::mobs::render::draw(model, m, &poses, uv, 0xFFFF_FFFF, packed, 0, out);
             self.finish_lit_entity(culling, c, out, entity_start);
         }
@@ -2286,7 +2355,7 @@ impl Game<'_> {
             camera: glam::DVec3::ZERO,
             spyglass_outline: self.camera_type.is_first_person() && self.scoping(),
             orientation: glam::Quat::IDENTITY,
-            anim: &|_| horizon_client::block_entity_render::BlockAnim::default(),
+            anim: &|_, _| horizon_client::block_entity_render::BlockAnim::default(),
             texts: None,
             partial: 0.0,
             game_time: self.world.game_time,
@@ -2299,7 +2368,8 @@ impl Game<'_> {
             nether: self.nether_lighting(),
             lid: &|_: [i32; 3]| 0.0,
             sign: &|_| None,
-            banner: &|_| Vec::new(),
+            sign_revision: None,
+            banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|c| self.gui.atlas.glyph_cell(c),
             glyphs: self.gui.atlas.font.epoch(),
@@ -2315,6 +2385,10 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "minecarts/minecart_tnt_tests.rs"]
 mod minecart_tnt_tests;
+
+#[cfg(test)]
+#[path = "minecarts/furnace_fuel_tests.rs"]
+mod furnace_fuel_tests;
 
 /// Local geometry with atlas coordinates resolved for both CPU and GPU consumers.
 #[derive(Clone, Copy)]
@@ -2956,6 +3030,10 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn a_cart_in_fire_takes_fire_damage_and_breaks() {
         crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
             let fire = game
                 .pack
                 .assets
@@ -2985,6 +3063,10 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn an_invulnerable_cart_in_fire_is_lit_but_not_hurt() {
         crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
             let fire = game
                 .pack
                 .assets
@@ -3004,7 +3086,9 @@ mod container_drop_tests {
                 .insert(1, horizon_core::nbt::Tag::Compound(tag));
             game.cart_fire_tick(1, 0);
             assert_eq!(game.carts[0].damage, 0.0);
-            let fire_ticks = game.persist.raw[&1].get("Fire").and_then(horizon_client::nbt_path::int_value);
+            let fire_ticks = game.persist.raw[&1]
+                .get("Fire")
+                .and_then(horizon_client::nbt_path::int_value);
             assert_eq!(fire_ticks, Some(160));
         });
     }
@@ -3017,6 +3101,10 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn a_cart_is_hurt_by_fire_at_the_positions_the_effects_apply_at() {
         crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
             let fire = game
                 .pack
                 .assets
@@ -3365,6 +3453,62 @@ mod tnt_cart_power_tests {
             restored.explosion_speed_factor,
             DEFAULT_EXPLOSION_SPEED_FACTOR
         );
+    }
+}
+
+#[cfg(test)]
+mod default_on_rails_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "daily"]
+    fn default_behaviour_updates_on_rails_every_tick() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            assert!(!game.minecart_improvements());
+            let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
+            chunk.lit = true;
+            game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+            let rail = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:rail")
+                .expect("minecraft:rail state");
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .expect("minecraft:stone state");
+            game.world.set(4, 63, 4, stone).unwrap();
+            game.world.set(4, 64, 4, rail).unwrap();
+            game.world.set(10, 63, 10, stone).unwrap();
+            game.carts.push(Minecart::new(
+                81,
+                CartKind::Rideable,
+                Vec3::new(4.5, 64.0, 4.5),
+            ));
+            assert!(!game.carts[0].on_rails);
+
+            game.tick_carts();
+            assert!(
+                game.carts[0].on_rails,
+                "default minecart behaviour should mark a cart on a rail as on_rails"
+            );
+
+            let air = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:air")
+                .expect("minecraft:air state");
+            game.world.set(4, 64, 4, air).unwrap();
+            game.tick_carts();
+            assert!(
+                !game.carts[0].on_rails,
+                "default minecart behaviour should clear on_rails when off track"
+            );
+        });
     }
 }
 

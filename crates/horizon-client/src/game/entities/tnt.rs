@@ -56,8 +56,28 @@ impl Game<'_> {
                 .rules
                 .bool_at(horizon_client::gamerules::vanilla::TNT_EXPLODES)
     }
+    /// The game path: `TntBlock.prime` draws the push angle only once the
+    /// `tnt_explodes` rule has accepted the prime, so a refused prime leaves
+    /// the level random untouched.
+    pub(super) fn prime_tnt_event_checked(&mut self, pos: BlockPos) {
+        if self.tnt_prime_allowed(pos) {
+            let rot = self.world.random.next_double() * f64::from(std::f32::consts::TAU);
+            self.add_primed_tnt(pos, rot, 80, None, None);
+            return;
+        }
+        self.tnt_refused = Some(pos);
+        let Some(tnt) = self.pack.assets.registry.default_state("minecraft:tnt") else {
+            return;
+        };
+        if self.world.block(pos.x, pos.y, pos.z) == self.world.air {
+            let flags = level_flags::UPDATE_CLIENTS | level_flags::UPDATE_SKIP_ON_PLACE;
+            self.with_level(|b, level, ticks| b.set_block(level, ticks, pos, tnt, flags));
+        }
+    }
+
     /// Primes TNT a level event announced, or, when the mods refuse, puts
     /// back the block the fire or signal had already taken out.
+    #[allow(dead_code)] // mod-facing signature; the game path uses _checked
     pub(super) fn prime_tnt_event(&mut self, pos: BlockPos, rot: f64) {
         if self.tnt_prime_allowed(pos) {
             self.add_primed_tnt(pos, rot, 80, None, None);
@@ -210,6 +230,13 @@ impl Game<'_> {
             entities,
         )?;
         let (id, snow) = (t.id, (t.previous, t.position, t.bounds(), t.velocity));
+        // Entity.applyEffectsFromBlocks: TNT is fire immune, so it is never
+        // `isOnFire` and its fire ticks are set to `-getFireImmuneTicks()`, 0.
+        if let Some(horizon_core::nbt::Tag::Compound(raw)) = self.persist.raw.get_mut(&id)
+            && let Some(fire) = raw.get_mut(&"Fire".into())
+        {
+            *fire = horizon_core::nbt::Tag::Short(0);
+        }
         // Entity.checkFallDamage: fallOn and HIT_GROUND after a fall, during the move.
         if let Some(fall) = landed {
             self.non_living_fall_on(id, snow.1, snow.2, fall);
@@ -285,7 +312,7 @@ impl Game<'_> {
         let uuid = self.uuid_for(id);
         let owner = self.tnt_owner_uuid(self.tnts[i].owner, self.tnts[i].guest);
         let t = &self.tnts[i];
-        horizon_client::entity_nbt::tnt_to_nbt(
+        let mut tag = horizon_client::entity_nbt::tnt_to_nbt(
             t.position,
             t.velocity,
             t.on_ground,
@@ -297,7 +324,10 @@ impl Game<'_> {
             uuid,
             owner,
             self.persist.raw.get(&id),
-        )
+        );
+        // Entity.saveWithoutId: the live `PortalCooldown`.
+        self.save_portal_cooldown(id, &mut tag);
+        tag
     }
     /// `EntityReference.of(owner)`: the UUID of the player or mob that lit it.
     fn tnt_owner_uuid(&mut self, owner: Option<Who>, guest: Option<u32>) -> Option<[i32; 4]> {
@@ -2385,7 +2415,9 @@ mod entity_collision_tests {
                 .unwrap();
             assert!(game.run_command("forceload add 0 0"));
             for x in [3, 6, 9] {
-                assert!(game.run_command(&format!("summon tnt {x}.5 200 8.5 {{fuse:400,NoGravity:1b}}")));
+                assert!(game.run_command(&format!(
+                    "summon tnt {x}.5 200 8.5 {{fuse:400,NoGravity:1b}}"
+                )));
             }
             assert!(game.run_command("summon experience_orb 12.5 200 2.5 {Value:3,NoGravity:1b}"));
             game.tick_world(true).unwrap();
