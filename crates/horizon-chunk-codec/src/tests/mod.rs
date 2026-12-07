@@ -4,6 +4,8 @@ use horizon_client_lib::{
     assets::{Assets, Properties},
     biome::Biomes,
     chunk::{Chunk, ChunkExtras, LevelShape, Light, SavedProto},
+    containers::BlockEntity,
+    items::ItemStack,
     save::{self, BackendChunk, BackendContext, SaveTables},
 };
 use horizon_core::{
@@ -204,6 +206,21 @@ fn repeated_saves_keep_revised_block_entity_nbt() {
         let record = writer.encode_chunk(&chunk, None).unwrap();
         assert_eq!(nbt_bytes(&export(&full(&writer, &record))), expected);
     }
+    let mut entities = std::mem::take(&mut chunk.block_entities);
+    let BlockEntity::Chest(items) = &mut entities[0].1 else {
+        panic!("fixture lacks a chest");
+    };
+    items[0] = Some(ItemStack {
+        item: "minecraft:stone".into(),
+        count: 5,
+        damage: 0,
+        extra: None,
+    });
+    chunk.set_revised_block_entities(entities, [Some(2)]);
+    let changed = nbt_bytes(&export(&chunk));
+    assert_ne!(changed, expected);
+    let record = writer.encode_chunk(&chunk, None).unwrap();
+    assert_eq!(nbt_bytes(&export(&full(&writer, &record))), changed);
 }
 
 #[test]
