@@ -150,6 +150,23 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_named_options_page_opens_on_the_next_title_frame_and_closes_to_title() {
+        use mod_api::{ClientHost, ClientTickPreEvent, Hooks, ModEntry};
+
+        struct OpenControls;
+        #[mod_api::__subscriptions]
+        impl Hooks for OpenControls {
+            fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent) {
+                assert_eq!(
+                    host.request_title(TitleRequest::OptionsPage("other".into())),
+                    NativeTitleResult::InvalidRequest
+                );
+                assert_eq!(
+                    host.request_title(TitleRequest::OptionsPage("controls".into())),
+                    NativeTitleResult::Queued
+                );
+            }
+        }
+
         struct TestLoop;
         impl EventLoopCtl for TestLoop {
             fn exit(&self) {
@@ -158,35 +175,36 @@ mod tests {
             fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
         }
 
-        crate::game::native_entity_refs::tests::with_client_game(|game| {
-            let mut title = game.new_title(game.save.root.clone());
-            title.mode = horizon_client::title::Mode::Main;
-            game.title = Some(title);
-            game.player = None;
-            game.screen = Screen::Playing;
+        mod_platform::testing::with_mods(
+            vec![ModEntry::new(
+                "title_options_navigation",
+                Box::new(OpenControls),
+            )]
+            .into(),
+            || {
+                crate::game::native_entity_refs::tests::with_client_game(|game| {
+                    let mut title = game.new_title(game.save.root.clone());
+                    title.mode = horizon_client::title::Mode::Main;
+                    game.title = Some(title);
+                    game.player = None;
+                    game.screen = Screen::Playing;
 
-            assert_eq!(
-                game.request_title(TitleRequest::OptionsPage("other".into())),
-                NativeTitleResult::InvalidRequest
-            );
-            assert!(game.native_title_request.is_none());
-            assert_eq!(
-                game.request_title(TitleRequest::OptionsPage("controls".into())),
-                NativeTitleResult::Queued
-            );
-            assert_eq!(game.title_state(), TitleState::Main);
-            game.drain_native_title_request(&TestLoop).unwrap();
-            assert_eq!(game.options_page().as_deref(), Some("controls"));
-            assert_eq!(
-                game.request_title(TitleRequest::OptionsPage("sound".into())),
-                NativeTitleResult::NotTitle
-            );
+                    game.native_client_tick_pre();
+                    assert_eq!(game.title_state(), TitleState::Main);
+                    game.drain_native_title_request(&TestLoop).unwrap();
+                    assert_eq!(game.options_page().as_deref(), Some("controls"));
+                    assert_eq!(
+                        game.request_title(TitleRequest::OptionsPage("sound".into())),
+                        NativeTitleResult::NotTitle
+                    );
 
-            game.options_key(winit::keyboard::KeyCode::Escape, None)
-                .unwrap();
-            assert_eq!(game.title_state(), TitleState::Main);
-            assert!(game.options_page().is_none());
-        });
+                    game.options_key(winit::keyboard::KeyCode::Escape, None)
+                        .unwrap();
+                    assert_eq!(game.title_state(), TitleState::Main);
+                    assert!(game.options_page().is_none());
+                });
+            },
+        );
     }
 
     #[test]
