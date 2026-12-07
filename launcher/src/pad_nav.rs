@@ -392,8 +392,14 @@ pub(crate) fn key(name: &'static str, window: &mut Window, cx: &mut App) {
 /// as a keyboard does (`steam://open/keyboard`, as the game opens it). Elsewhere there is a
 /// keyboard to type with.
 fn steam_keyboard() {
-    let deck = std::env::var("SteamDeck").is_ok_and(|v| v == "1")
-        || horizon_launcher::account::game_mode_here();
+    // Steam's Game Mode session (SteamOS and the other gamescope sessions) names itself
+    // `gamescope` in XDG_CURRENT_DESKTOP.
+    let game_mode = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|desktop| desktop.eq_ignore_ascii_case("gamescope"))
+    });
+    let deck = std::env::var("SteamDeck").is_ok_and(|v| v == "1") || game_mode;
     if deck {
         let _ = std::process::Command::new("xdg-open")
             .arg("steam://open/keyboard")
