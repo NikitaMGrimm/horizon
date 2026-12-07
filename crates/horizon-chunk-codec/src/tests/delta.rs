@@ -364,6 +364,27 @@ fn durable_nbt_load_forgets_a_native_baseline() {
 }
 
 #[test]
+fn durable_nbt_load_during_a_plan_keeps_the_reservation_invalid() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let mut chunk = dense_chunk();
+    let position = (chunk.x, chunk.z);
+    let base = save_base(&mut tracker, &chunk);
+    chunk.set(3, chunk.min_y(), 3, 1);
+    let plan = tracker.plan(&chunk, None);
+
+    let record = encode_tag(&export(&chunk), Codec::None).unwrap();
+    finish_durable_load(&mut tracker, position, &record);
+    let BackendChunk::Chunk(mut loaded) = finish_durable_load(&mut tracker, position, &base) else {
+        panic!("expected a native chunk");
+    };
+    let prepared = plan.encode().unwrap();
+    take_delta(&prepared);
+    tracker.confirm_durable(prepared);
+    loaded.set(3, loaded.min_y() + 16, 3, 1);
+    take_full(&tracker.encode(&loaded, None).unwrap());
+}
+
+#[test]
 fn durable_load_during_a_plan_invalidates_the_reservation() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let chunk = dense_chunk();
