@@ -162,6 +162,7 @@ impl LevelAccess for Cells {
                     pos,
                     event: "minecraft:jukebox_stop_play",
                     state: Some(old),
+                    sourceless: true,
                 });
                 self.events.push(LevelEvent::LevelEvent {
                     id: 1011,
@@ -512,6 +513,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 LevelEvent::Player { .. } => {
                     let _ = writeln!(result, "X player");
                 }
+                // `Level.sendParticles`: the fixture draws no particles.
+                LevelEvent::TrailParticle { .. } => {}
             }
         }
         for e in &ticks.block_events {

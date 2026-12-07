@@ -60,7 +60,7 @@ interpolation and game-loop synchronization remain unfinished.
 ## Completion criteria and playable builds
 
 The target is one-to-one parity with pinned Java Edition 26.3. The
-[nightly game releases](https://github.com/horizon-rust/horizon/releases/tag/nightly)
+[nightly game releases](https://gitlab.com/horizon-rust/horizon/-/releases/nightly)
 already publish packages for Windows x64 and ARM64, macOS x64 and ARM64, and Linux x86-64,
 with signed artifact checksums. Package availability does not certify complete parity or
 play on every OS, CPU and GPU combination.
@@ -1529,6 +1529,11 @@ suggestions the server's dispatcher answers as
 `handleCustomCommandSuggestions` does, over 3,000 sessions, and compares the
 input's state and every call. Not compared: the mouse wheel over the
 suggestion list and clipboard keys.
+
+The command parser comparison also checks completion replacement ranges, parse
+errors and their cursors at permission levels 4, 2, and 0. Brigadier's empty
+completion has range `(0, 0)`; a mod's server-side completion hook still
+receives the token range so it can supply the first match.
 
 `horizon_client::creative` is the creative inventory. Its tabs come from
 `creative-inventory.json`, which `VanillaCreativeTabsExporter` writes from

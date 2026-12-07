@@ -162,6 +162,8 @@ mod hardware;
 #[cfg(test)]
 mod parity_tests;
 mod radial_play;
+#[cfg(test)]
+mod source_tests;
 pub(super) use hardware::{PadId, PadRouter};
 
 /// How many of the radial menu's last actions `pad status` lists.
@@ -323,7 +325,10 @@ impl Pads {
     pub(super) fn device_or_virtual(&self) -> Option<Device> {
         self.device.clone().or_else(|| {
             self.in_use.then(|| Device {
-                name: "Virtual controller".to_owned(),
+                name: horizon_client::lang::get_or(
+                    "horizon.pad.virtual_controller",
+                    "Virtual controller",
+                ),
                 vendor: None,
                 product: None,
             })
@@ -400,7 +405,10 @@ impl Game<'_> {
             self.pad_cancel_inputs(event_loop);
         }
         self.pad.context = Some(context);
-        if !self.settings.controller.enabled {
+        // A registered input source drives in the pad modules' place: they read no pad and act on
+        // nothing, as when controllers are off, so a pad's events can't disagree with what the
+        // source answers.
+        if !self.settings.controller.enabled || self.input_source.is_some() {
             self.pad_output_off();
             self.pad_cancel_inputs(event_loop);
             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
@@ -579,7 +587,11 @@ impl Game<'_> {
         self.pad.radial.cancel();
         self.direct_craft_stop();
         let held_sticks = [
-            self.pad_stick_held(0, self.pad.state.left, self.settings.controller.move_deadzone),
+            self.pad_stick_held(
+                0,
+                self.pad.state.left,
+                self.settings.controller.move_deadzone,
+            ),
             self.pad_stick_held(
                 1,
                 self.pad.state.right,
@@ -846,6 +858,10 @@ impl Game<'_> {
             }
             return Ok(());
         }
+        // A mod's own screen hears Escape first, as from the keyboard, and may keep it.
+        if self.mod_screen().is_some() && self.screen_key_pressed(KeyCode::Escape, false) {
+            return Ok(());
+        }
         self.key_pressed(KeyCode::Escape, KeyCode::Escape)
     }
 
@@ -912,7 +928,7 @@ impl Game<'_> {
             return;
         }
         // A long frame (a hitch) must not spin the view.
-        let seconds = seconds.min(0.1);
+        let seconds = seconds.min(horizon_client::input_source::LOOK_SECONDS_CAP);
         let axes = self.pad.state.right;
         let scoping = self.camera_type.is_first_person() && self.scoping();
         let mut turn = None;

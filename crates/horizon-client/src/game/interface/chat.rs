@@ -10,7 +10,10 @@ use horizon_client::{
         Chat, ChatAbilities, ChatAction, ChatScreen, ChatSource, ChatVisibility, Commands,
         QUEUE_EXPAND_ID, SYSTEM_INDICATOR, normalize_chat_message,
     },
-    command::{ArgType, Dispatcher, MOD_COMMAND, Registries},
+    command::{
+        ArgType, Context, Dispatcher, MOD_COMMAND, Registries, Suggestion, SuggestionsBuilder,
+        Suggests,
+    },
     gamerules::GameRules,
     hud::HudBatch,
     screen_draw::Measure,
@@ -33,6 +36,21 @@ pub(super) fn chat_tree(
         Some(server) => &server.chat_tree,
         None => horizon_client::command::vanilla::game_dispatcher(),
     }
+}
+/// `SharedSuggestionProvider.suggest` of `TagCommand.getTags`: the tags
+/// `SharedSuggestionProvider.matchesSubStr` matches the word at `start`.
+pub(in crate::game) fn tag_suggestions(
+    command: &str,
+    start: usize,
+    tags: &[String],
+) -> Vec<Suggestion> {
+    let mut builder = SuggestionsBuilder::new(command, start);
+    builder.suggest_matching(
+        tags.iter()
+            .map(String::as_str)
+            .filter(|tag| tag.encode_utf16().count() <= 32767),
+    );
+    builder.out
 }
 /// The arguments of a typed `/profiler` the client answers itself: only when the chat tree's `profiler` is Horizon's, else the server or mod that owns the name runs it.
 fn horizon_profiler_args<'a>(
@@ -985,6 +1003,54 @@ impl Game<'_> {
                 name: remote.profile_name.clone(),
             });
     }
+    /// ServerCommandSuggestionsProvider: the completions of a guest's command.
+    /// `TagCommand`'s `tag remove` completes from `getTags`, the tags of the
+    /// parsed `targets`, which only the server can resolve and does as the
+    /// guest (`EntityArgument.getEntities(c, "targets")`).
+    pub(super) fn guest_command_suggestions(
+        &mut self,
+        conn: u32,
+        d: &Dispatcher,
+        command: &str,
+    ) -> ((usize, usize), Vec<Suggestion>) {
+        let parse = d.parse(command, &self.ui.registries);
+        let ((start, end), mut suggestions) =
+            d.client_suggestions(&parse, command.len(), &self.ui.registries);
+        let mut range = (start, end);
+        if matches!(
+            d.suggests_at(&parse, command.len(), self.ui.registries.permission),
+            Some(Suggests::EntityTags)
+        ) {
+            let (_, at, context) = parse.context.suggestion_context(command.len());
+            let at = at.min(command.len());
+            let tags = self
+                .as_guest(conn, |g| g.tag_suggestion_values(context))
+                .unwrap_or_default();
+            let tags = tag_suggestions(command, at, &tags);
+            if !tags.is_empty() {
+                suggestions.extend(tags);
+                // `Suggestions.merge`: the word the tags complete, not the
+                // empty range an answer-less local list leaves.
+                range = (at, command.len());
+            }
+        }
+        (range, suggestions)
+    }
+    /// `TagCommand.getTags`: every tag of the parsed `targets`, each once.
+    pub(in crate::game) fn tag_suggestion_values(&mut self, ctx: &Context) -> Vec<String> {
+        let Ok(targets) = self.entities(ctx, "targets", false) else {
+            return Vec::new();
+        };
+        let mut tags: Vec<String> = Vec::new();
+        for target in targets {
+            for tag in self.tags_of(target) {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+        }
+        tags
+    }
     /// `ChatComponent.createScreen`: T or / opens the chat with the draft kept
     /// last time, when this method can restore it (a command draft only for
     /// /), else with its prefix.
@@ -1060,6 +1126,19 @@ impl Game<'_> {
             self.capture(true);
         }
     }
+    /// `ChatScreen.removed` with the INTERRUPTED reason (another screen, or
+    /// none, took the chat's place): the text left in the box stays the draft.
+    pub(super) fn chat_screen_interrupted(&mut self) {
+        let text = self
+            .ui
+            .chat_screen
+            .as_ref()
+            .map_or_else(String::new, |s| s.value().to_owned());
+        self.keep_chat_draft(&text, ChatExit::Interrupted);
+        self.ui.chat_draft_shown = false;
+        self.ui.chat_screen = None;
+        self.ui.chat.reset_scroll();
+    }
     /// `ChatScreen.removed`: the text left in the box becomes the draft unless
     /// `shouldDiscardDraft` (closed on purpose without Save Chat Drafts, or
     /// sent); blank text discards the draft. A draft still shown unchanged
@@ -1095,15 +1174,7 @@ impl Game<'_> {
         // Another screen took over the open chat (death, a container the
         // server opened): `ChatScreen.removed` runs with the INTERRUPTED reason.
         if self.screen != Screen::Chat && self.ui.chat_screen.is_some() {
-            let text = self
-                .ui
-                .chat_screen
-                .as_ref()
-                .map_or_else(String::new, |s| s.value().to_owned());
-            self.keep_chat_draft(&text, ChatExit::Interrupted);
-            self.ui.chat_draft_shown = false;
-            self.ui.chat_screen = None;
-            self.ui.chat.reset_scroll();
+            self.chat_screen_interrupted();
         }
         if self.screen != Screen::Chat {
             self.ui.in_bed_chat = false;
@@ -3180,7 +3251,8 @@ mod enchantment_snapshot_tests {
                 .unwrap()
                 .unwrap(),
         );
-        game.world_tables.as_mut().unwrap().stations.enchantments = synced.clone();
+        let stations = &mut game.world_tables.as_mut().unwrap().stations;
+        std::sync::Arc::make_mut(stations).enchantments = synced.clone();
         std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
             synced;
         assert!(
@@ -3225,7 +3297,8 @@ mod enchantment_snapshot_tests {
             assert_eq!(reg.ids("minecraft:item"), item_ids);
             assert_eq!(reg.effects, effects);
         }
-        game.world_tables.as_mut().unwrap().stations.enchantments = base.clone();
+        let stations = &mut game.world_tables.as_mut().unwrap().stations;
+        std::sync::Arc::make_mut(stations).enchantments = base.clone();
         std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
             base;
         assert!(
