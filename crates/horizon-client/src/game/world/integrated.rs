@@ -1394,6 +1394,7 @@ impl Game<'_> {
             log::info!("Changing view distance to {view}, from {old}");
             host.hub.set_view_distance(view);
             self.settings.render_distance = view;
+            self.streaming.radius = view;
         }
         let simulation = flags.simulation_distance.load(Ordering::Relaxed).max(2);
         let old = host.hub.config.simulation_distance;
