@@ -982,6 +982,10 @@ pub struct Graphics {
     /// not `shaderPack`, which versions before the clean-room rewrite saved and which stays
     /// ignored.
     pub shader_pack: String,
+    /// Built-in shader effect values by `<effect id>` (its switch, 0 or 1) and
+    /// `<effect id>.<setting>`; the registry (`crate::builtin`) holds defaults and ranges.
+    /// Keys are `builtin.<key>` in the file, so a key a newer version wrote survives.
+    pub builtin: std::collections::BTreeMap<String, f32>,
 }
 impl Default for Graphics {
     fn default() -> Self {
@@ -1045,6 +1049,7 @@ impl Default for Graphics {
             watchdog_driver: None,
             translucent_batching: true,
             shader_pack: String::new(),
+            builtin: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1133,6 +1138,19 @@ impl Graphics {
             };
             let number = |d: u32| value.parse().unwrap_or(d);
             match key.trim() {
+                k if k.starts_with("builtin.") => {
+                    let rest = &k["builtin.".len()..];
+                    let (id, setting) = match rest.split_once('.') {
+                        Some((id, setting)) => (id, Some(setting)),
+                        None => (rest, None),
+                    };
+                    if let Ok(raw) = value.parse::<f32>()
+                        && raw.is_finite()
+                    {
+                        let v = crate::builtin::effect(id).map_or(raw, |e| e.clamp(setting, raw));
+                        g.builtin.insert(rest.to_owned(), v);
+                    }
+                }
                 "preset" => g.preset = Preset::parse(value),
                 "lodDistance" => {
                     g.lod_distance = number(g.lod_distance).min(crate::lod::MAX_CHUNKS)
@@ -1340,6 +1358,9 @@ impl Graphics {
             text += &format!("watchdogDriver:{driver}\n");
         }
         text += &format!("msaa4x:{}\n", bool_text(self.msaa4x));
+        for (key, value) in &self.builtin {
+            text += &format!("builtin.{key}:{value}\n");
+        }
         text
     }
     pub fn save(&self, dir: &Path) {
@@ -1403,6 +1424,20 @@ impl Graphics {
         // laptop while a world loaded: a teleport there took ~15% longer. On Apple
         // silicon only the performance cores count (horizon_threads::default_workers).
         horizon_threads::sizing::for_pool_with(self.battery, horizon_threads::sizing::Pool::Jobs)
+    }
+    /// Whether the built-in shader effect `id` is on.
+    pub fn builtin_on(&self, id: &str) -> bool {
+        self.builtin.get(id).is_some_and(|v| *v > 0.5)
+    }
+    /// The value of the built-in effect `id`'s setting `key`: the stored, clamped value,
+    /// else the registry's default (0 for an effect or setting that is not there).
+    pub fn builtin_value(&self, id: &str, key: &str) -> f32 {
+        if let Some(v) = self.builtin.get(&format!("{id}.{key}")) {
+            return *v;
+        }
+        crate::builtin::effect(id)
+            .and_then(|e| e.setting(key))
+            .map_or(0.0, |s| s.default)
     }
     /// The frame cap battery mode adds: 60 in a world, 30 in menus without a
     /// world or while another window has focus.
@@ -1670,6 +1705,38 @@ mod tests {
         assert!(!Graphics::default().hdr_held(held));
     }
 
+    /// Built-in shader effect values ride the same file as every other setting: they
+    /// round-trip, non-finite text never reaches the slider, ranges clamp, and a key a
+    /// newer version wrote survives.
+    #[test]
+    fn builtin_settings_round_trip_and_reject_non_finite_values() {
+        let mut g = Graphics::default();
+        assert!(!g.builtin_on("bloom"));
+        assert_eq!(g.builtin_value("bloom", "intensity"), 0.55);
+        g.builtin.insert("bloom".into(), 1.0);
+        g.builtin.insert("bloom.intensity".into(), 2.0);
+        let back = Graphics::parse(&g.serialize());
+        assert_eq!(back.builtin, g.builtin);
+        let bad = Graphics::parse(
+            "builtin.bloom.intensity:NaN\nbuiltin.bloom.radius:inf\nbuiltin.bloom.threshold:1e9\n",
+        );
+        assert!(bad.builtin_value("bloom", "intensity").is_finite());
+        assert!(bad.builtin_value("bloom", "radius").is_finite());
+        assert_eq!(bad.builtin_value("bloom", "threshold"), 1.0);
+        assert!(
+            Graphics::parse("builtin.bloom.intensity:0.9\n")
+                .builtin
+                .contains_key("bloom.intensity")
+        );
+        // A key from a newer version survives a load and save unchanged.
+        let newer = Graphics::parse("builtin.future_effect.new_setting:0.25\n");
+        assert!(
+            newer
+                .serialize()
+                .contains("builtin.future_effect.new_setting:0.25")
+        );
+    }
+
     #[test]
     fn round_trips() {
         let g = Graphics {
@@ -1733,6 +1800,13 @@ mod tests {
             watchdog_driver: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             translucent_batching: false,
             shader_pack: "Golden Hour".into(),
+            builtin: [
+                ("bloom".to_owned(), 1.0),
+                ("bloom.intensity".to_owned(), 0.75),
+                ("god_rays.radius".to_owned(), 0.4),
+            ]
+            .into_iter()
+            .collect(),
         };
         assert_eq!(Graphics::parse(&g.serialize()), g);
         // 4x MSAA replaces FXAA, TAA and its upscaling, in a file that names them too.

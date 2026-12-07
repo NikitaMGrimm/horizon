@@ -22,6 +22,7 @@ pub mod block_states;
 pub mod border_render;
 pub mod breaking;
 pub mod brewing;
+pub mod builtin;
 pub mod camera;
 pub mod carrier_fences;
 pub mod chat;
