@@ -224,6 +224,18 @@ pub trait DrawContext {
     fn entity(&mut self, entity: &GuiEntity, view: GuiEntityView) -> Result<(), GuiEntityError> {
         Err(GuiEntityError::Unavailable)
     }
+    /// Draws a player preview with the normal skin layers and the same lighting, look and
+    /// clipping as [`Self::entity`]. Works on the title screen once the player model is loaded,
+    /// with no player entity or world. `texture` must name a 64 by 64 dynamic RGBA texture created
+    /// by the calling mod. `model` selects the wide or slim arms.
+    fn player_skin(
+        &mut self,
+        texture: &Identifier,
+        model: PlayerModel,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerSkinError> {
+        Err(GuiPlayerSkinError::Unavailable)
+    }
     /// `Screen.extractMenuBackground`: draws the tiled menu background (32x32) across `rect`
     /// (`[x, y, w, h]` in GUI pixels). If `in_world` is true, uses the dark translucent
     /// texture (`gui/inworld_menu_background`); otherwise uses the opaque dirt-like

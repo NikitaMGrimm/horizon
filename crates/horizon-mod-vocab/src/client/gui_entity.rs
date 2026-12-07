@@ -132,6 +132,37 @@ impl std::fmt::Display for GuiEntityError {
 
 impl std::error::Error for GuiEntityError {}
 
+/// Why [`DrawContext::player_skin`](crate::DrawContext::player_skin) drew nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum GuiPlayerSkinError {
+    /// The client has no drawing resources, or the player model is still loading.
+    Unavailable,
+    /// The named image is not a 64 by 64 dynamic texture owned by the caller.
+    BadTexture,
+    /// The box, size, offset or look does not describe a drawable view.
+    BadView,
+}
+
+impl std::fmt::Display for GuiPlayerSkinError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "the player model is unavailable",
+            Self::BadTexture => "the skin must be an owned 64 by 64 dynamic texture",
+            Self::BadView => "the view's box, size, offset or look is not drawable",
+        })
+    }
+}
+
+impl std::error::Error for GuiPlayerSkinError {}
+
+impl crate::NoBackend for GuiPlayerSkinError {
+    fn no_backend() -> Self {
+        Self::Unavailable
+    }
+}
+
 impl GuiEntityView {
     /// Whether the view can be drawn: a non-empty box, a positive size, all finite.
     pub fn is_drawable(&self) -> bool {

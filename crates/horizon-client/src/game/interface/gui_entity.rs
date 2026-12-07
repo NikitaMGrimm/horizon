@@ -18,7 +18,10 @@ use horizon_core::{
     geometry::Vec3 as Position,
     nbt::{Compound, JavaString, Tag},
 };
-use mod_api::{GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView};
+use mod_api::{
+    GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView, GuiPlayerSkinError, Identifier,
+    PlayerModel,
+};
 use std::{cell::RefCell, sync::Arc};
 
 /// How many entities made for `GuiEntity::Kind` are kept: a mob page shows a
@@ -101,6 +104,58 @@ impl Game<'_> {
         result
     }
 
+    /// A preview owns no entity handle. The model and the atlas may be ready while the title
+    /// screen is open, and the model's vertex data stays in this draw call.
+    pub(in crate::game) fn native_draw_player_skin(
+        &self,
+        batch: &mut HudBatch,
+        texture: &Identifier,
+        model: PlayerModel,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerSkinError> {
+        if self.is_logical_server() {
+            return Err(GuiPlayerSkinError::Unavailable);
+        }
+        let centre = view_centre(view).ok_or(GuiPlayerSkinError::BadView)?;
+        let rest = self.res.rest.get().ok_or(GuiPlayerSkinError::Unavailable)?;
+        let kind = rest
+            .player_type
+            .clone()
+            .ok_or(GuiPlayerSkinError::Unavailable)?;
+        let atlas = &self.gui.atlas;
+        let owner = mod_api::content::crash::current_native_mod();
+        let name = texture.to_string();
+        let rect = self
+            .dynamic_textures
+            .owned_sprite(atlas, owner, &name, [64, 64])
+            .ok_or(GuiPlayerSkinError::BadTexture)?;
+        let skin = [rect.u0, rect.v0, rect.u1, rect.v1];
+        let mut mob = Mob::new_remote(u32::MAX, kind, Position::ZERO, 0.0);
+        mob.skin = Some(name.clone());
+        mob.slim = model == PlayerModel::Slim;
+        let turned = turn(view.look, centre);
+        pose(&mut mob, turned);
+        SCRATCH.with_borrow_mut(|scratch| {
+            scratch.verts.clear();
+            let lookup = |id: &str| (id == name).then_some(skin);
+            horizon_client::mobs::cem_anim::in_gui(|| {
+                horizon_client::mobs::render::render_with(
+                    &mob,
+                    1.0,
+                    DVec3::ZERO,
+                    &lookup,
+                    FULL_BRIGHT,
+                    &rest.mob_data,
+                    &Default::default(),
+                    &[],
+                    &mut scratch.verts,
+                );
+            });
+            emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3)
+                .map_err(|_| GuiPlayerSkinError::BadView)
+        })
+    }
+
     fn draw_entity_with(
         &self,
         batch: &mut HudBatch,
@@ -108,12 +163,7 @@ impl Game<'_> {
         view: GuiEntityView,
         scratch: &mut Scratch,
     ) -> Result<(), GuiEntityError> {
-        let rect = view.rect;
-        let centre = [(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0];
-        // Finite view values can still overflow once combined: refused before any vertex.
-        if !centre.iter().all(|v| v.is_finite()) {
-            return Err(GuiEntityError::BadView);
-        }
+        let centre = view_centre(view).ok_or(GuiEntityError::BadView)?;
         let turned = turn(view.look, centre);
         let mut existing;
         let mob: &mut Mob = match entity {
@@ -132,28 +182,7 @@ impl Game<'_> {
         scratch.verts.clear();
         self.gui_entity_geometry(mob, &mut scratch.verts);
         let height = mob.height();
-        // PictureInPictureRenderer: the box centre, (size, size, -size); then
-        // the translation and Rz(pi) * Rx(the look's pitch).
-        let gui = Mat4::from_translation(Vec3::new(centre[0], centre[1], 0.0))
-            * Mat4::from_scale(Vec3::new(view.size, view.size, -view.size))
-            * Mat4::from_translation(Vec3::new(0.0, height / 2.0 + view.offset_y, 0.0))
-            * Mat4::from_rotation_z(std::f32::consts::PI)
-            * Mat4::from_rotation_x(turned.3.to_radians());
-        if !gui.is_finite() {
-            return Err(GuiEntityError::BadView);
-        }
-        seen_quads(&scratch.verts, gui, &mut scratch.quads);
-        let placed = |q: &SeenQuad| q.0.is_finite() && q.1.iter().flatten().all(|v| v.is_finite());
-        if !scratch.quads.iter().all(placed) {
-            return Err(GuiEntityError::BadView);
-        }
-        let start = batch.vertices.len();
-        for &(_, p, uv, color, _) in &scratch.quads {
-            batch.quad_3d(p, uv, color);
-        }
-        let end = batch.vertices.len();
-        batch.depth_glint_since(start, end, rect);
-        Ok(())
+        emit_gui_geometry(batch, scratch, view, centre, height, turned.3)
     }
 
     /// The index in `made` of the entity of `kind` loaded from `data`, made
@@ -284,6 +313,44 @@ impl Game<'_> {
         });
         self.mod_layer_geometry(mob, None, parts, added, partial, camera, FULL_BRIGHT, out);
     }
+}
+
+fn view_centre(view: GuiEntityView) -> Option<[f32; 2]> {
+    let [x0, y0, x1, y1] = view.rect;
+    let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+    // Finite view values can still overflow once combined.
+    (view.is_drawable() && centre.iter().all(|v| v.is_finite())).then_some(centre)
+}
+
+fn emit_gui_geometry(
+    batch: &mut HudBatch,
+    scratch: &mut Scratch,
+    view: GuiEntityView,
+    centre: [f32; 2],
+    height: f32,
+    pitch: f32,
+) -> Result<(), GuiEntityError> {
+    // PictureInPictureRenderer: the box centre, (size, size, -size); then
+    // the translation and Rz(pi) * Rx(the look's pitch).
+    let gui = Mat4::from_translation(Vec3::new(centre[0], centre[1], 0.0))
+        * Mat4::from_scale(Vec3::new(view.size, view.size, -view.size))
+        * Mat4::from_translation(Vec3::new(0.0, height / 2.0 + view.offset_y, 0.0))
+        * Mat4::from_rotation_z(std::f32::consts::PI)
+        * Mat4::from_rotation_x(pitch.to_radians());
+    if !gui.is_finite() {
+        return Err(GuiEntityError::BadView);
+    }
+    seen_quads(&scratch.verts, gui, &mut scratch.quads);
+    let placed = |q: &SeenQuad| q.0.is_finite() && q.1.iter().flatten().all(|v| v.is_finite());
+    if !scratch.quads.iter().all(placed) {
+        return Err(GuiEntityError::BadView);
+    }
+    let start = batch.vertices.len();
+    for &(_, p, uv, color, _) in &scratch.quads {
+        batch.quad_3d(p, uv, color);
+    }
+    batch.depth_glint_since(start, batch.vertices.len(), view.rect);
+    Ok(())
 }
 
 /// `verts` seen through `gui`, into `quads` far to near: the faces that look

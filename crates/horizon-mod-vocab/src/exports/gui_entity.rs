@@ -1,1 +1,3 @@
-pub use client::gui_entity::{GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView};
+pub use client::gui_entity::{
+    GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView, GuiPlayerSkinError,
+};
