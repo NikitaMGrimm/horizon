@@ -633,7 +633,6 @@ impl Launcher {
                 .child(label)
         };
         let busy_none = busy.is_none();
-        let passive_other = busy_none && other_game.is_some();
         let group = match busy {
             Some((label, progress)) => base
                 .bg(accent.opacity(0.35))
@@ -665,9 +664,10 @@ impl Launcher {
             None if is_selected_running => base
                 .bg(white(0.14))
                 .border_color(white(ui::edge::HOVER))
-                .child(
+                .child(keyboard_home_inside(
                     body(tr("Stop").into(), "stop")
                         .id("play")
+                        .rounded(px(radius::LARGE))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(client) = &this.client {
@@ -675,7 +675,8 @@ impl Launcher {
                             }
                             cx.notify();
                         })),
-                ),
+                    glyph,
+                )),
             None if other_game.is_some() => {
                 let (phase, label, _) = other_game.unwrap();
                 let dot_tone = match phase {
@@ -823,7 +824,10 @@ impl Launcher {
                         },
                     ]))
                     .text_color(on_accent)
-                    .child(main)
+                    .child(keyboard_home_inside(
+                        main.rounded(px(radius::LARGE)),
+                        on_accent,
+                    ))
                     .child(ui::sheen(&SharedString::from("play")))
             }
         };
@@ -861,11 +865,9 @@ impl Launcher {
                 })
                 .active(|s| s.opacity(0.92).shadow(Vec::new()))
             });
-        let (group, more) = if passive_other {
-            (group, keyboard(more, &t))
-        } else {
-            (keyboard_home(group, &t), more)
-        };
+        // Play and its menu are each pressed on their own, so each takes the focus; the group,
+        // which presses nothing, doesn't.
+        let more = keyboard(more, &t);
         let mut wrap = div().relative().child(group.child(more));
         if open {
             let locked = any_game_active || !busy_none;
