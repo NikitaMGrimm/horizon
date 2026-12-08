@@ -24,10 +24,6 @@ struct Out {
     return out;
 }
 
-@fragment fn fs_copy(in: Out) -> @location(0) vec4<f32> {
-    return textureSampleLevel(scene_color, frame_sampler, in.uv, 0.0);
-}
-
 @fragment fn fs_composite(in: Out) -> @location(0) vec4<f32> {
     let frame = textureSampleLevel(scene_color, frame_sampler, in.uv, 0.0);
     let light = textureSampleLevel(shafts, frame_sampler, in.uv, 0.0).rgb;

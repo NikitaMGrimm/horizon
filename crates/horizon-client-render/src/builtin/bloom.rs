@@ -12,11 +12,10 @@ use crate::builtin::BloomConfig;
 const SOURCE_WGSL: &str = include_str!("bloom_source.wgsl");
 const BLUR_WGSL: &str = include_str!("bloom_blur.wgsl");
 const COMPOSITE_WGSL: &str = include_str!("bloom_composite.wgsl");
-const COPY_WGSL: &str = include_str!("bloom_copy.wgsl");
 
-const STAGE_FILES: [&str; 4] = ["copy.wgsl", "source.wgsl", "blur.wgsl", "composite.wgsl"];
+const STAGE_FILES: [&str; 3] = ["source.wgsl", "blur.wgsl", "composite.wgsl"];
 
-/// The stages' format, for the copy and the pyramid; the composite writes the frame's.
+/// The stages' format, for the pyramid; the composite writes the frame's.
 const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The pack the stages are checked as: manifest data only, never written to disk.
@@ -65,10 +64,6 @@ type = "bool"
 default = false
 
 [[post]]
-file = "copy.wgsl"
-output = "scene"
-
-[[post]]
 file = "source.wgsl"
 output = "half"
 scale = 0.5
@@ -87,7 +82,6 @@ file = "composite.wgsl"
 fn pack() -> horizon_shader_api::Pack {
     let files = [
         (horizon_shader_api::MANIFEST, MANIFEST),
-        ("copy.wgsl", COPY_WGSL),
         ("source.wgsl", SOURCE_WGSL),
         ("blur.wgsl", BLUR_WGSL),
         ("composite.wgsl", COMPOSITE_WGSL),
@@ -117,7 +111,6 @@ struct Targets {
 /// The four pipelines for one set of options: pipeline constants are baked in, so a
 /// settings change makes them again.
 struct Pipelines {
-    copy: wgpu::RenderPipeline,
     source: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
@@ -132,7 +125,7 @@ pub struct BloomPass {
     sampler: wgpu::Sampler,
     depth: wgpu::TextureView,
     _depth_texture: wgpu::Texture,
-    modules: [wgpu::ShaderModule; 4],
+    modules: [wgpu::ShaderModule; 3],
     pipelines: Option<Pipelines>,
     cfg: Option<BloomConfig>,
     targets: Option<Targets>,
@@ -240,7 +233,6 @@ impl BloomPass {
         });
         let depth = depth_texture.create_view(&Default::default());
         let modules = [
-            module("Built-in bloom copy"),
             module("Built-in bloom source"),
             module("Built-in bloom blur"),
             module("Built-in bloom composite"),
@@ -277,7 +269,8 @@ impl BloomPass {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        src: &wgpu::TextureView,
+        src: &wgpu::Texture,
+        src_view: &wgpu::TextureView,
         size: [u32; 2],
         cfg: BloomConfig,
     ) -> bool {
@@ -297,14 +290,16 @@ impl BloomPass {
         let targets = self.targets.as_ref().expect("made above");
         let pipelines = self.pipelines.as_ref().expect("made above");
         // The frame into the scene target: the composite reads it while writing the frame.
-        self.pass(
-            device,
-            encoder,
-            &pipelines.copy,
-            &targets.scene.view,
-            src,
-            src,
-            false,
+        // A texture copy, not a sampling pass: the frame is a render target, not a sampled
+        // texture (it has no TEXTURE_BINDING usage).
+        encoder.copy_texture_to_texture(
+            src.as_image_copy(),
+            targets.scene._texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
         );
         self.pass(
             device,
@@ -339,7 +334,7 @@ impl BloomPass {
             device,
             encoder,
             &pipelines.composite,
-            src,
+            src_view,
             &targets.scene.view,
             current,
             true,
@@ -361,20 +356,11 @@ impl BloomPass {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let linear = if self.linear { 1.0 } else { 0.0 };
         let pipelines = Pipelines {
-            copy: pipeline(
-                device,
-                "Built-in bloom copy",
-                &layout,
-                &self.modules[0],
-                INTERMEDIATE,
-                &[],
-                wgpu::ColorWrites::ALL,
-            ),
             source: pipeline(
                 device,
                 "Built-in bloom source",
                 &layout,
-                &self.modules[1],
+                &self.modules[0],
                 INTERMEDIATE,
                 &[("threshold", f64::from(cfg.threshold)), ("linear", linear)],
                 wgpu::ColorWrites::ALL,
@@ -383,7 +369,7 @@ impl BloomPass {
                 device,
                 "Built-in bloom blur",
                 &layout,
-                &self.modules[2],
+                &self.modules[1],
                 INTERMEDIATE,
                 &[("radius", f64::from(cfg.radius))],
                 wgpu::ColorWrites::ALL,
@@ -392,7 +378,7 @@ impl BloomPass {
                 device,
                 "Built-in bloom composite",
                 &layout,
-                &self.modules[3],
+                &self.modules[2],
                 self.format,
                 &[("intensity", f64::from(cfg.intensity)), ("linear", linear)],
                 wgpu::ColorWrites::COLOR,
@@ -548,7 +534,9 @@ fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: INTERMEDIATE,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());

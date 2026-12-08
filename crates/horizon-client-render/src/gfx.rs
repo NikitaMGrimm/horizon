@@ -14313,7 +14313,14 @@ impl Renderer {
                 return;
             };
             let size = [target.width(), target.height()];
-            if !bloom.draw(&self.device, encoder, view, size, self.builtin.cfg.bloom) {
+            if !bloom.draw(
+                &self.device,
+                encoder,
+                target,
+                view,
+                size,
+                self.builtin.cfg.bloom,
+            ) {
                 log::warn!("builtin bloom: draw failed; off until the settings change");
                 self.builtin.failed.push(id);
             }
@@ -14340,6 +14347,7 @@ impl Renderer {
                         &self.device,
                         &self.queue,
                         encoder,
+                        target,
                         view,
                         depth,
                         view_proj,

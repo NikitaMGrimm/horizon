@@ -58,7 +58,6 @@ pub struct GodRays {
     shaft_layout: wgpu::BindGroupLayout,
     output_layout: wgpu::BindGroupLayout,
     shafts_pipeline: wgpu::RenderPipeline,
-    copy_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
     frame_sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
@@ -147,15 +146,6 @@ impl GodRays {
             INTERMEDIATE,
             &[],
         );
-        let copy_pipeline = pipeline(
-            device,
-            "God rays copy",
-            &output_pipeline_layout,
-            &composite_module,
-            "fs_copy",
-            INTERMEDIATE,
-            &[],
-        );
         let composite_pipeline = pipeline(
             device,
             "God rays composite",
@@ -189,7 +179,6 @@ impl GodRays {
             shaft_layout,
             output_layout,
             shafts_pipeline,
-            copy_pipeline,
             composite_pipeline,
             frame_sampler,
             uniform,
@@ -221,7 +210,8 @@ impl GodRays {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        scene: &wgpu::TextureView,
+        scene: &wgpu::Texture,
+        scene_view: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         view_proj: Mat4,
         light_dir: Vec3,
@@ -275,34 +265,16 @@ impl GodRays {
                 },
             ],
         });
-        let copy_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("God rays copy"),
-            layout: &self.output_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(scene),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.frame_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&targets.shafts.view),
-                },
-            ],
-        });
-        fullscreen_pass(
-            encoder,
-            "God rays copy",
-            &targets.copy.view,
-            &self.copy_pipeline,
-            &copy_group,
+        // The frame is a render target, not a sampled texture (no TEXTURE_BINDING): copy it
+        // for the composite to read while it writes the frame.
+        encoder.copy_texture_to_texture(
+            scene.as_image_copy(),
+            targets.copy._texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: self.size[0],
+                height: self.size[1],
+                depth_or_array_layers: 1,
+            },
         );
         fullscreen_pass(
             encoder,
@@ -314,7 +286,7 @@ impl GodRays {
         fullscreen_pass(
             encoder,
             "God rays composite",
-            scene,
+            scene_view,
             &self.composite_pipeline,
             &targets.composite_group,
         );
@@ -454,7 +426,8 @@ fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
         // COPY_SRC: a test reads the shafts back to check the pass wrote light.
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
@@ -537,7 +510,10 @@ mod tests {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // COPY_SRC: the frame is copied before the composite writes it, as in game.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let scene_view = scene.create_view(&Default::default());
@@ -555,6 +531,7 @@ mod tests {
             &device,
             &queue,
             &mut encoder,
+            &scene,
             &scene_view,
             &depth_view,
             view_proj,
