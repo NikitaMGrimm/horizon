@@ -1384,6 +1384,7 @@ fn down(ids: &'static Ids, state: State, id: i32, payload: &[u8]) -> Result<Sent
         | cb::REMOVE_MOB_EFFECT
         | cb::SOUND
         | cb::SOUND_ENTITY
+        | cb::STOP_SOUND
         | cb::SET_ENTITY_DATA
         | cb::CONTAINER_SET_CONTENT
         | cb::CONTAINER_SET_SLOT
@@ -1467,8 +1468,18 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             });
             Some(())
         }
-        play::Clientbound::Sound(s) => sound(&mut s.sound),
-        play::Clientbound::SoundEntity(s) => sound(&mut s.sound),
+        play::Clientbound::Sound(s) => {
+            s.source = sound_source_down(ids, s.source);
+            sound(&mut s.sound)
+        }
+        play::Clientbound::SoundEntity(s) => {
+            s.source = sound_source_down(ids, s.source);
+            sound(&mut s.sound)
+        }
+        play::Clientbound::StopSound(s) => {
+            s.source = s.source.map(|source| sound_source_down(ids, source));
+            Some(())
+        }
         play::Clientbound::SetEntityData(d) => {
             d.values
                 .retain_mut(|(_, kind, value)| entity_value(ids, *kind, value));
@@ -1511,6 +1522,17 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
         _ => Some(()),
     }
 }
+
+/// The `SoundSource` the client has: `ui` (10) came with 1.21.6, so `FriendlyByteBuf.readEnum(SoundSource.class)`
+/// of an older client indexes past its last constant (`voice`, 9) and drops the connection. It hears `master`.
+fn sound_source_down(ids: &Ids, source: i32) -> i32 {
+    if ids.quirks.components_before_1_21_6 && source == SOUND_SOURCE_UI {
+        0
+    } else {
+        source
+    }
+}
+const SOUND_SOURCE_UI: i32 = 10;
 
 /// One entity data value renumbered for the older client: false drops it (a particle it lacks).
 fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
@@ -3027,6 +3049,82 @@ mod tests {
             r.varint().unwrap();
             assert_eq!(play::AddEntity::read(&mut r).unwrap().kind, 12);
             assert_eq!(s.clientbound(&add(33)).unwrap(), None);
+        }
+    }
+
+    /// `SoundSource.UI` (ordinal 10) first exists in 1.21.6: `FriendlyByteBuf.readEnum(SoundSource.class)` of
+    /// `ClientboundSoundPacket`, `ClientboundSoundEntityPacket` and `ClientboundStopSoundPacket` indexes
+    /// `getEnumConstants()` and throws for it on 1.21.5 and older, so those clients get `master` (0) instead.
+    #[test]
+    fn the_ui_sound_source_is_master_for_a_client_before_1_21_6() {
+        let sound = |source| {
+            play::Clientbound::Sound(play::Sound {
+                sound: (-1, Some(("minecraft:ui.button.click".into(), None))),
+                source,
+                x: 1,
+                y: 2,
+                z: 3,
+                volume: 1.0,
+                pitch: 1.0,
+                seed: 7,
+            })
+            .encode()
+        };
+        let entity = |source| {
+            play::Clientbound::SoundEntity(play::SoundEntity {
+                sound: (-1, Some(("minecraft:ui.button.click".into(), None))),
+                source,
+                id: 4,
+                volume: 1.0,
+                pitch: 1.0,
+                seed: 7,
+            })
+            .encode()
+        };
+        let stop = |source| {
+            play::Clientbound::StopSound(play::StopSound {
+                source: Some(source),
+                sound: None,
+            })
+            .encode()
+        };
+        for (version, expected) in [
+            (ServerVersion::V1_20_2, 0),
+            (ServerVersion::V1_20_3, 0),
+            (ServerVersion::V1_20_6, 0),
+            (ServerVersion::V1_21_1, 0),
+            (ServerVersion::V1_21_3, 0),
+            (ServerVersion::V1_21_4, 0),
+            (ServerVersion::V1_21_5, 0),
+            (ServerVersion::V1_21_6, 10),
+            (ServerVersion::V1_21_11, 10),
+        ] {
+            let s = ClientSession::new(version);
+            s.reading.store(to_u8(State::Play), Ordering::Release);
+            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let read = |packet: Vec<u8>| {
+                let sent = s.clientbound(&packet).unwrap().unwrap();
+                let mut r = Reader::new(&sent);
+                r.varint().unwrap();
+                Reader::new(r.rest()).rest().to_vec()
+            };
+            let body = read(sound(10));
+            let mut r = Reader::new(&body);
+            let _holder = r.varint().unwrap();
+            let _location = r.string(32767).unwrap();
+            let _range = r.bool().unwrap();
+            assert_eq!(r.varint().unwrap(), expected, "sound {version:?}");
+            let body = read(entity(10));
+            let mut r = Reader::new(&body);
+            let _holder = r.varint().unwrap();
+            let _location = r.string(32767).unwrap();
+            let _range = r.bool().unwrap();
+            assert_eq!(r.varint().unwrap(), expected, "sound_entity {version:?}");
+            let body = read(stop(10));
+            assert_eq!(body, [1, expected as u8], "stop_sound {version:?}");
+            // A source the client has stays as it is.
+            let body = read(stop(7));
+            assert_eq!(body, [1, 7], "stop_sound {version:?}");
         }
     }
 
