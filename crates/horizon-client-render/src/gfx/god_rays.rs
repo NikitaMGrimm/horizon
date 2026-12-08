@@ -66,8 +66,8 @@ pub struct GodRays {
     targets: Option<Targets>,
     /// A pipeline or allocation failed: off until `retry` (the settings changed).
     failed: bool,
-    /// The first draw logged where the light is, so a smoke run can tell "ran" from "skipped".
-    noted: bool,
+    /// The last light position logged, so a smoke run sees each on/off-screen transition.
+    last_light: Option<Option<Vec2>>,
 }
 
 impl GodRays {
@@ -196,7 +196,7 @@ impl GodRays {
             size,
             targets: None,
             failed: false,
-            noted: false,
+            last_light: None,
         })
     }
 
@@ -232,17 +232,20 @@ impl GodRays {
         if self.failed || self.size[0] == 0 || self.size[1] == 0 {
             return !self.failed;
         }
-        let Some(light) = screen_position(view_proj, light_dir) else {
-            if !self.noted {
-                self.noted = true;
-                log::info!("builtin god rays: on, the sun or moon is off screen");
+        let light = screen_position(view_proj, light_dir);
+        // Log each crossing of the screen edge (and the first frame), not every frame: a
+        // smoke run can then tell whether the sun was ever in view.
+        let was = self.last_light.map(|l| l.is_some());
+        self.last_light = Some(light);
+        if was != Some(light.is_some()) {
+            match light {
+                Some(uv) => log::info!("builtin god rays: light on screen at {uv:?}"),
+                None => log::info!("builtin god rays: the sun or moon is off screen"),
             }
+        }
+        let Some(light) = light else {
             return true;
         };
-        if !self.noted {
-            self.noted = true;
-            log::info!("builtin god rays: on, light at {light:?}");
-        }
         if !self.make_targets(device) {
             return false;
         }
@@ -448,7 +451,10 @@ fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: INTERMEDIATE,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        // COPY_SRC: a test reads the shafts back to check the pass wrote light.
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
@@ -461,6 +467,142 @@ fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
 #[cfg(test)]
 mod tests {
     use glam::{Mat4, Vec3};
+
+    fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = crate::gfx::test_gpu::instance();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .ok()?;
+        let limits = adapter.limits();
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("god-rays-test"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(limits),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }))
+        .ok()
+    }
+
+    /// The shafts pass writes light towards the sun on a real device, with the world depth
+    /// bound as a depth texture. This is the end-to-end check an offscreen A/B cannot make
+    /// when the sun happens to be off screen.
+    #[test]
+    fn the_shafts_pass_writes_light_towards_the_sun() {
+        let Some((device, queue)) = test_device() else {
+            eprintln!("god rays GPU unavailable");
+            return;
+        };
+        let size = [64u32, 64];
+        let extent = wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        };
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("god rays test depth"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        // Sky everywhere (0 in reversed-Z): nothing blocks a shaft. A pass clears depth;
+        // writing a depth texture as a copy is forbidden.
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("god rays test depth clear"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        let scene = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("god rays test scene"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let scene_view = scene.create_view(&Default::default());
+        let mut rays = super::GodRays::new(&device, wgpu::TextureFormat::Rgba16Float, size)
+            .expect("god rays pipelines");
+        let cfg = crate::builtin::GodRaysConfig {
+            enabled: true,
+            intensity: 0.97,
+            samples: 13,
+            max_distance: 144.0,
+        };
+        // A centred sun: the light direction is straight ahead.
+        let view_proj = Mat4::perspective_rh(1.2, 1.0, 0.05, 100.0);
+        assert!(rays.draw(
+            &device,
+            &queue,
+            &mut encoder,
+            &scene_view,
+            &depth_view,
+            view_proj,
+            Vec3::new(0.0, 0.0, -1.0),
+            0.05,
+            100.0,
+            cfg,
+        ));
+        let shafts = &rays.targets.as_ref().unwrap().shafts;
+        // The shafts draw at half resolution.
+        let shafts_size = [size[0].div_ceil(2), size[1].div_ceil(2)];
+        let bytes_per_row =
+            (shafts_size[0] * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(bytes_per_row) * u64::from(shafts_size[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            shafts._texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(shafts_size[1]),
+                },
+            },
+            wgpu::Extent3d {
+                width: shafts_size[0],
+                height: shafts_size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        read.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = read.get_mapped_range(..).unwrap();
+        let at = |x: usize, y: usize| {
+            let p = &data[y * bytes_per_row as usize + x * 8..];
+            half::f16::from_le_bytes([p[0], p[1]]).to_f32()
+        };
+        let centre = at(16, 16);
+        let corner = at(0, 0);
+        assert!(centre > 0.05, "centre {centre}, corner {corner}");
+        assert!(centre >= corner, "centre {centre}, corner {corner}");
+    }
 
     #[test]
     fn the_sun_behind_the_camera_has_no_screen_position() {
