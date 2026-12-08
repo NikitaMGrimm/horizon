@@ -9,7 +9,6 @@ struct Params {
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
-@group(0) @binding(2) var depth_sampler: sampler;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -23,15 +22,22 @@ struct Out {
     return out;
 }
 
+fn depth_at(dims: vec2<i32>, uv: vec2<f32>) -> f32 {
+    // A depth texture cannot be filtered or sampled at a level: load the nearest texel.
+    let p = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
+    return textureLoad(scene_depth, p, 0);
+}
+
 @fragment fn fs_shafts(in: Out) -> @location(0) vec4<f32> {
     let light = params.light_cap.xy;
-    let scene = textureSampleLevel(scene_depth, depth_sampler, in.uv, 0.0);
+    let dims = vec2<i32>(textureDimensions(scene_depth));
+    let scene = depth_at(dims, in.uv);
     let samples = max(params.counts.x, 1u);
     var shafts = 0.0;
     for (var i = 0u; i < samples; i = i + 1u) {
         let t = (f32(i) + 0.5) / f32(samples);
         let at = mix(in.uv, light, t);
-        let depth = textureSampleLevel(scene_depth, depth_sampler, at, 0.0);
+        let depth = depth_at(dims, at);
         // Geometry within the cap and nearer than the pixel blocks the shaft; reversed-Z,
         // so a nearer surface has the larger depth.
         let blocked = depth > scene && depth >= params.light_cap.z;

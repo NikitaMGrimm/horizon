@@ -60,7 +60,6 @@ pub struct GodRays {
     shafts_pipeline: wgpu::RenderPipeline,
     copy_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
-    depth_sampler: wgpu::Sampler,
     frame_sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     size: [u32; 2],
@@ -74,6 +73,10 @@ impl GodRays {
     /// the device rejects the pipelines.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) -> Option<Self> {
         let format = format.remove_srgb_suffix();
+        // Every creation below, shader modules and layouts too, is inside these scopes: a bad
+        // shader or an exhausted GPU disables the effect instead of reaching wgpu uncaught.
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shafts_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("God rays"),
             source: wgpu::ShaderSource::Wgsl(include_str!("god_rays.wgsl").into()),
@@ -110,11 +113,7 @@ impl GodRays {
         };
         let shaft_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("God rays shafts"),
-            entries: &[
-                uniform_entry,
-                texture(1, wgpu::TextureSampleType::Depth),
-                sampler(2, wgpu::SamplerBindingType::NonFiltering),
-            ],
+            entries: &[uniform_entry, texture(1, wgpu::TextureSampleType::Depth)],
         });
         let output_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("God rays composite"),
@@ -137,8 +136,6 @@ impl GodRays {
                 bind_group_layouts: &[Some(&output_layout)],
                 ..Default::default()
             });
-        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shafts_pipeline = pipeline(
             device,
             "God rays shafts",
@@ -166,14 +163,6 @@ impl GodRays {
             format,
             &[],
         );
-        let depth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("God rays depth"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
         let frame_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("God rays frame"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -200,7 +189,6 @@ impl GodRays {
             shafts_pipeline,
             copy_pipeline,
             composite_pipeline,
-            depth_sampler,
             frame_sampler,
             uniform,
             size,
@@ -270,10 +258,6 @@ impl GodRays {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
                 },
             ],
         });
@@ -493,6 +477,25 @@ mod tests {
         let a = march(4, depth);
         let b = march(16, depth);
         assert!(a <= b + 1e-3 && b <= 1.0 + 1e-3);
+    }
+
+    /// The WGSL is valid and uses the depth texture the way wgpu allows: this caught a
+    /// `textureSampleLevel` on a depth texture that crashed the device.
+    #[test]
+    fn the_stages_are_valid_wgsl() {
+        for (name, src) in [
+            ("shafts", include_str!("god_rays.wgsl")),
+            ("composite", include_str!("god_rays_composite.wgsl")),
+        ] {
+            let module =
+                naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
     }
 
     #[test]
