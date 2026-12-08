@@ -10,17 +10,29 @@ use crate::builtin::GodRaysConfig;
 /// The shafts' format, and the frame copy's: high precision, so HDR stays HDR.
 const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The light's position on screen (UV, y down), or `None` when it is behind the camera or
-/// off screen.
-pub(crate) fn screen_position(view_proj: Mat4, dir: Vec3) -> Option<Vec2> {
+/// The light on screen: where the shafts converge (UV, y down, kept inside the screen)
+/// and how strongly they show, fading out over one screen width past the edge. `None`
+/// when the light is behind the camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Light {
+    pub uv: Vec2,
+    pub fade: f32,
+}
+
+/// The light's screen position and strength, or `None` when it is behind the camera.
+pub(crate) fn screen_position(view_proj: Mat4, dir: Vec3) -> Option<Light> {
     // A directional light is a point at infinity: w = 0 keeps the camera's translation out.
     let clip = view_proj * dir.extend(0.0);
     if clip.w <= 0.0 {
         return None;
     }
     let ndc = clip.truncate() / clip.w;
-    let uv = Vec2::new(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
-    ((0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y)).then_some(uv)
+    let raw = Vec2::new(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
+    // A light just past the edge still makes shafts, converging on the edge; one far
+    // outside fades away so the effect does not show from every direction.
+    let uv = raw.clamp(Vec2::ZERO, Vec2::ONE);
+    let fade = (1.0 - (raw - uv).length()).clamp(0.0, 1.0);
+    (fade > 0.0).then_some(Light { uv, fade })
 }
 
 /// One march sample's visibility: 0 when the sample's reversed-Z depth is nearer than the
@@ -67,7 +79,7 @@ pub struct GodRays {
     /// A pipeline or allocation failed: off until `retry` (the settings changed).
     failed: bool,
     /// The last light position logged, so a smoke run sees each on/off-screen transition.
-    last_light: Option<Option<Vec2>>,
+    last_light: Option<Option<Light>>,
 }
 
 impl GodRays {
@@ -231,8 +243,8 @@ impl GodRays {
         self.last_light = Some(light);
         if was != Some(light.is_some()) {
             match light {
-                Some(uv) => log::info!("builtin god rays: light on screen at {uv:?}"),
-                None => log::info!("builtin god rays: the sun or moon is off screen"),
+                Some(l) => log::info!("builtin god rays: light at {:?} (fade {})", l.uv, l.fade),
+                None => log::info!("builtin god rays: the sun or moon is behind the camera"),
             }
         }
         let Some(light) = light else {
@@ -243,10 +255,10 @@ impl GodRays {
         }
         let targets = self.targets.as_ref().expect("made above");
         let light_cap = [
-            light.x,
-            light.y,
+            light.uv.x,
+            light.uv.y,
             cap_depth(near, far, cfg.max_distance),
-            cfg.intensity,
+            cfg.intensity * light.fade,
         ];
         let counts = [cfg.samples.max(1), 0, 0, 0];
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&light_cap));
@@ -595,6 +607,40 @@ mod tests {
             * Mat4::perspective_rh(1.2, 1.5, 0.05, 1000.0);
         assert_eq!(super::screen_position(vp, Vec3::new(0.0, 0.0, 1.0)), None);
         assert!(super::screen_position(vp, Vec3::new(0.0, 0.0, -5.0)).is_some());
+    }
+
+    /// Vanilla's pitch: positive looks down. The noon sun is overhead, so it is on
+    /// screen only when looking up (negative pitch).
+    #[test]
+    fn the_noon_sun_is_on_screen_only_when_looking_up() {
+        let vp = |pitch: f32| {
+            crate::gfx::world_projection(70.0, 16.0 / 9.0, 512.0)
+                * crate::camera::view_matrix(0.0, pitch)
+        };
+        let noon = Vec3::new(0.0, 1.0, 0.0);
+        assert!(
+            super::screen_position(vp(-60.0), noon).is_some(),
+            "looking up 60 degrees must see the noon sun"
+        );
+        assert_eq!(
+            super::screen_position(vp(60.0), noon),
+            None,
+            "looking down must not"
+        );
+    }
+
+    /// A light just past the edge still makes shafts, converging on the edge and fading,
+    /// instead of vanishing as soon as it leaves the screen.
+    #[test]
+    fn a_light_just_past_the_edge_keeps_shafts_with_a_fade() {
+        let vp = crate::gfx::world_projection(70.0, 16.0 / 9.0, 512.0)
+            * crate::camera::view_matrix(0.0, 0.0);
+        let light = super::screen_position(vp, Vec3::new(0.9, 0.0, 0.6)).expect("in front");
+        assert!(
+            light.uv.x == 0.0 || light.uv.x == 1.0,
+            "the light is kept on the edge: {light:?}"
+        );
+        assert!(light.fade > 0.0 && light.fade < 1.0, "{light:?}");
     }
 
     #[test]
