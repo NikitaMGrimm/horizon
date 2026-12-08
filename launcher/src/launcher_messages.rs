@@ -524,172 +524,24 @@ impl Launcher {
                             // just did: the instance's notice is read again.
                             self.api_notice.replace(None);
                             if let Some(action) = start_crash {
-                                self.client_error = Some(match action {
-                                    backend::StartCrashAction::Switched { crashed, api_label } => {
-                                        let line = format!(
-                                            "Horizon launcher: the {crashed} renderer crashed while starting in {}, so graphicsApi was switched from auto to {api_label}",
-                                            home.display()
+                                if let backend::StartCrashAction::Switched { crashed, api_label } =
+                                    action
+                                {
+                                    let line = format!(
+                                        "Horizon launcher: the {crashed} renderer crashed while starting in {}, so graphicsApi was switched from auto to {api_label}",
+                                        home.display()
+                                    );
+                                    // Windows only, as the record and the notice are.
+                                    if std::env::consts::OS == "windows" {
+                                        eprintln!("{line}");
+                                        console_page::keep_line(
+                                            &mut self.prepare_log,
+                                            &mut self.log_revision,
+                                            line,
                                         );
-                                        // Windows only, as the record and the notice are.
-                                        if std::env::consts::OS == "windows" {
-                                            eprintln!("{line}");
-                                            console_page::keep_line(
-                                                &mut self.prepare_log,
-                                                &mut self.log_revision,
-                                                line,
-                                            );
-                                        }
-                                        trf(
-                                            "Horizon's {crashed} renderer crashed while starting on this \
-                                             graphics card, so the game now uses {api}. Press Play to \
-                                             start it again. Video Settings > Graphics API switches back.",
-                                            &[("crashed", crashed), ("api", api_label)],
-                                        )
                                     }
-                                    backend::StartCrashAction::EnvOverride { crashed, var_name } => {
-                                        trf(
-                                            "Horizon's {crashed} renderer crashed while starting on \
-                                             this graphics card. Settings in {home} were left \
-                                             unchanged because {var_name} overrides them; unset \
-                                             or change {var_name} before starting again.",
-                                            &[
-                                                ("crashed", crashed),
-                                                ("home", &home.display().to_string()),
-                                                ("var_name", var_name),
-                                            ],
-                                        )
-                                    }
-                                    backend::StartCrashAction::Manual {
-                                        crashed,
-                                        chosen,
-                                        source,
-                                        options_manual,
-                                        fallback,
-                                    } => {
-                                        let home_str = home.display().to_string();
-                                        match (crashed == chosen, source, fallback) {
-                                            (
-                                                true,
-                                                backend::ManualApiSource::HorizonGraphics,
-                                                Some((fallback_key, fallback_label)),
-                                            ) => {
-                                                let auto_hint = if options_manual {
-                                                    String::new()
-                                                } else {
-                                                    " (or graphicsApi:auto)".to_owned()
-                                                };
-                                                trf(
-                                                    "Horizon's {crashed} renderer crashed while \
-                                                     starting on this graphics card. {chosen} was \
-                                                     kept because it is set in your graphics \
-                                                     settings; change graphicsApi:{fallback_key}\
-                                                     {auto_hint} in {home}/horizon-graphics.txt \
-                                                     to use {fallback_label}.",
-                                                    &[
-                                                        ("crashed", crashed),
-                                                        ("chosen", chosen),
-                                                        ("fallback_key", fallback_key),
-                                                        ("auto_hint", &auto_hint),
-                                                        ("home", &home_str),
-                                                        ("fallback_label", fallback_label),
-                                                    ],
-                                                )
-                                            }
-                                            (
-                                                true,
-                                                backend::ManualApiSource::OptionsTxt,
-                                                Some((fallback_key, fallback_label)),
-                                            ) => {
-                                                let change = if matches!(
-                                                    fallback_key,
-                                                    "opengl" | "vulkan"
-                                                ) {
-                                                    format!(
-                                                        "change preferredGraphicsBackend to \"{fallback_key}\" (or \"default\") in {home_str}/options.txt (or set graphicsApi:{fallback_key} in {home_str}/horizon-graphics.txt)"
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "set graphicsApi:{fallback_key} in {home_str}/horizon-graphics.txt (or reset preferredGraphicsBackend to \"default\" in {home_str}/options.txt)"
-                                                    )
-                                                };
-                                                trf(
-                                                    "Horizon's {crashed} renderer crashed while \
-                                                     starting on this graphics card. {chosen} was \
-                                                     kept because preferredGraphicsBackend is set \
-                                                     in {home}/options.txt; {change} to use \
-                                                     {fallback_label}.",
-                                                    &[
-                                                        ("crashed", crashed),
-                                                        ("chosen", chosen),
-                                                        ("home", &home_str),
-                                                        ("change", &change),
-                                                        ("fallback_label", fallback_label),
-                                                    ],
-                                                )
-                                            }
-                                            (
-                                                false,
-                                                backend::ManualApiSource::HorizonGraphics,
-                                                Some((fallback_key, fallback_label)),
-                                            ) => trf(
-                                                "Horizon's {crashed} fallback renderer crashed \
-                                                 while starting on this graphics card ({chosen} \
-                                                 is set in {home}/horizon-graphics.txt and could \
-                                                 not start). Set graphicsApi:{fallback_key} in \
-                                                 {home}/horizon-graphics.txt to use \
-                                                 {fallback_label}.",
-                                                &[
-                                                    ("crashed", crashed),
-                                                    ("chosen", chosen),
-                                                    ("home", &home_str),
-                                                    ("fallback_key", fallback_key),
-                                                    ("fallback_label", fallback_label),
-                                                ],
-                                            ),
-                                            (
-                                                false,
-                                                backend::ManualApiSource::OptionsTxt,
-                                                Some((fallback_key, fallback_label)),
-                                            ) => trf(
-                                                "Horizon's {crashed} fallback renderer crashed \
-                                                 while starting on this graphics card ({chosen} \
-                                                 is set in {home}/options.txt and could not \
-                                                 start). Set graphicsApi:{fallback_key} in \
-                                                 {home}/horizon-graphics.txt (or reset \
-                                                 preferredGraphicsBackend to \"default\" in \
-                                                 {home}/options.txt) to use {fallback_label}.",
-                                                &[
-                                                    ("crashed", crashed),
-                                                    ("chosen", chosen),
-                                                    ("home", &home_str),
-                                                    ("fallback_key", fallback_key),
-                                                    ("fallback_label", fallback_label),
-                                                ],
-                                            ),
-                                            (true, _, None) => trf(
-                                                "Horizon's {crashed} renderer crashed while \
-                                                 starting on this graphics card. {chosen} was \
-                                                 kept in {home}; no other working graphics API \
-                                                 is available in your settings.",
-                                                &[
-                                                    ("crashed", crashed),
-                                                    ("chosen", chosen),
-                                                    ("home", &home_str),
-                                                ],
-                                            ),
-                                            (false, _, None) => trf(
-                                                "Horizon's {crashed} fallback renderer crashed \
-                                                 while starting on this graphics card ({chosen} \
-                                                 is set in {home} and could not start).",
-                                                &[
-                                                    ("crashed", crashed),
-                                                    ("chosen", chosen),
-                                                    ("home", &home_str),
-                                                ],
-                                            ),
-                                        }
-                                    }
-                                });
+                                }
+                                self.client_error = Some(format_start_crash_action(action, &home));
                             } else if error.is_some() || report.is_some() {
                                 let summary = report
                                     .as_ref()
@@ -822,6 +674,140 @@ fn stale_list() -> Option<String> {
     horizon_launcher::dist::stale_notice(issued_at.as_deref(), now)
 }
 
+fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path::Path) -> String {
+    let home_str = home.display().to_string();
+    match action {
+        backend::StartCrashAction::Switched { crashed, api_label } => trf(
+            "Horizon's {crashed} renderer crashed while starting on this graphics card, so the \
+             game now uses {api}. Press Play to start it again. Video Settings > Graphics API \
+             switches back.",
+            &[("crashed", crashed), ("api", api_label)],
+        ),
+        backend::StartCrashAction::EnvOverride { crashed, var_name } => trf(
+            "Horizon's {crashed} renderer crashed while starting on this graphics card. Settings \
+             in {home} were left unchanged because environment variable {var_name} is set; unset \
+             or change {var_name} before starting again.",
+            &[
+                ("crashed", crashed),
+                ("home", &home_str),
+                ("var_name", var_name),
+            ],
+        ),
+        backend::StartCrashAction::Manual {
+            crashed,
+            chosen,
+            source,
+            fallback,
+        } => match (crashed == chosen, source, fallback) {
+            (
+                true,
+                backend::ManualApiSource::HorizonGraphics,
+                Some((fallback_key, fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept because it is set in your graphics settings; change \
+                 graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("fallback_key", fallback_key),
+                    ("home", &home_str),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (
+                true,
+                backend::ManualApiSource::OptionsTxt,
+                Some((fallback_key @ ("opengl" | "vulkan"), fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept because preferredGraphicsBackend is set in {home}/options.txt; \
+                 change preferredGraphicsBackend to \"{fallback_key}\" in {home}/options.txt \
+                 (or set graphicsApi:{fallback_key} in {home}/horizon-graphics.txt) to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                    ("fallback_key", fallback_key),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (
+                true,
+                backend::ManualApiSource::OptionsTxt,
+                Some((fallback_key, fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept because preferredGraphicsBackend is set in {home}/options.txt; \
+                 set graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                    ("fallback_key", fallback_key),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (
+                false,
+                backend::ManualApiSource::HorizonGraphics,
+                Some((fallback_key, fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} fallback renderer crashed while starting on this graphics \
+                 card ({chosen} is set in {home}/horizon-graphics.txt and could not start). Set \
+                 graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                    ("fallback_key", fallback_key),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (
+                false,
+                backend::ManualApiSource::OptionsTxt,
+                Some((fallback_key, fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} fallback renderer crashed while starting on this graphics \
+                 card ({chosen} is set in {home}/options.txt and could not start). Set \
+                 graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                    ("fallback_key", fallback_key),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (true, _, None) => trf(
+                "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept in {home}; no other working graphics API is available in your \
+                 settings.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                ],
+            ),
+            (false, _, None) => trf(
+                "Horizon's {crashed} fallback renderer crashed while starting on this graphics \
+                 card ({chosen} is set in {home} and could not start).",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                ],
+            ),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,5 +856,48 @@ mod tests {
             prepare_outcome(None, Some("v1"), |_| false),
             Some(not_prepared_after("v1"))
         );
+    }
+
+    #[test]
+    fn start_crash_guidance_names_explicit_fallback_without_auto_or_default() {
+        let home = std::path::Path::new("/tmp/horizon-inst");
+        // Manual Vulkan on Windows via options.txt must recommend graphicsApi:dx12, never "default".
+        let msg = format_start_crash_action(
+            backend::StartCrashAction::Manual {
+                crashed: "Vulkan",
+                chosen: "Vulkan",
+                source: backend::ManualApiSource::OptionsTxt,
+                fallback: Some(("dx12", "DirectX 12")),
+            },
+            home,
+        );
+        assert!(msg.contains("graphicsApi:dx12"), "{msg}");
+        assert!(msg.contains("/tmp/horizon-inst"), "{msg}");
+        assert!(!msg.contains("default"), "{msg}");
+        assert!(!msg.contains("auto"), "{msg}");
+
+        // Manual Vulkan on Linux via horizon-graphics.txt must recommend graphicsApi:opengl, never "auto".
+        let linux_msg = format_start_crash_action(
+            backend::StartCrashAction::Manual {
+                crashed: "Vulkan",
+                chosen: "Vulkan",
+                source: backend::ManualApiSource::HorizonGraphics,
+                fallback: Some(("opengl", "OpenGL")),
+            },
+            home,
+        );
+        assert!(linux_msg.contains("graphicsApi:opengl"), "{linux_msg}");
+        assert!(!linux_msg.contains("auto"), "{linux_msg}");
+
+        // Two env vars set names both.
+        let env_msg = format_start_crash_action(
+            backend::StartCrashAction::EnvOverride {
+                crashed: "OpenGL",
+                var_name: "WGPU_BACKEND and HORIZON_GRAPHICS_API",
+            },
+            home,
+        );
+        assert!(env_msg.contains("WGPU_BACKEND"), "{env_msg}");
+        assert!(env_msg.contains("HORIZON_GRAPHICS_API"), "{env_msg}");
     }
 }

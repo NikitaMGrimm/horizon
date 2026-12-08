@@ -2915,81 +2915,69 @@ pub enum StartCrashAction {
         crashed: &'static str,
         chosen: &'static str,
         source: ManualApiSource,
-        options_manual: bool,
         fallback: Option<(&'static str, &'static str)>,
     },
 }
 
 fn env_graphics_override(horizon_api: Option<&str>, wgpu_backend: bool) -> Option<&'static str> {
-    if horizon_api.is_some_and(|v| {
+    let horizon_active = horizon_api.is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "auto" | "vulkan" | "dx12" | "opengl"
         )
-    }) {
-        return Some("HORIZON_GRAPHICS_API");
+    });
+    match (wgpu_backend, horizon_active) {
+        (true, true) => Some("WGPU_BACKEND and HORIZON_GRAPHICS_API"),
+        (true, false) => Some("WGPU_BACKEND"),
+        (false, true) => Some("HORIZON_GRAPHICS_API"),
+        (false, false) => None,
     }
-    if wgpu_backend {
-        return Some("WGPU_BACKEND");
-    }
-    None
 }
 
 fn options_manual_api(home: &Path) -> Option<(&'static str, &'static str)> {
     let text =
         crate::instances::read_text_capped(&home.join("options.txt"), crate::instances::MAX_TEXT_FILE)
             .ok()?;
+    let mut last = None;
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
         if key.trim() == "preferredGraphicsBackend" {
-            return match value.trim().trim_matches('"') {
+            last = match value.trim().trim_matches('"') {
                 "opengl" => Some(("opengl", "OpenGL")),
                 "vulkan" => Some(("vulkan", "Vulkan")),
                 _ => None,
             };
         }
     }
-    None
+    last
 }
 
 fn configured_api(home: &Path) -> ConfiguredApi {
     if let Ok(text) =
         crate::instances::read_text_capped(&home.join(GRAPHICS_FILE), crate::instances::MAX_TEXT_FILE)
     {
+        let mut last = None;
         for line in text.lines() {
             let Some((key, value)) = line.split_once(':') else {
                 continue;
             };
             if key.trim() == "graphicsApi" {
                 let val = value.trim();
-                if val.eq_ignore_ascii_case("auto") {
-                    break;
-                }
-                if val.eq_ignore_ascii_case("opengl") {
-                    return ConfiguredApi::Manual {
-                        source: ManualApiSource::HorizonGraphics,
-                        api: "opengl",
-                        label: "OpenGL",
-                    };
-                }
-                if val.eq_ignore_ascii_case("vulkan") {
-                    return ConfiguredApi::Manual {
-                        source: ManualApiSource::HorizonGraphics,
-                        api: "vulkan",
-                        label: "Vulkan",
-                    };
-                }
-                if val.eq_ignore_ascii_case("dx12") {
-                    return ConfiguredApi::Manual {
-                        source: ManualApiSource::HorizonGraphics,
-                        api: "dx12",
-                        label: "DirectX 12",
-                    };
-                }
-                break;
+                last = if val.eq_ignore_ascii_case("opengl") {
+                    Some((ManualApiSource::HorizonGraphics, "opengl", "OpenGL"))
+                } else if val.eq_ignore_ascii_case("vulkan") {
+                    Some((ManualApiSource::HorizonGraphics, "vulkan", "Vulkan"))
+                } else if val.eq_ignore_ascii_case("dx12") {
+                    Some((ManualApiSource::HorizonGraphics, "dx12", "DirectX 12"))
+                } else {
+                    None
+                };
             }
+        }
+        if let Some((source, api, label)) = last {
+            return ConfiguredApi::Manual { source, api, label };
         }
     }
     if let Some((api, label)) = options_manual_api(home) {
@@ -3077,7 +3065,6 @@ fn start_crash_action_with_env<S: AsRef<str>>(
                 crashed: crashed.label(),
                 chosen: label,
                 source,
-                options_manual: options_manual_api(run_home).is_some(),
                 fallback: manual_crash_fallback(crashed, os, api),
             })
         }
@@ -6472,7 +6459,6 @@ pub fn {f}("
                 crashed: "OpenGL",
                 chosen: "OpenGL",
                 source: ManualApiSource::HorizonGraphics,
-                options_manual: false,
                 fallback: Some(("dx12", "DirectX 12")),
             })
         );
@@ -6489,7 +6475,6 @@ pub fn {f}("
                 crashed: "Vulkan",
                 chosen: "OpenGL",
                 source: ManualApiSource::HorizonGraphics,
-                options_manual: false,
                 fallback: None,
             })
         );
@@ -6501,16 +6486,15 @@ pub fn {f}("
                 crashed: "OpenGL",
                 chosen: "OpenGL",
                 source: ManualApiSource::HorizonGraphics,
-                options_manual: false,
                 fallback: Some(("vulkan", "Vulkan")),
             })
         );
 
-        // options.txt guidance when graphicsApi is Auto (case-insensitive) and preferredGraphicsBackend is manual.
+        // options.txt guidance when graphicsApi is Auto (case-insensitive) and last preferredGraphicsBackend is manual.
         fs::write(root.join(GRAPHICS_FILE), "graphicsApi:AUTO\n").unwrap();
         fs::write(
             root.join("options.txt"),
-            "version:4790\npreferredGraphicsBackend:\"opengl\"\n",
+            "version:4790\npreferredGraphicsBackend:\"default\"\npreferredGraphicsBackend:\"opengl\"\n",
         )
         .unwrap();
         assert_eq!(
@@ -6519,16 +6503,25 @@ pub fn {f}("
                 crashed: "OpenGL",
                 chosen: "OpenGL",
                 source: ManualApiSource::OptionsTxt,
-                options_manual: true,
                 fallback: Some(("dx12", "DirectX 12")),
             })
+        );
+        // Last options.txt entry wins when it returns to "default".
+        fs::write(
+            root.join("options.txt"),
+            "version:4790\npreferredGraphicsBackend:\"opengl\"\npreferredGraphicsBackend:\"default\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            configured_api(&root),
+            ConfiguredApi::Auto
         );
         assert_eq!(
             fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
             "graphicsApi:AUTO\n"
         );
 
-        // Inherited environment override leaves files untouched and names the variable.
+        // Inherited environment override (single and both variables) leaves files untouched and names them.
         fs::remove_file(root.join("options.txt")).unwrap();
         assert_eq!(
             start_crash_action_with_env(&gl_log, "windows", &root, &root, "", Some("opengl"), false),
@@ -6542,6 +6535,13 @@ pub fn {f}("
             Some(StartCrashAction::EnvOverride {
                 crashed: "OpenGL",
                 var_name: "WGPU_BACKEND",
+            })
+        );
+        assert_eq!(
+            start_crash_action_with_env(&gl_log, "windows", &root, &root, "", Some("vulkan"), true),
+            Some(StartCrashAction::EnvOverride {
+                crashed: "OpenGL",
+                var_name: "WGPU_BACKEND and HORIZON_GRAPHICS_API",
             })
         );
         assert_eq!(
