@@ -526,6 +526,7 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+ "ureq",
  "wasm-encoder 0.261.0",
  "wasmparser 0.261.0",
  "wat",
@@ -2716,7 +2717,10 @@ name = "horizon-release-sign"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2727,6 +2731,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "getrandom 0.3.4",
+ "horizon-addresses",
  "horizon-anticheat",
  "horizon-chat-filter",
  "horizon-mcp",

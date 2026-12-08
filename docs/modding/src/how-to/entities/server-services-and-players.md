@@ -229,13 +229,30 @@ unjoinable world for `hidden`, and no server list for `nickname`.
 
 Changing what the server list shows (a MOTD with colours or a random line, an icon, fake counts, a hidden player list):
 the `server_list_ping` hook is heard once for each status request, on the game thread, before the answer goes out.
-`protocol` and `virtual_host` (the host the client typed, without its port) are read-only; `motd` (`Text`),
+`protocol`, `virtual_host` (the host the client typed, without its port) and `address` (the client's IP, empty for an
+integrated server's own player) are read-only; `motd` (`Text`),
 `favicon` (`Option<Vec<u8>>`, PNG bytes), `online`, `max_players`, `sample` (`Vec<(String, u128)>`, a name and the UUID
 the list shows) and `hide_players` start as vanilla's answer. `hide_players` leaves out the whole players part;
 `cancel` closes the connection without an answer. At most 64 sample entries are kept, and an icon that is not a PNG
 is dropped. An answer longer than a client reads (32767 characters) is replaced by the plain one, and so is any answer
 the mods do not finish within half a second. With no listener the request is not put to the game thread at all.
 The legacy ping of pre-1.7 clients is not asked.
+
+## Turning bots away
+
+Two hooks hear a connection before the server has spent anything on it. Both run off the game thread and have no
+`Host`, so keep what they need in your mod behind a `Mutex` or atomics, answer quickly, and log or act on the world
+later from `server_tick`.
+
+`connection_accepted` hears every socket the listener accepts, with its IP `address`, before a byte is read: status
+pings, the legacy ping, logins and sockets past the connection limit. `Flow::Cancel` closes it with no reply. It runs on
+the listener's thread, so while it runs no other connection is accepted.
+
+`player_login_start` hears a login's `address`, `name`, `protocol` and `host` before encryption and the Mojang lookup.
+`Flow::Cancel` disconnects the client with `reason`, or a plain "Disconnected". The name is only what the client claims;
+`player_login` hears the authenticated one later.
+
+Behind a proxy, `address` in all three hooks (these and `server_list_ping`) is the proxy's.
 
 ## Resource packs
 
@@ -336,8 +353,8 @@ return `false` for a stale handle, a client, or a value the rule refuses.
 On a server, `host.tick_times()` returns the last 100 tick durations in
 nanoseconds (the tick numbered `n` at index `n % 100`; `tick_stats()` has the
 average). `host.server_view_distance()` and `host.server_simulation_distance()`
-read the distances in chunks; `host.server_set_view_distance(d)` and
-`host.server_set_simulation_distance(d)` change them live for 2 to 32 on a
+read the distances in chunks; `host.server_set_view_distance(d)` (2 to 32) and
+`host.server_set_simulation_distance(d)` (0 to 32) change them live on a
 dedicated server and return `false` otherwise. `server.properties` is not
 written.
 
@@ -376,6 +393,7 @@ sets how many players may be on. Server only.
 | `host.commands().run_command_with_output(line)` | `run_command` with its feedback kept, on the same run path and source (the console's: one leading slash dropped, permission level 4, from the overworld's spawn): the same `CommandResult` as `entity.run_command_with_output` (see [server commands](server-commands.md)), with `success` (what `run_command` returns) and `feedback`, what the console would print as plain text, at most 256 lines of 4096 bytes each (further lines dropped, a longer one cut at a character boundary). Only the command's own feedback is kept, never lines logged meanwhile. A command that ran and failed is `success: false` with its message in `feedback`. A line run where no server is open to players, or empty once whitespace and the slash are dropped, runs nothing and is `success: false` with no feedback, as `run_command` answers `false` for it; there is no refusal type, as nothing here tells those apart from a failure that `run_command` cannot. The dedicated console's own commands (`stop`, `op`, `whitelist`, `ban`) are not reached and answer as a command that failed. A call made while another one runs captures its own feedback; the outer capture keeps what it had. |
 | `host.commands().command_info(label)` | Paper's `Server.getCommandMap().getCommand(label)`: the command the label names (a leading slash dropped), as a `CommandInfo` with `name`, `aliases` (vanilla's roots that redirect to it), `usages`, `level` (the lowest a mod's usages ask, or vanilla's permission) and `vanilla`. A native mod's registered usages are looked up first, then vanilla's root, with an alias resolved (`tp` gives `teleport`). `None` when neither has it. Reads only. Horizon has no permission nodes, so the level is the answer; the owning mod is not reported. |
 | `host.commands().command_names()` | The root names of every command the server answers, native mods' and vanilla's (aliases included), sorted, each once. Empty without a server world. |
+| `host.commands().detach_reply()` / `host.commands().reply_later(handle, line)` | A reply a command gives after it returned, as a plugin keeps the `CommandSender` and writes to it from a task. Inside a `run_mod_command` listener `detach_reply` keeps the command's source and returns a `CommandReplyHandle` (`None` anywhere else, and for a player's command with no acting player); the handle is `Copy`, one handle may answer many times, and the 64 newest of a session are kept. `reply_later` tells that source the `Text` as `feedback` would have: the console's line goes to the server log (one log line per text line, control characters turned into spaces, each cut at 4096 bytes), a player's goes to their chat (not while `send_command_feedback` is off), a command block's or minecart's to its last output. A silenced source and a command block that is gone take the line and drop it, as vanilla's do. Refuses with `CommandReplyRefusal::Unknown` (a handle the game did not give out, or let go), `SourceGone` (the player left) or `BadText` (deeper than 512 component nodes), delivering nothing. RCON's reply has been sent when the command returned, so a delayed answer to an RCON source goes to the log as the console's. |
 | `host.server_max_players()` / `host.server_set_max_players(n)` | Paper's `Server.getMaxPlayers` and `setMaxPlayers`: the limit logins are refused beyond and the server list shows, live. The read is `None` where no server is open to players, its one reason. The write takes effect from the next login and ping, changes players already on nothing, and does not write `server.properties` (a restart goes back to it, as Paper's does; the management protocol's `max_players` setting does write it). Zero is taken. Refuses, changing nothing, with `PlayerLimitRefusal::NotOpen` or `TooHigh { maximum }` for a limit above `i32::MAX`, vanilla's `int`. |
 ## Inventory, ender chest and saved data
 
@@ -452,3 +470,16 @@ reads. `host.set_offline_player_data(uuid, data)` replaces that file whole, the 
 `OfflinePlayerDataRefusal::Online` while the player is connected: change a connected player through the player writes
 (their inventory, ender chest and hands), since their file is written again when they leave. A client or a remote world
 gets `NoServer`, and a file that cannot be written gets `Write`; nothing is changed by a refusal.
+`host.create_offline_player_data(uuid, name)` writes a fresh file for a UUID that never joined, so the writes above have
+something to edit: empty inventory and ender chest, full health and food, the world's default game mode, the Overworld at
+the world spawn and `bukkit.lastKnownName` set to `name`. It refuses with `OfflinePlayerDataRefusal::Exists` when a file
+(or its backup) is already there, and otherwise like `set_offline_player_data`.
+
+`host.translate("death.attack.lava")` gives the language template the server
+has for a key, placeholders left in (`None` for an unknown key). A dedicated
+server reads `en_us` plus any resource pack on top, so every player gets the
+same text. `text.render(host)` flattens a `Text` to plain text through it, with
+`%s`, `%1$s` and `%%` filled from the arguments; an unknown key falls back to
+the component's `fallback`, then to the key. Styles are dropped, and a score,
+NBT value or inline object renders as nothing. Use it to log a death or
+advancement message as text without bundling any game file.
