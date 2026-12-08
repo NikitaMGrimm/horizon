@@ -76,6 +76,32 @@ fn package(root: &Path, id: &str, jars: Vec<JarRef>, native: bool) -> PathBuf {
 }
 
 #[test]
+fn a_jar_that_pins_a_url_is_fetched_from_it_without_a_lookup() {
+    let home = Scratch::new();
+    let (jar, bytes) = source(b"pinned");
+    let url = "https://edge.forgecdn.net/files/1/2/example-1.jar";
+    let pinned = jar.clone().with_url(url.into()).unwrap();
+    let jars = requirements(std::slice::from_ref(&pinned));
+    assert_eq!(jars[0].url.as_deref(), Some(url));
+    prepare_with(
+        &home.0,
+        &jars,
+        Permission::Allow,
+        |_| panic!("a pinned url needs no metadata lookup"),
+        |fetched, jar, dest| {
+            assert_eq!(fetched, url);
+            assert_eq!(jar.sha512(), pinned.sha512());
+            fs::write(dest, &bytes).map_err(|e| e.to_string())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(jar.cache_path(&home.0.join("jars"))).unwrap(),
+        bytes
+    );
+}
+
+#[test]
 fn conflicting_metadata_for_one_exact_hash_is_refused_across_mods() {
     let (jar, _) = source(b"shared");
     for (id, version) in [("other", "1"), ("example", "2")] {

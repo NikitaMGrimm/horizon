@@ -162,6 +162,7 @@ fn prepare_with(
                 owners: requirement.owners.clone(),
                 jar: requirement.jar.clone(),
                 path: requirement.jar.cache_path(&cache),
+                url: requirement.url.clone(),
             })
             .collect()
     };
@@ -170,7 +171,17 @@ fn prepare_with(
             missing: missing_entries(),
         });
     }
-    let missing_refs: Vec<_> = missing.iter().map(|requirement| &requirement.jar).collect();
+    // A jar whose manifest pins a `url` (a CurseForge file) is fetched from it; the rest go
+    // through one Modrinth lookup.
+    let pinned: BTreeMap<String, String> = missing
+        .iter()
+        .filter_map(|requirement| Some((requirement.jar.sha512().into(), requirement.url.clone()?)))
+        .collect();
+    let missing_refs: Vec<_> = missing
+        .iter()
+        .filter(|requirement| requirement.url.is_none())
+        .map(|requirement| &requirement.jar)
+        .collect();
     if let Permission::Ask(ask) = permission {
         if !ask(&missing_refs) {
             return Err(PrepareError::Refused {
@@ -178,17 +189,25 @@ fn prepare_with(
             });
         }
     }
-    let urls = lookup(&missing_refs).map_err(|reason| PrepareError::Lookup {
-        missing: missing_entries(),
-        reason,
-    })?;
-    let urls: Vec<_> = missing_refs
+    let mut urls = if missing_refs.is_empty() {
+        BTreeMap::new()
+    } else {
+        lookup(&missing_refs).map_err(|reason| PrepareError::Lookup {
+            missing: missing_entries(),
+            reason,
+        })?
+    };
+    urls.extend(pinned);
+    let downloads: Vec<(&str, &JarRef, PathBuf)> = missing
         .iter()
-        .map(|jar| {
+        .map(|requirement| {
+            let jar = &requirement.jar;
+            let path = jar.cache_path(&cache);
             urls.get(jar.sha512())
+                .map(|url| (url.as_str(), jar, path.clone()))
                 .ok_or_else(|| PrepareError::Download {
-                    jar: Box::new((*jar).clone()),
-                    path: jar.cache_path(&cache),
+                    jar: Box::new(jar.clone()),
+                    path,
                     reason: tr("no exact file on Modrinth").into(),
                 })
         })
@@ -197,8 +216,7 @@ fn prepare_with(
         path: cache.clone(),
         source,
     })?;
-    for (jar, url) in missing_refs.into_iter().zip(urls) {
-        let path = jar.cache_path(&cache);
+    for (url, jar, path) in downloads {
         download(url, jar, &path).map_err(|reason| PrepareError::Download {
             jar: Box::new(jar.clone()),
             path,

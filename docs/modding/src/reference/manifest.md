@@ -265,6 +265,23 @@ client still refuses to load without it. A jar without `take`, or with any `data
 sides. A file shared by several mods is client-only only when every owner's `take` leaves out `data/`. There
 is no separate side key.
 
+**A file Modrinth does not carry.** The launcher looks a jar up on Modrinth by its SHA-512; a file Modrinth
+does not index (a CurseForge jar, whose lookup needs an API key but whose CDN address a pack manifest already
+states) names that address instead:
+
+```toml
+[[jar]]
+id = "original_mod"
+version = "6.0.10"
+sha512 = "…"
+url = "https://edge.forgecdn.net/files/1234/567/original_mod-6.0.10.jar"
+```
+
+The scheme is `https`, with no port and no user info, so a manifest cannot send the player's request to a local
+service; the manifest is refused otherwise. The address is not part of the file's identity: two mods listing the
+same `sha512` need not agree on it, and the first owner that names one supplies it for every owner.
+`cargo horizon-mod use-jar --url <https://…>` records it.
+
 Original jars stay in `<game home>/jars/<sha512>.jar`; no bytes are copied into a
 mod. The launcher checks and supplies exact files, and the existing ZIP readers
 write only the decoded resource cache. The complete ordered reference list,
@@ -279,7 +296,13 @@ requirement fails as a whole; it never publishes code without the matching data.
 A missing input during `/reload` reports the typed failure to the command source
 and keeps the previous data and composed root. Content-only mods have no code to
 strand: each whole mod can instead be refused, with the reason in its Mods screen panel, including
-every owner of a shared missing file. The game never downloads jars.
+every owner of a shared missing file.
+
+**When the game fetches.** A jar the cache does not hold and whose table names a `url` is downloaded while the
+game starts. The file is written beside its destination and renamed only once its SHA-512 matches, and nothing
+larger than 512 MiB is kept. The game names no address of its own: a jar without a `url` is the launcher's to
+look up and fetch, and one that cannot be fetched leaves the file missing, so the refusal above still names it
+and a content mod still loads without it.
 
 ## Source paths
 
