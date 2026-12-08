@@ -157,6 +157,10 @@ fn component_id(name: &str) -> Option<i32> {
     let name = name.strip_prefix("minecraft:")?;
     KINDS.iter().find(|(n, _)| *n == name).map(|(_, id)| *id)
 }
+/// 26.4 inserted `dispense_behavior` at 45; every later legacy component moved one id.
+fn pinned_component(kind: i32) -> i32 {
+    if kind >= 45 { kind + 1 } else { kind }
+}
 fn text(value: Option<&Tag>) -> Option<String> {
     d::as_str(value)
 }
@@ -182,7 +186,7 @@ fn registry_id(registry: &str, name: &str) -> Result<i32> {
 fn registry_name(registry: &str, id: i32) -> Result<String> {
     ids::legacy_registry_name(registry, id)
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| Error::new(format!("legacy item id missing from {registry}")))
+        .ok_or_else(|| Error::new(format!("legacy item id {id} missing from {registry}")))
 }
 fn id_tag(registry: &str, value: Option<&Tag>) -> Result<i32> {
     registry_id(
@@ -245,7 +249,7 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
         let name = name.to_string_lossy();
         if let Some(removed) = name.strip_prefix('!') {
             if let Some(kind) = component_id(removed) {
-                stack.removed.push(kind);
+                stack.removed.push(pinned_component(kind));
             }
             continue;
         }
@@ -291,10 +295,11 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                 colors: int_array(value.get("colors")),
             },
             18 => Component::TooltipDisplay {
+                split: d::as_bool(value.get("split_lines"), true),
                 hide: d::as_bool(value.get("hide_tooltip"), false),
                 hidden: list(value.get("hidden_components"))
                     .iter()
-                    .filter_map(|v| component_id(&text(Some(v))?))
+                    .filter_map(|v| component_id(&text(Some(v))?).map(pinned_component))
                     .collect(),
             },
             21 => Component::Bool(d::as_bool(Some(value), false)),
@@ -433,7 +438,7 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
             79 => bees(value)?,
             _ => continue,
         };
-        stack.added.push((kind, value));
+        stack.added.push((pinned_component(kind), value));
     }
     Ok(stack)
 }
@@ -781,7 +786,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                 "Lore",
                 Tag::List(values.iter().map(json_text).collect()),
             ),
-            (13 | 45, Component::Enchantments(values)) => {
+            (13 | 46, Component::Enchantments(values)) => {
                 let values = values
                     .iter()
                     .map(|(id, level)| {
@@ -809,7 +814,12 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     d::set(&mut tag, "CustomModelData", Tag::Int(*value as i32));
                 }
             }
-            (18, Component::TooltipDisplay { hide: all, hidden }) => {
+            (
+                18,
+                Component::TooltipDisplay {
+                    hide: all, hidden, ..
+                },
+            ) => {
                 if *all {
                     hide |= 255;
                 }
@@ -820,9 +830,9 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                         4 => 4,
                         15 => 8,
                         14 => 16,
-                        45 => 32,
-                        47 => 64,
-                        58 => 128,
+                        46 => 32,
+                        48 => 64,
+                        59 => 128,
                         k if v1_21_4::ADDITIONAL.contains(k) => 32,
                         _ => 0,
                     };
@@ -833,24 +843,24 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     d::set(&mut tag, "Enchantments", Tag::List(Vec::new()));
                 }
             }
-            (47, Component::Int(value)) => set_sub(&mut tag, "display", "color", Tag::Int(*value)),
-            (48, Component::Int(value)) => d::set(&mut tag, "map", Tag::Int(*value)),
-            (51 | 52, Component::Stacks(values)) => {
+            (48, Component::Int(value)) => set_sub(&mut tag, "display", "color", Tag::Int(*value)),
+            (49, Component::Int(value)) => d::set(&mut tag, "map", Tag::Int(*value)),
+            (52 | 53, Component::Stacks(values)) => {
                 d::set(
                     &mut tag,
-                    if *kind == 51 {
+                    if *kind == 52 {
                         "ChargedProjectiles"
                     } else {
                         "Items"
                     },
                     Tag::List(values.iter().map(legacy_saved).collect::<Result<_>>()?),
                 );
-                if *kind == 51 {
+                if *kind == 52 {
                     d::set(&mut tag, "Charged", Tag::Byte(i8::from(!values.is_empty())));
                 }
             }
             (
-                53,
+                54,
                 Component::Potion {
                     potion,
                     color,
@@ -881,7 +891,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     } // New custom potion names have no old field.
                 }
             }
-            (55, Component::StewEffects(values)) => d::set(
+            (56, Component::StewEffects(values)) => d::set(
                 &mut tag,
                 "effects",
                 Tag::List(
@@ -899,7 +909,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                         .collect::<Result<_>>()?,
                 ),
             ),
-            (56, Component::WritableBook { pages, filtered }) => {
+            (57, Component::WritableBook { pages, filtered }) => {
                 d::set(
                     &mut tag,
                     "pages",
@@ -915,7 +925,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     d::set(&mut tag, "filtered_pages", filtered_pages);
                 }
             }
-            (57, Component::WrittenBook(book)) => {
+            (58, Component::WrittenBook(book)) => {
                 d::set(&mut tag, "title", d::string(&book.title));
                 d::set(&mut tag, "author", d::string(&book.author));
                 d::set(&mut tag, "generation", Tag::Int(book.generation));
@@ -938,7 +948,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     d::set(&mut tag, "filtered_pages", filtered_pages);
                 }
             }
-            (58, Component::Trim { material, pattern }) => d::set(
+            (59, Component::Trim { material, pattern }) => d::set(
                 &mut tag,
                 "Trim",
                 Tag::compound([
@@ -952,12 +962,12 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     ),
                 ]),
             ),
-            (63, Component::Instrument(id)) => d::set(
+            (64, Component::Instrument(id)) => d::set(
                 &mut tag,
                 "instrument",
                 d::string(&registry_name("minecraft:instrument", *id)?),
             ),
-            (69, Component::LodestoneTracker { target, tracked }) => {
+            (70, Component::LodestoneTracker { target, tracked }) => {
                 if let Some((dimension, [x, y, z])) = target {
                     d::set(&mut tag, "LodestoneDimension", d::string(dimension));
                     d::set(
@@ -972,16 +982,16 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                 }
                 d::set(&mut tag, "LodestoneTracked", Tag::Byte(i8::from(*tracked)));
             }
-            (70, Component::FireworkExplosion(value)) => {
+            (71, Component::FireworkExplosion(value)) => {
                 d::set(&mut tag, "Explosion", legacy_explosion(value))
             }
-            (71, Component::Fireworks { flight, .. }) => {
+            (72, Component::Fireworks { flight, .. }) => {
                 set_sub(&mut tag, "Fireworks", "Flight", Tag::Byte(*flight as i8))
             }
-            (72, Component::Profile(profile)) => {
+            (73, Component::Profile(profile)) => {
                 d::set(&mut tag, "SkullOwner", legacy_profile(profile))
             }
-            (74, Component::BannerPatterns(layers)) => {
+            (75, Component::BannerPatterns(layers)) => {
                 let layers = layers
                     .iter()
                     .map(|(id, color)| {
@@ -999,13 +1009,13 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     .collect::<Result<Vec<_>>>()?;
                 set_sub(&mut tag, "BlockEntityTag", "Patterns", Tag::List(layers));
             }
-            (75, Component::Int(color)) => {
+            (76, Component::Int(color)) => {
                 set_sub(&mut tag, "BlockEntityTag", "Base", Tag::Int(*color))
             }
             (kind, Component::Raw(bytes)) => legacy_raw(&mut tag, kind, bytes)?,
             _ => {}
         }
-        if let (71, Component::Fireworks { explosions, .. }) = (*kind, value)
+        if let (72, Component::Fireworks { explosions, .. }) = (*kind, value)
             && !explosions.is_empty()
         {
             set_sub(
@@ -1116,7 +1126,7 @@ fn bees(value: &Tag) -> Result<Component> {
 fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
     let mut r = Reader::new(bytes);
     match kind {
-        49 => {
+        50 => {
             const ICONS: &[&str] = &[
                 "player",
                 "frame",
@@ -1202,8 +1212,8 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             "AttributeModifiers",
             Tag::List(legacy_attributes(&mut r)?),
         ),
-        59 => d::set(tag, "DebugProperty", r.nbt()?),
-        60 | 62 => {
+        60 => d::set(tag, "DebugProperty", r.nbt()?),
+        61 | 63 => {
             let id = r.varint()?;
             let mut data = r.nbt()?;
             if let Some(name) = data.get("CustomName").cloned() {
@@ -1213,7 +1223,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
                 &mut data,
                 "id",
                 d::string(&registry_name(
-                    if kind == 60 {
+                    if kind == 61 {
                         "minecraft:entity_type"
                     } else {
                         "minecraft:block_entity_type"
@@ -1223,7 +1233,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             );
             d::set(
                 tag,
-                if kind == 60 {
+                if kind == 61 {
                     "EntityTag"
                 } else {
                     "BlockEntityTag"
@@ -1231,15 +1241,15 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
                 data,
             );
         }
-        61 => {
+        62 => {
             if let Tag::Compound(data) = r.nbt()? {
                 for (key, value) in data {
                     d::set(tag, &key.to_string_lossy(), value);
                 }
             }
         }
-        68 => d::set(tag, "Recipes", r.nbt()?),
-        76 => {
+        69 => d::set(tag, "Recipes", r.nbt()?),
+        77 => {
             let mut sherds = Vec::new();
             for _ in 0..4 {
                 sherds.push(if r.bool()? {
@@ -1253,7 +1263,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             set_sub(tag, "BlockEntityTag", "sherds", Tag::List(sherds));
         }
-        77 => {
+        78 => {
             let mut items = Vec::new();
             for slot in 0..r.count(256)? {
                 if r.bool()? {
@@ -1264,7 +1274,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             set_sub(tag, "BlockEntityTag", "Items", Tag::List(items));
         }
-        78 => {
+        79 => {
             let mut state = d::empty_map();
             for _ in 0..r.count(65536)? {
                 let key = r.string(32767)?;
@@ -1272,7 +1282,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             d::set(tag, "BlockStateTag", state);
         }
-        79 => {
+        80 => {
             let mut bees = Vec::new();
             for _ in 0..r.count(65536)? {
                 let id = r.varint()?;
@@ -1293,7 +1303,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             set_sub(tag, "BlockEntityTag", "Bees", Tag::List(bees));
         }
-        81 => {
+        82 => {
             let value = r.nbt()?;
             if let Some(Tag::String(value)) = value
                 .get("components")
@@ -1308,7 +1318,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
                 );
             }
         }
-        82 => {
+        83 => {
             let value = r.nbt()?;
             if let Some(table) = value.get("loot_table") {
                 set_sub(tag, "BlockEntityTag", "LootTable", table.clone());

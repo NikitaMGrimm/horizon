@@ -517,6 +517,7 @@ pub fn main() -> Result<()> {
                             status.water_breathing = on
                         }
                         "minecraft:breath_of_the_nautilus" => status.breath_of_the_nautilus = on,
+                        "minecraft:freezing" => status.freezing = on,
                         other => return Err(format!("unknown fixture effect {other}").into()),
                     }
                 }

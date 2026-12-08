@@ -701,6 +701,10 @@ impl ItemStack {
     pub fn data(&self) -> Option<&StackData> {
         self.extra.as_deref()
     }
+    /// `ItemStack.is`: the stack holds `item`, whatever its count and components.
+    pub fn is(&self, item: &str) -> bool {
+        &*self.item == item
+    }
     /// Whether the stack carries component `id`: its own data sets it, or its item has it by
     /// default and the stack's changes don't remove it (a `!id` entry). Reads the live
     /// components, so nothing is encoded.

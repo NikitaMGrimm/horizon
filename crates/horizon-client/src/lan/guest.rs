@@ -2327,6 +2327,10 @@ pub(super) fn network_stack(
             let hide = display
                 .and_then(|t| crate::save::number(t.get("hide_tooltip")))
                 .is_some_and(|v| v != 0);
+            let split = display
+                .and_then(|t| t.get("split_lines"))
+                .and_then(crate::item_data::component_bool)
+                .unwrap_or(true);
             let mut hidden: Vec<i32> = match display.and_then(|t| t.get("hidden_components")) {
                 Some(horizon_core::nbt::Tag::List(names)) => names
                     .iter()
@@ -2345,7 +2349,11 @@ pub(super) fn network_stack(
             }
             stack.added.push((
                 horizon_protocol::item::component::TOOLTIP_DISPLAY,
-                horizon_protocol::item::Component::TooltipDisplay { hide, hidden },
+                horizon_protocol::item::Component::TooltipDisplay {
+                    split,
+                    hide,
+                    hidden,
+                },
             ));
         }
         // `painting/variant`: a reference into the synced registry.
@@ -3101,6 +3109,7 @@ mod tests {
         assert_eq!(
             sent.component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
+                split: true,
                 hide: true,
                 hidden: vec![13, 9],
             })
@@ -3119,6 +3128,7 @@ mod tests {
         assert_eq!(
             sent.component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
+                split: true,
                 hide: false,
                 hidden: vec![9, component::BANNER_PATTERNS],
             })

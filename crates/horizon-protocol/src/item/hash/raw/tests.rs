@@ -1,15 +1,16 @@
 use super::*;
-use crate::item::Component;
+use crate::adapter::{ServerVersion, ids};
+use crate::item::{Component, read_added};
 
-/// The ids vanilla 26.3 gave the names the cases use.
+/// The pinned 26.4 ids for the names the normalised cases use.
 struct Pinned;
 impl Names for Pinned {
     fn name(&self, registry: &str, id: i32) -> Option<String> {
         let name = match (registry, id) {
             ("minecraft:item", 1) => "minecraft:stone",
-            ("minecraft:item", 1009) => "minecraft:arrow",
-            ("minecraft:item", 1060) => "minecraft:stick",
-            ("minecraft:item", 1142) => "minecraft:brick",
+            ("minecraft:item", 1032) => "minecraft:arrow",
+            ("minecraft:item", 1083) => "minecraft:stick",
+            ("minecraft:item", 1166) => "minecraft:brick",
             ("minecraft:mob_effect", 0) => "minecraft:speed",
             ("minecraft:mob_effect", 1) => "minecraft:slowness",
             ("minecraft:potion", 13) => "minecraft:swiftness",
@@ -39,21 +40,21 @@ impl Names for Pinned {
             ("minecraft:attribute", 1) => "minecraft:armor",
             ("minecraft:attribute", 3) => "minecraft:attack_damage",
             ("minecraft:attribute", 23) => "minecraft:max_health",
-            ("minecraft:sound_event", 50) => "minecraft:block.anvil.land",
-            ("minecraft:sound_event", 70) => "minecraft:item.armor.equip_generic",
-            ("minecraft:sound_event", 71) => "minecraft:item.armor.equip_gold",
-            ("minecraft:sound_event", 702) => "minecraft:entity.generic.eat",
-            ("minecraft:sound_event", 1314) => "minecraft:entity.player.burp",
-            ("minecraft:sound_event", 1447) => "minecraft:item.shears.snip",
-            ("minecraft:sound_event", 1459) => "minecraft:item.shield.block",
+            ("minecraft:sound_event", 32) => "minecraft:block.anvil.land",
+            ("minecraft:sound_event", 50) => "minecraft:item.armor.equip_generic",
+            ("minecraft:sound_event", 51) => "minecraft:item.armor.equip_gold",
+            ("minecraft:sound_event", 500) => "minecraft:entity.generic.eat",
+            ("minecraft:sound_event", 935) => "minecraft:entity.player.burp",
+            ("minecraft:sound_event", 999) => "minecraft:item.shears.snip",
+            ("minecraft:sound_event", 1006) => "minecraft:item.shield.block",
             ("minecraft:mob_effect", 18) => "minecraft:poison",
             ("minecraft:block", 1) => "minecraft:stone",
             ("minecraft:block", 9) => "minecraft:dirt",
-            ("minecraft:item", 1006) => "minecraft:bowl",
-            ("minecraft:item", 1018) => "minecraft:iron_ingot",
+            ("minecraft:item", 1029) => "minecraft:bowl",
+            ("minecraft:item", 1041) => "minecraft:iron_ingot",
             ("minecraft:entity_type", 32) => "minecraft:creeper",
-            ("minecraft:entity_type", 101) => "minecraft:pig",
-            ("minecraft:entity_type", 154) => "minecraft:zombie",
+            ("minecraft:entity_type", 103) => "minecraft:pig",
+            ("minecraft:entity_type", 156) => "minecraft:zombie",
             _ => return None,
         };
         Some(name.to_owned())
@@ -64,6 +65,16 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len() / 2)
         .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap())
         .collect()
+}
+
+/// Read a vanilla 26.3 component value through the real adapter, so nested
+/// registry ids and the 26.4 optional-sound layouts are normalised first.
+fn from_26_3(kind: i32, bytes: &[u8]) -> (i32, Component) {
+    let mut r = Reader::new(bytes);
+    let _up = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), ids::Way::Up);
+    let (kind, component, _) = read_added(kind, &mut r).unwrap().unwrap();
+    assert_eq!(r.remaining(), 0);
+    (kind, component)
 }
 
 /// The stream bytes and hashes vanilla 26.3 printed for components built from
@@ -222,10 +233,7 @@ fn components_read_past_hash_as_vanilla_does() {
         ("axolotl/variant", 111, "04", 199633461),
     ];
     for (name, kind, hex, expected) in cases {
-        let bytes = unhex(hex);
-        let mut r = Reader::new(&bytes);
-        let c = Component::read(kind, &mut r).unwrap();
-        assert_eq!(r.remaining(), 0, "{name}");
+        let (kind, c) = from_26_3(kind, &unhex(hex));
         assert_eq!(c.hash(kind, &Pinned), Some(expected), "{name} {hex}");
     }
 }
@@ -388,10 +396,7 @@ fn gameplay_components_hash_as_vanilla_does() {
         ("mob_visibility", 87, "02203f000000", 1234665895),
     ];
     for (name, kind, hex, expected) in cases {
-        let bytes = unhex(hex);
-        let mut r = Reader::new(&bytes);
-        let c = Component::read(kind, &mut r).unwrap();
-        assert_eq!(r.remaining(), 0, "{name}");
+        let (kind, c) = from_26_3(kind, &unhex(hex));
         assert_eq!(c.hash(kind, &Pinned), Some(expected), "{name} {hex}");
     }
 }
@@ -555,10 +560,7 @@ fn predicates_and_filtered_books_hash_as_vanilla_does() {
         ),
     ];
     for (name, kind, hex, expected) in cases {
-        let bytes = unhex(hex);
-        let mut r = Reader::new(&bytes);
-        let c = Component::read(kind, &mut r).unwrap();
-        assert_eq!(r.remaining(), 0, "{name}");
+        let (kind, c) = from_26_3(kind, &unhex(hex));
         assert_eq!(c.hash(kind, &Pinned), expected, "{name} {hex}");
     }
 }

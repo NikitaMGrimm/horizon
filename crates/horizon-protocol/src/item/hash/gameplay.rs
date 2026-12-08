@@ -366,7 +366,7 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
         24 => {
             let seconds = float(r)?;
             let animation = int(r)?;
-            let snd = sound(r, names)?;
+            let snd = optional(r, |r| sound(r, names))?;
             let particles = boolean(r)?;
             let effects = list(r, |r| consume_effect(r, names))?;
             let rec = float_or(RecordHash::new(), "consume_seconds", seconds, 1.6);
@@ -377,7 +377,10 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
                 1,
                 pick(&USE_ANIMATION, animation)?,
             );
-            let rec = sound_or(rec, "sound", snd, "minecraft:entity.generic.eat");
+            let rec = match snd {
+                Some(snd) => sound_or(rec, "sound", snd, "minecraft:entity.generic.eat"),
+                None => rec,
+            };
             let rec = bool_or(rec, "has_consume_particles", particles, true);
             if effects.is_empty() {
                 rec
@@ -436,7 +439,7 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
         // Equippable.
         32 => {
             let slot = pick(&SLOT, int(r)?)?;
-            let equip = sound(r, names)?;
+            let equip = optional(r, |r| sound(r, names))?;
             let asset = optional(r, ident)?;
             let overlay = optional(r, ident)?;
             let entities = optional(r, |r| holder_set("minecraft:entity_type", names, r))?;
@@ -447,14 +450,17 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
                 boolean(r)?,
                 boolean(r)?,
             ];
-            let shearing = sound(r, names)?;
+            let shearing = optional(r, |r| sound(r, names))?;
             let rec = RecordHash::new().field("slot", slot);
-            let rec = sound_or(
-                rec,
-                "equip_sound",
-                equip,
-                "minecraft:item.armor.equip_generic",
-            )
+            let rec = match equip {
+                Some(equip) => sound_or(
+                    rec,
+                    "equip_sound",
+                    equip,
+                    "minecraft:item.armor.equip_generic",
+                ),
+                None => rec,
+            }
             .optional("asset_id", asset)
             .optional("camera_overlay", overlay)
             .optional("allowed_entities", entities);
@@ -463,13 +469,16 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
             let rec = bool_or(rec, "damage_on_hurt", flags[2], true);
             let rec = bool_or(rec, "equip_on_interact", flags[3], false);
             let rec = bool_or(rec, "can_be_sheared", flags[4], false);
-            sound_or(
-                rec,
-                "shearing_sound",
-                shearing,
-                "minecraft:item.shears.snip",
-            )
-            .build()
+            let rec = match shearing {
+                Some(shearing) => sound_or(
+                    rec,
+                    "shearing_sound",
+                    shearing,
+                    "minecraft:item.shears.snip",
+                ),
+                None => rec,
+            };
+            rec.build()
         }
         // DeathProtection: deathEffects.
         36 => {
@@ -573,26 +582,26 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
         40 | 41 => swing(r)?,
         // `JukeboxSong.CODEC` is a `RegistryFixedCodec`: a direct song cannot be
         // encoded (vanilla's client would throw), so only a reference hashes.
-        66 => match int(r)? {
+        67 => match int(r)? {
             0 => return None,
             id => entry(names, "minecraft:jukebox_song", id.wrapping_sub(1))?,
         },
-        67 => holder_set("minecraft:banner_pattern", names, r)?,
-        83 => sound(r, names)?.code,
-        84 => RecordHash::new()
+        68 => holder_set("minecraft:banner_pattern", names, r)?,
+        84 => sound(r, names)?.code,
+        85 => RecordHash::new()
             .field("layers", resolvable(r, fixed_int)?)
             .build(),
         // CookingFuel (burnTime, speedMultiplier), BrewingFuel (uses, speedMultiplier).
-        85 | 86 => {
+        86 | 87 => {
             let first = resolvable(r, fixed_int)?;
             let speed = resolvable(r, fixed_float)?;
             RecordHash::new()
-                .field(if kind == 85 { "burn_time" } else { "uses" }, first)
+                .field(if kind == 86 { "burn_time" } else { "uses" }, first)
                 .field("speed_multiplier", speed)
                 .build()
         }
         // MobVisibility: targetingEntityTypes, visibility.
-        87 => {
+        88 => {
             let types = holder_set("minecraft:entity_type", names, r)?;
             RecordHash::new()
                 .field("targeting_entity_types", types)

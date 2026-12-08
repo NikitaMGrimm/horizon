@@ -101,6 +101,8 @@ pub fn languages(root: &Path, minecraft: Option<&Path>, log: Log) -> Result<Path
     add_assets("languages", root, None, minecraft, &Inputs::default(), log)
 }
 
+/// The resource reader's authoritative index (`horizon_core::prepared_files::FILE_NAME`).
+const PREPARED_DATA_FILE: &str = "horizon-data.bin";
 const LANGUAGES: [&str; 1] = ["pack.mcmeta"];
 
 fn is_language(name: &str) -> bool {
@@ -313,7 +315,18 @@ impl Assets {
         required: &[&str],
         log: Log,
     ) -> Result<PathBuf, String> {
-        copy_indexed(self, wanted_asset, label, required, log)
+        let target = copy_indexed(self, wanted_asset, label, required, log)?;
+        // ResourceSource treats an existing prepared-data index as authoritative.
+        // A later import (notably the languages absent from the client JAR) can
+        // add files that an earlier start's index does not hold, so make the
+        // next start rebuild it from the now-complete folder.
+        let data_file = target.join(PREPARED_DATA_FILE);
+        match fs::remove_file(&data_file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", data_file.display())),
+        }
+        Ok(target)
     }
 }
 
@@ -559,11 +572,20 @@ mod tests {
             &[],
             &[("pack.mcmeta", b"{\"language\": {\"fr_fr\": {}}}")],
         );
+        let target = f.root.join(".local/horizon-client/9.9");
+        fs::create_dir_all(&target).unwrap();
+        let data_file = target.join(PREPARED_DATA_FILE);
+        fs::write(&data_file, b"stale index without fr_fr").unwrap();
         let lines = std::cell::RefCell::new(Vec::new());
-        let target = languages(&f.root, Some(&f.minecraft), &|l| {
-            lines.borrow_mut().push(l.to_string())
-        })
-        .unwrap();
+        assert_eq!(
+            languages(&f.root, Some(&f.minecraft), &|l| {
+                lines.borrow_mut().push(l.to_string())
+            })
+            .unwrap(),
+            target
+        );
+        // The next start must rebuild the authoritative index with the new language.
+        assert!(!data_file.exists());
         assert!(fs::read(target.join("assets/pack.mcmeta"))
             .unwrap()
             .starts_with(b"{\"language\""));

@@ -97,6 +97,8 @@ impl Tab {
         }
     }
 }
+const OPERATOR_TAB: &str = "minecraft:op_blocks";
+
 /// A tab as exported, built with permissions: `operator` marks the stacks a
 /// build without them leaves out (the export's `permissions_only`).
 #[derive(Clone, Debug)]
@@ -489,10 +491,11 @@ impl Creative {
     /// `CreativeModeTabs.buildAllTabContents` with `permissions`: the operator
     /// tab's display items generator lists its stacks only with them
     /// (`hasPermissions`), and the search tab with it; a category tab is
-    /// shown with a stack (`CreativeModeTab.shouldDisplay`). The stacks mods
-    /// added (`added`) follow each tab's own, then join the end of the search
-    /// tab; a stack already listed there (same item and components) and an
-    /// empty one are left out.
+    /// shown with a stack (`CreativeModeTab.shouldDisplay`). The operator tab
+    /// itself, including stacks a mod adds to it, stays hidden without them.
+    /// Other mod stacks (`added`) follow each tab's own, then join the end of
+    /// the search tab; a stack already listed there (same item and components)
+    /// and an empty one are left out.
     fn rebuild(&mut self) {
         let permissions = self.permissions;
         let keep = |operator: bool| permissions || !operator;
@@ -502,6 +505,9 @@ impl Creative {
             .exported
             .iter()
             .filter_map(|e| {
+                if e.tab.id == OPERATOR_TAB && !permissions {
+                    return None;
+                }
                 let mut items: Vec<ItemStack> = (e.tab.items.iter().zip(&e.operator))
                     .filter(|(_, o)| keep(**o))
                     .map(|(s, _)| s.clone())
@@ -527,7 +533,11 @@ impl Creative {
             .filter(|(_, _, o)| keep(*o))
             .map(|(s, e, _)| (s.clone(), e.clone()))
             .unzip();
-        let stacks = added.iter().flat_map(|(_, stacks)| stacks).filter(usable);
+        let stacks = added
+            .iter()
+            .filter(|(tab, _)| permissions || tab != OPERATOR_TAB)
+            .flat_map(|(_, stacks)| stacks)
+            .filter(usable);
         append_unique_stacks(&mut self.search_items, stacks, |stack| {
             // No exported tooltip lines or tags: searched by its name.
             let (namespace, path) = split_id(&java_lower(&stack.item));
@@ -1905,19 +1915,46 @@ mod tests {
     }
 
     #[test]
-    fn a_mods_stack_brings_back_an_empty_category_tab() {
+    fn operator_tab_and_its_mod_stacks_need_permissions() {
         let mut c = with_operator_tab();
         let names = Names::default();
-        // `shouldDisplay`: a category tab with a stack is shown, whoever added it.
-        refresh_with(&mut c, false, &names, &|tab, _| {
+        let mods = |tab: &str, _: bool| {
             if tab == "minecraft:op_blocks" {
                 vec![ItemStack::new("ae2:creative_energy_cell", 1)]
             } else {
                 Vec::new()
             }
-        });
+        };
+        refresh_with(&mut c, false, &names, &mods);
+        assert_eq!(
+            tab_ids(&c),
+            [
+                "minecraft:building_blocks",
+                "minecraft:search",
+                "minecraft:inventory"
+            ]
+        );
+        assert_eq!(ids(c.search_items()), ["minecraft:stone"]);
+
+        refresh_with(&mut c, true, &names, &mods);
         assert_eq!(tab_ids(&c)[1], "minecraft:op_blocks");
-        assert_eq!(ids(&c.tabs[1].items), ["ae2:creative_energy_cell"]);
+        assert_eq!(
+            ids(&c.tabs[1].items),
+            [
+                "minecraft:command_block",
+                "minecraft:barrier",
+                "ae2:creative_energy_cell"
+            ]
+        );
+        assert_eq!(
+            ids(c.search_items()),
+            [
+                "minecraft:stone",
+                "minecraft:command_block",
+                "minecraft:barrier",
+                "ae2:creative_energy_cell"
+            ]
+        );
     }
 
     #[test]
@@ -2044,6 +2081,38 @@ mod tests {
         assert_eq!(q("наков", false), [0]);
         assert!(q("anvil", false).is_empty());
         assert_eq!(q("anvil", true), [0]);
+    }
+
+    #[test]
+    fn search_rebuilds_its_index_when_the_scoped_language_changes() {
+        use crate::lang::Language;
+        let c = creative(0);
+        let names = Names::default();
+        let english = Language::of(
+            "en_us",
+            [("itemGroup.search".to_owned(), "Search Items".to_owned())],
+        );
+        let (results, _) = crate::lang::scoped(english, || {
+            assert_eq!(c.search_results("anvil", &names), [0]);
+            let french = Language::of(
+                "fr_fr",
+                [
+                    ("item.minecraft.anvil".to_owned(), "Enclume".to_owned()),
+                    ("itemGroup.search".to_owned(), "Rechercher".to_owned()),
+                ],
+            );
+            let (results, _) = crate::lang::scoped(french, || {
+                assert_eq!(c.search_results("enclume", &names), [0]);
+                assert_eq!(c.search_results("minecraft:enclume", &names), [0]);
+                assert!(c.search_results("anvil", &names).is_empty());
+                c.search_results("", &names)
+            });
+            // Leaving the inner scope restores the exported English index too.
+            assert_eq!(c.search_results("anvil", &names), [0]);
+            assert!(c.search_results("enclume", &names).is_empty());
+            results
+        });
+        assert_eq!(results, [0, 1, 2]);
     }
 
     #[test]

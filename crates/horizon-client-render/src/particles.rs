@@ -175,6 +175,12 @@ enum Behaviour {
     },
     Cloud,
     Snowflake,
+    /// `FreezingParticle`: a snowflake that spins as it falls, then lies on
+    /// the ground for 20 ticks.
+    Freezing {
+        rot_speed: f32,
+        landed: bool,
+    },
     Leaves {
         rot_speed: f32,
         spin: f32,
@@ -2783,6 +2789,29 @@ impl ParticleEngine {
                 }
                 q
             }
+            T::Freezing => {
+                // FreezingParticle: the quad size the shared constructor drew,
+                // then the particle's own drift, gravity and a sprite fixed at
+                // birth.
+                let mut q = Particle::at(r, ty, p);
+                for (i, scale) in [1.0, 0.25, 1.0].into_iter().enumerate() {
+                    q.velocity[i] = f64::from((r.next_float() * 2.0 - 1.0) * 0.01 * scale);
+                }
+                q.gravity = 0.125;
+                q.friction = 1.0;
+                q.size *= 0.809_999_94;
+                let base = (32.0 / (f64::from(r.next_float()) * 0.8 + 0.2)) as i32;
+                q.lifetime = ((base as f32 * 0.9) as i32).max(10);
+                let rot_speed = (r.next_float() - 0.5) * 0.1;
+                q.roll = rot_speed * 5.0;
+                q.sprite = self.sprite_from_set_index(set);
+                q.behaviour = Behaviour::Freezing {
+                    rot_speed,
+                    landed: false,
+                };
+                q.set = set;
+                q
+            }
             T::Poof | T::Snowflake | T::Spit => {
                 let mut q = Particle::at(r, ty, p);
                 if ty != T::Snowflake {
@@ -4521,6 +4550,31 @@ impl ParticleEngine {
                 };
                 p.set_color(lerp(16), lerp(8), lerp(0));
                 p.rgba[3] = lerp(24);
+            }
+            Behaviour::Freezing {
+                mut landed,
+                rot_speed,
+            } => {
+                p.previous = p.position;
+                let age = p.age;
+                p.age += 1;
+                if age >= p.lifetime {
+                    p.removed = true;
+                    return;
+                }
+                p.o_roll = p.roll;
+                p.roll += std::f32::consts::PI
+                    * rot_speed
+                    * 2.0
+                    * ((f64::from(p.age) / -8.0).exp() as f32);
+                if p.on_ground && !landed {
+                    p.lifetime = p.age + 20;
+                    landed = true;
+                }
+                p.move_by(level, p.velocity);
+                p.velocity[1] -= f64::from(0.003f32);
+                p.velocity[1] = p.velocity[1].max(f64::from(-0.14f32));
+                p.behaviour = Behaviour::Freezing { rot_speed, landed };
             }
             Behaviour::DragonBreath { mut hit_ground } => {
                 p.previous = p.position;

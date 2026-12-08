@@ -483,7 +483,7 @@ fn slices_preserve_reduced_volume_steps_in_cached_children() {
 }
 
 #[test]
-fn grid_interpolation_keeps_incremental_bulk_rounding() {
+fn grid_interpolation_keeps_per_y_bulk_rounding() {
     let input = Arc::new(GradientSampler::new(
         Axis::Y,
         TilingMode::ClampToEdge,
@@ -499,7 +499,7 @@ fn grid_interpolation_keeps_incremental_bulk_rounding() {
     sampler
         .sample_volume(&mut context, &mut output, volume)
         .unwrap();
-    assert_eq!(output[7].to_bits(), 0x3f333334);
+    assert_eq!(output[7].to_bits(), 0x3f333333);
     assert_eq!(
         sampler
             .sample_value(&mut context, [0, 7, 0])

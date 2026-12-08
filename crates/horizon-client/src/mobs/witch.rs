@@ -105,6 +105,12 @@ impl RangedAttack {
             see_time: 0,
         }
     }
+    /// The interval suppliers of a goal whose delays change with the difficulty
+    /// (`Frostbite.getRangedAttackIntervalMin` / `Max`).
+    pub fn set_intervals(&mut self, min: i32, max: i32) {
+        self.min = min;
+        self.max = max;
+    }
 }
 impl Goal for RangedAttack {
     goal_clone!();

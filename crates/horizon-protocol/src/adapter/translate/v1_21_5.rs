@@ -284,9 +284,9 @@ mod tests {
                 .iter()
                 .map(|n| n.parser.as_ref().unwrap().0)
                 .collect::<Vec<_>>(),
-            [18, 43, 46]
+            [6, 58, 43]
         );
-        assert_eq!(p.nodes[1].parser.as_ref().unwrap().1, 20i32.to_be_bytes());
+        assert_eq!(p.nodes[1].parser.as_ref().unwrap().1, [1, 0, 0, 0, 20]);
         assert_eq!(p.nodes[2].name, "item");
     }
 }

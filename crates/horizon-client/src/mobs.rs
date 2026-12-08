@@ -1219,6 +1219,10 @@ pub struct Extra {
     /// Some(MAX) is permanent, otherwise the remaining lifetime. The value is `counter`.
     pub nautilus_attack_cooldown_ttl: Option<i64>,
     pub counter2: i32,
+    /// `Zombie.freezingTracker`'s affliction time (`FreezingTime`, -1 outside
+    /// powder snow) and conversion time plus one (`FrostbiteConversionTime`).
+    pub frostbite_time: i32,
+    pub frostbite_conversion: i32,
     pub home: Option<[i32; 3]>,
     /// A copper golem's `openedChestPos`.
     pub opened_chest: Option<[i32; 3]>,
@@ -3483,6 +3487,11 @@ pub enum TargetChange {
     Keep,
 }
 impl MobWorld<'_> {
+    /// `LevelAccessor.getDifficulty`: the level's difficulty.
+    pub fn level_difficulty(&self) -> u8 {
+        self.difficulty.id
+    }
+
     /// The currently selected player view. The ordinary tick uses `player`;
     /// target-change callbacks can switch a scoped selection during a tick.
     pub fn selected_player(&self) -> Option<&PlayerView> {

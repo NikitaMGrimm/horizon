@@ -269,9 +269,20 @@ impl Component {
                 )
                 .build()
             }
-            Self::TooltipDisplay { hide, hidden } => {
+            Self::TooltipDisplay {
+                split,
+                hide,
+                hidden,
+            } => {
                 let rec = or_default(
                     RecordHash::new(),
+                    "split_lines",
+                    *split,
+                    true,
+                    HashOps::create_boolean(*split),
+                );
+                let rec = or_default(
+                    rec,
                     "hide_tooltip",
                     *hide,
                     false,
@@ -625,6 +636,7 @@ mod tests {
                 "tooltip",
                 k::TOOLTIP_DISPLAY,
                 C::TooltipDisplay {
+                    split: true,
                     hide: true,
                     hidden: vec![k::DAMAGE, k::ENCHANTMENTS],
                 },
@@ -634,6 +646,7 @@ mod tests {
                 "tooltip_default",
                 k::TOOLTIP_DISPLAY,
                 C::TooltipDisplay {
+                    split: true,
                     hide: false,
                     hidden: vec![],
                 },

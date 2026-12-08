@@ -1,5 +1,8 @@
 //! Login state: offline/online hello, encryption request, compression,
-//! login plugin queries and the finished game profile.
+//! login plugin queries and the finished game profile. The packet set is
+//! `LoginPacketTypes`; its unit packets are `ServerboundLoginAcknowledgedPacket`
+//! and `ServerboundOptionsAppliedPacket` (the `LoginAcknowledged` and
+//! `OptionsApplied` variants below).
 use crate::{
     buf::{Bool, BytesN, Ident, Long, Opt, RestN, Str, StrN, UByte, Uuid, VarInt},
     packet, packet_enum,

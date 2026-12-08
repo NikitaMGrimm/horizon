@@ -1191,6 +1191,7 @@ impl Game<'_> {
             let (size, eye) = match p.kind {
                 K::Arrow { .. } | K::Trident => (0.5, 0.13),
                 K::Snowball
+                | K::IceBall
                 | K::Egg
                 | K::EnderPearl
                 | K::LlamaSpit

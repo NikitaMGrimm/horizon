@@ -81,7 +81,8 @@ impl KeyExchange {
         self.public
     }
 
-    /// `ByteBufCodecs.X509_XDH_PUBLIC_KEY`'s encoding: the X.509 SubjectPublicKeyInfo bytes.
+    /// `SessionKeyExchange.publicKey` as `ByteBufCodecs.X509_XDH_PUBLIC_KEY`
+    /// encodes it: the X.509 SubjectPublicKeyInfo bytes.
     pub fn public_key_der(&self) -> [u8; 44] {
         let mut der = [0u8; 44];
         der[..12].copy_from_slice(&X25519_SPKI_PREFIX);

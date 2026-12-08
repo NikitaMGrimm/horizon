@@ -212,9 +212,20 @@ impl MotionResources {
         facts: &crate::blocks::BlockFacts,
         conditions: &horizon_world::conditions::LoadConditions,
     ) -> Result<Self> {
-        let attributes = Arc::new(Catalog::from_json(&horizon_world::json_file::read(
-            &root.join("attributes.json"),
-        )?)?);
+        // Vanilla gives players no `minecraft:flying_speed` attribute (their
+        // flight reads `Abilities.flyingSpeed`), so `/attribute` refuses it.
+        // Horizon's player keeps one, so admins can drive the same speed with
+        // the command; its 0.05 default is the ability's.
+        let attributes = Arc::new(
+            Catalog::from_json(&horizon_world::json_file::read(
+                &root.join("attributes.json"),
+            )?)?
+            .with_entity_additions(
+                "minecraft:player",
+                &[("minecraft:flying_speed".to_owned(), Some(0.05))],
+            )
+            .map_err(|error| format!("player flying speed attribute: {error}"))?,
+        );
         let file = BlockTableFile::open(&root.join("movement-properties.nbt"), assets.registry)?;
         let properties = MovementProperties::from_table(file.table("movement")?)?;
         let bundle: BTreeMap<String, String> =
@@ -702,9 +713,10 @@ impl PlayerMotion {
     pub fn is_fully_frozen(&self) -> bool {
         self.ticks_frozen >= Self::TICKS_REQUIRED_TO_FREEZE
     }
-    /// `LivingEntity.canFreeze`: not a spectator, no freeze-immune armor.
+    /// `LivingEntity.canFreeze`: not a spectator, no freeze-immune armor, and
+    /// not on fire (`Entity.canFreeze`).
     pub fn can_freeze(&self) -> bool {
-        !self.spectator && !self.freeze_immune
+        !self.spectator && !self.freeze_immune && self.fire_ticks <= 0
     }
     /// What powder snow's contextual collision asks of the player.
     pub fn powder_snow_subject(&self) -> crate::collisions::PowderSnowSubject<'static> {
@@ -754,6 +766,38 @@ impl PlayerMotion {
             .attributes
             .value(Some(key), ValueKind::Computed)
             .map_err(attribute_error)?)
+    }
+    /// The ability's flight speed, unless `/attribute` created the player's
+    /// `minecraft:flying_speed` instance: then its computed value drives
+    /// flight. Without the instance (vanilla, and a player who never touched
+    /// the command) the ability keeps the spectator wheel's speed.
+    pub fn flight_speed(&self) -> f32 {
+        let Some(key) = self.attributes.key("minecraft:flying_speed") else {
+            return self.flying_speed;
+        };
+        if self.attributes.lookup(Some(&key)).is_none() {
+            return self.flying_speed;
+        }
+        let Ok(base) = self.attributes.value(Some(key.clone()), ValueKind::Base) else {
+            return self.flying_speed;
+        };
+        let default = self
+            .attributes
+            .catalog()
+            .default_base("minecraft:player", key.attribute())
+            .unwrap_or(base);
+        self.attributes
+            .value(Some(key), ValueKind::Computed)
+            .map_or(self.flying_speed, |speed| {
+                // An instance left at the supplier default (a reset base and
+                // no modifier) lets the spectator speed wheel keep driving
+                // the ability, as it does without the command.
+                if (base - default).abs() < f64::EPSILON && (speed - base).abs() < f64::EPSILON {
+                    self.flying_speed
+                } else {
+                    speed as f32
+                }
+            })
     }
     /// Add (or remove) a transient attribute modifier, e.g. from equipment
     /// (`LivingEntity.collectEquipmentChanges` applying item modifiers).
@@ -842,6 +886,14 @@ impl PlayerMotion {
             })
             .map_err(attribute_error)?;
         Ok(())
+    }
+    /// `Entity.isPassenger`: this body rides a vehicle.
+    pub fn is_passenger(&self) -> bool {
+        self.is_passenger
+    }
+    /// `Entity.isSprinting`: the sprint flag (shared flag 3).
+    pub fn is_sprinting(&self) -> bool {
+        self.sprinting
     }
     pub fn set_sprinting(&mut self, sprinting: bool) -> Result<()> {
         self.sprinting = sprinting;
@@ -1189,7 +1241,7 @@ impl MotionWorld<'_, '_, '_> {
             // Vertical flight: jump up, shift down, three times the flying speed.
             let ya = i32::from(jumping) - i32::from(self.player.shift_key_down);
             if ya != 0 {
-                self.player.velocity.y += f64::from(ya as f32 * self.player.flying_speed * 3.0);
+                self.player.velocity.y += f64::from(ya as f32 * self.player.flight_speed() * 3.0);
             }
         }
         // LocalPlayer.aiStep: a player inside a block is nudged out of it.
@@ -1696,7 +1748,9 @@ impl MotionWorld<'_, '_, '_> {
             self.apply_effects_from_blocks()?;
         }
         // LivingEntity.aiStep "freezing" (server).
-        if !self.player.in_powder_snow || !self.player.can_freeze() {
+        if !self.player.can_freeze()
+            || (!self.player.in_powder_snow && !self.player.status.freezing)
+        {
             self.player.ticks_frozen = (self.player.ticks_frozen - 2).max(0);
         }
         self.player.remove_frost()?;
@@ -1883,7 +1937,8 @@ impl MotionWorld<'_, '_, '_> {
             p.auto_spin_attack_ticks = 0;
         }
     }
-    /// `hurtServer(damageSources().freeze(), 1)` for a fully frozen player.
+    /// `hurtServer(damageSources().freeze(), hasEffect(FREEZING) ? 1.5 : 1)`
+    /// for a fully frozen player.
     fn freeze_damage(&mut self) -> Result<()> {
         let id = self
             .resources
@@ -1906,7 +1961,11 @@ impl MotionWorld<'_, '_, '_> {
             self.health,
             rules,
             id,
-            1.0,
+            if self.player.status.freezing {
+                1.5
+            } else {
+                1.0
+            },
         )?;
         Ok(())
     }
@@ -1943,7 +2002,9 @@ impl MotionWorld<'_, '_, '_> {
         self.player.in_powder_snow = false;
         self.effects_from_blocks(BlockPass::ServerDamage)?;
         // LivingEntity.aiStep "freezing" (server).
-        if !self.player.in_powder_snow || !self.player.can_freeze() {
+        if !self.player.can_freeze()
+            || (!self.player.in_powder_snow && !self.player.status.freezing)
+        {
             self.player.ticks_frozen = (self.player.ticks_frozen - 2).max(0);
         }
         if self.player.health.tick_count % 40 == 0
@@ -2127,7 +2188,9 @@ impl MotionWorld<'_, '_, '_> {
             self.apply_effects_from_blocks()?;
         }
         // LivingEntity.aiStep "freezing" (server), as the client predicts it on foot.
-        if !self.player.in_powder_snow || !self.player.can_freeze() {
+        if !self.player.can_freeze()
+            || (!self.player.in_powder_snow && !self.player.status.freezing)
+        {
             self.player.ticks_frozen = (self.player.ticks_frozen - 2).max(0);
         }
         // The vehicle moves the passenger between ticks: the next sweep starts here.
