@@ -287,8 +287,7 @@ impl BloomPass {
         if size[0] == 0 || size[1] == 0 {
             return true;
         }
-        if (self.cfg != Some(cfg) || self.pipelines.is_none())
-            && !self.make_pipelines(device, cfg)
+        if (self.cfg != Some(cfg) || self.pipelines.is_none()) && !self.make_pipelines(device, cfg)
         {
             return false;
         }
