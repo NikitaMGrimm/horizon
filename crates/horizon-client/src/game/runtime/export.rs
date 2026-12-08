@@ -1487,7 +1487,7 @@ mod tests {
             &["server-hold", "off"],
             &["camera", "pose", "0", "64", "0", "0", "0"],
         ] {
-            assert!(check_export_server_command(true, &command).is_ok());
+            assert!(check_export_server_command(true, command).is_ok());
         }
     }
 
