@@ -2311,7 +2311,11 @@ mod tests {
             assert!(status["fov"].is_null());
 
             let response = game
-                .control_command("camera pose 12 70 -8 42 -12 --roll 15 --fov 80", &reply, &NoLoop)
+                .control_command(
+                    "camera pose 12 70 -8 42 -12 --roll 15 --fov 80",
+                    &reply,
+                    &NoLoop,
+                )
                 .unwrap();
             assert_eq!(response, Some(json!({ "ok": true })));
             let camera = game.control_camera.unwrap();
