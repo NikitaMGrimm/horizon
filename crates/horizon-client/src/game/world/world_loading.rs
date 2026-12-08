@@ -150,7 +150,10 @@ impl WorldRequest {
                 horizon_client::save::DatIssue::Unreadable(why) => why,
             };
             if horizon_client::save::is_native_world(&save_root) {
-                return Err(format!("Failed to load native world \"{folder}\": {why}. Restore a whole-world backup.").into());
+                return Err(format!(
+                    "Failed to load native world \"{folder}\": {why}. Restore a whole-world backup."
+                )
+                .into());
             }
             return Err(format!(
                 "Failed to load world \"{folder}\": its level data does not read ({why}). \
