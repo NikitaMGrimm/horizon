@@ -111,7 +111,7 @@ pub static BLOOM: BuiltinEffect = BuiltinEffect {
             about: "How strong the glow is.",
             range: 0.0..=3.0,
             step: 0.05,
-            default: 0.55,
+            default: 0.3,
         },
         EffectSetting {
             key: "radius",
@@ -161,7 +161,7 @@ pub static GOD_RAYS: BuiltinEffect = BuiltinEffect {
             about: "How strong the light shafts are.",
             range: 0.0..=3.0,
             step: 0.05,
-            default: 0.97,
+            default: 0.5,
         },
         EffectSetting {
             key: "samples",
@@ -188,6 +188,13 @@ pub static EFFECTS: &[BuiltinEffect] = &[GOD_RAYS, BLOOM];
 /// The effect with `id`.
 pub fn effect(id: &str) -> Option<&'static BuiltinEffect> {
     EFFECTS.iter().find(|e| e.id == id)
+}
+
+/// The registry default of effect `id`'s setting `key` (0 if it has none).
+pub fn default_of(id: &str, key: &str) -> f32 {
+    effect(id)
+        .and_then(|e| e.setting(key))
+        .map_or(0.0, |s| s.default)
 }
 
 /// What the frame offers this frame.
@@ -283,10 +290,10 @@ impl Default for BloomConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            intensity: 0.55,
-            radius: 2.45,
-            levels: 7,
-            threshold: 0.05,
+            intensity: default_of("bloom", "intensity"),
+            radius: default_of("bloom", "radius"),
+            levels: default_of("bloom", "levels") as u32,
+            threshold: default_of("bloom", "threshold"),
         }
     }
 }
@@ -295,9 +302,9 @@ impl Default for GodRaysConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            intensity: 0.97,
-            samples: 13,
-            max_distance: 144.0,
+            intensity: default_of("god_rays", "intensity"),
+            samples: default_of("god_rays", "samples") as u32,
+            max_distance: default_of("god_rays", "max_distance"),
         }
     }
 }

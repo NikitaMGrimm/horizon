@@ -40,7 +40,7 @@ fn depth_at(dims: vec2<i32>, uv: vec2<f32>) -> f32 {
         let depth = depth_at(dims, at);
         // A tight falloff around the light: a wide one lifts the whole screen to white.
         let d = distance(at, light);
-        let weight = exp(-d * d * 24.0) * 0.5;
+        let weight = exp(-d * d * 24.0) * 0.3;
         // Geometry within the cap and nearer than the pixel blocks the shaft; reversed-Z,
         // so a nearer surface has the larger depth.
         let blocked = depth > scene && depth >= params.light_cap.z;

@@ -35,6 +35,15 @@ pub(crate) fn screen_position(view_proj: Mat4, dir: Vec3) -> Option<Light> {
     (fade > 0.0).then_some(Light { uv, fade })
 }
 
+/// The direction from the camera to a celestial body at \`angle\` degrees, as the celestial
+/// pass places it: the body's quad is \`(0, 100, 0)\` under \`rotation_y(-90°) *
+/// rotation_x(angle)\` (\`Game::celestial_geometry\`), which points along
+/// \`(-sin angle, cos angle, 0)\`.
+pub(crate) fn body_direction(angle: f32) -> Vec3 {
+    let a = angle.to_radians();
+    Vec3::new(-a.sin(), a.cos(), 0.0)
+}
+
 /// One march sample's visibility: 0 when the sample's reversed-Z depth is nearer than the
 /// pixel's, 1 for sky or geometry behind it.
 #[cfg(test)]
@@ -641,6 +650,18 @@ mod tests {
             "the light is kept on the edge: {light:?}"
         );
         assert!(light.fade > 0.0 && light.fade < 1.0, "{light:?}");
+    }
+
+    /// The light we march to is where the celestial pass draws the sun or moon.
+    #[test]
+    fn the_body_direction_matches_the_celestial_quad() {
+        for angle in [0.0f32, 45.0, 90.0, 180.0, 270.0] {
+            let m = Mat4::from_rotation_y((-90.0f32).to_radians())
+                * Mat4::from_rotation_x(angle.to_radians());
+            let quad = m.transform_point3(Vec3::new(0.0, 100.0, 0.0)).normalize();
+            let ours = super::body_direction(angle);
+            assert!((quad - ours).length() < 1.0e-5, "{angle}: {quad} vs {ours}");
+        }
     }
 
     #[test]

@@ -1712,7 +1712,10 @@ mod tests {
     fn builtin_settings_round_trip_and_reject_non_finite_values() {
         let mut g = Graphics::default();
         assert!(!g.builtin_on("bloom"));
-        assert_eq!(g.builtin_value("bloom", "intensity"), 0.55);
+        assert_eq!(
+            g.builtin_value("bloom", "intensity"),
+            crate::builtin::default_of("bloom", "intensity")
+        );
         g.builtin.insert("bloom".into(), 1.0);
         g.builtin.insert("bloom.intensity".into(), 2.0);
         let back = Graphics::parse(&g.serialize());

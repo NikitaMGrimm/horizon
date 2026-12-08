@@ -14332,10 +14332,13 @@ impl Renderer {
                 .views(frame)
                 .primary()
                 .view_proj(frame.bob * frame.spin);
-            let angle = frame.sky.sun_angle.to_radians();
-            let sun = glam::Vec3::new(0.0, angle.cos(), -angle.sin());
-            // The sun above the horizon, else the moon, which is opposite it.
-            let light = if sun.y >= 0.0 { sun } else { -sun };
+            let sun = god_rays::body_direction(frame.sky.sun_angle);
+            // The sun above the horizon, else the moon at its own angle.
+            let light = if sun.y >= 0.0 {
+                sun
+            } else {
+                god_rays::body_direction(frame.sky.moon_angle)
+            };
             let cfg = self.builtin.cfg.god_rays;
             if self.builtin.god_rays.is_none() {
                 self.builtin.god_rays = god_rays::GodRays::new(&self.device, target.format(), size);
