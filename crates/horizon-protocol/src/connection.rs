@@ -165,6 +165,48 @@ pub fn bind_dual_stack(port: u16) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
+/// An exclusive listener for port probes. On Windows a nonexclusive
+/// dual-stack listener can bind even when IPv4 already holds the port.
+#[cfg(windows)]
+#[allow(unsafe_code)] // socket2 0.5 does not expose SO_EXCLUSIVEADDRUSE.
+pub fn bind_exclusive(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        SO_EXCLUSIVEADDRUSE, SOL_SOCKET, WSAGetLastError, setsockopt,
+    };
+
+    let socket = Socket::new(
+        Domain::for_address(address),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
+    if address.is_ipv6() {
+        socket.set_only_v6(false)?;
+    }
+    let enabled: i32 = 1;
+    // SAFETY: the socket is live and Winsock reads one initialized integer
+    // from `enabled` for the duration of the call.
+    let result = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&raw const enabled).cast(),
+            size_of::<i32>() as i32,
+        )
+    };
+    if result != 0 {
+        // SAFETY: reads the Winsock error for this thread.
+        return Err(std::io::Error::from_raw_os_error(unsafe {
+            WSAGetLastError()
+        }));
+    }
+    socket.bind(&address.into())?;
+    socket.listen(1)?;
+    Ok(socket.into())
+}
+
 fn configure_stream(stream: &TcpStream) -> Result<()> {
     stream.set_nodelay(true)?;
     let sock = socket2::SockRef::from(stream);

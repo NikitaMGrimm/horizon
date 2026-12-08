@@ -28,6 +28,7 @@ pub(super) struct WorldOptions {
     port: EditBox,
     /// The free port suggested while the box is empty.
     hint: u16,
+    port_error: Option<&'static str>,
     guest_commands: bool,
     force: bool,
     hardcore: bool,
@@ -152,25 +153,53 @@ impl WorldOptions {
     fn update_port_controls(&mut self) {
         self.port.editable = self.lan;
     }
+
+    fn toggle_lan(&mut self) {
+        self.lan = !self.lan;
+        self.port.focused = false;
+        self.update_port_controls();
+        if self.lan {
+            self.validate_port();
+        }
+    }
+
+    fn validate_port(&mut self) {
+        self.port_error = port_error(&self.port.value, self.initial.port);
+    }
     fn parsed_port(&self) -> Option<u16> {
+        if self.port_error.is_some() {
+            return None;
+        }
         if self.port.value.is_empty() {
             return Some(self.hint);
         }
         self.port.value.parse::<u16>().ok().filter(|p| *p >= 1024)
     }
 
+    /// `WorldOptionsScreen` validates through the edit box's responder, not
+    /// while drawing the box or querying whether Apply is active.
+    fn edit_port<T>(&mut self, edit: impl FnOnce(&mut EditBox) -> T) -> T {
+        let before = self.port.value.clone();
+        let result = edit(&mut self.port);
+        if self.port.value != before {
+            self.validate_port();
+        }
+        result
+    }
+
     /// `portEdit.setTooltip(PORT_INFO_TEXT)`: the port box explains itself while
     /// the cursor is over it. The box is drawn even with LAN off, so the tooltip
     /// shows there too; a remote world has no such box.
-    fn port_tooltip(port: &EditBox, cursor: (f32, f32), remote: bool) -> Option<Text> {
-        if remote || !ui::hovered(cursor, port.x, port.y, port.width, port.height) {
+    fn port_tooltip(&self, cursor: (f32, f32)) -> Option<Text> {
+        let port = &self.port;
+        if self.remote || !ui::hovered(cursor, port.x, port.y, port.width, port.height) {
             return None;
         }
-        Some(Self::port_message(port))
+        Some(self.port_message())
     }
     /// `setPortError`: the port box's tooltip, its error or what it is for.
-    fn port_message(port: &EditBox) -> Text {
-        match port_error(&port.value) {
+    fn port_message(&self) -> Text {
+        match self.port_error {
             Some(key) => Text::translate(key, &[Text::literal("1024"), Text::literal("65535")]),
             None => Text::translate("lanServer.port", &[]),
         }
@@ -392,7 +421,7 @@ impl WorldOptions {
         let buttons = self.visible_buttons(w);
         let key_tip = |b: Button| self.tooltip(b).map(|key| Text::translate(key, &[]));
         if cursor.1 >= HEADER && cursor.1 < h - FOOTER {
-            if let Some(tip) = Self::port_tooltip(&self.port, cursor, self.remote) {
+            if let Some(tip) = self.port_tooltip(cursor) {
                 return Some((tip, port, false));
             }
             if let Some(&(b, bx, by, bw)) = buttons
@@ -406,7 +435,7 @@ impl WorldOptions {
             return None;
         }
         if self.port.focused && !self.remote {
-            return Some((Self::port_message(&self.port), port, true));
+            return Some((self.port_message(), port, true));
         }
         let b = self.focused_button?;
         let &(_, bx, by, bw) = buttons.iter().find(|e| e.0 == b)?;
@@ -694,16 +723,44 @@ impl Restrictions {
     }
 }
 
-/// `WorldOptionsScreen.tryParsePort`'s invalid value: not a number in
-/// `PORT_LOWER_BOUND..=PORT_HIGHER_BOUND`. A number another process holds
-/// (`HttpUtil.isPortAvailable`) is not checked: the port map records that gap.
-fn port_error(value: &str) -> Option<&'static str> {
+/// `WorldOptionsScreen.tryParsePort`: check an explicit port's range and
+/// availability, except for the port the world was already published on.
+fn port_error(value: &str, initial_port: u16) -> Option<&'static str> {
     if value.is_empty() {
         return None;
     }
-    match value.parse::<u32>() {
-        Ok(port) if (1024..=65535).contains(&port) => None,
-        _ => Some("lanServer.port.invalid"),
+    let Ok(port @ 1024..) = value.parse::<u16>() else {
+        return Some("lanServer.port.invalid");
+    };
+    if port != initial_port && !is_port_available(port) {
+        return Some("lanServer.port.unavailable");
+    }
+    None
+}
+
+/// `HttpUtil.isPortAvailable`: try listening, then immediately release the
+/// port. Opening LAN later still has to bind it for real.
+fn is_port_available(port: u16) -> bool {
+    use std::io::ErrorKind;
+    use std::net::Ipv4Addr;
+    #[cfg(windows)]
+    let dual = horizon_protocol::connection::bind_exclusive(
+        (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
+    );
+    #[cfg(not(windows))]
+    let dual = horizon_protocol::connection::bind_dual_stack(port);
+    match dual {
+        Ok(_) => true,
+        Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => false,
+        Err(_) => {
+            #[cfg(windows)]
+            {
+                horizon_protocol::connection::bind_exclusive((Ipv4Addr::UNSPECIFIED, port).into())
+                    .is_ok()
+            }
+            #[cfg(not(windows))]
+            std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok()
+        }
     }
 }
 impl Game<'_> {
@@ -789,6 +846,7 @@ impl Game<'_> {
             lan: state.port.is_some(),
             port,
             hint,
+            port_error: None,
             guest_commands: state.guest_commands,
             force: state.force,
             hardcore: state.hardcore,
@@ -1284,8 +1342,7 @@ impl Game<'_> {
                             return;
                         }
                         Button::Lan => {
-                            o.lan = !o.lan;
-                            o.port.focused = false;
+                            o.toggle_lan();
                             self.audio.play_button_click();
                             return;
                         }
@@ -1435,10 +1492,7 @@ impl Game<'_> {
                 }
                 o.view = View::GameRules;
             }
-            Some(Button::Lan) => {
-                o.lan = !o.lan;
-                o.port.focused = false;
-            }
+            Some(Button::Lan) => o.toggle_lan(),
             Some(Button::CommandAccess) => o.guest_commands = !o.guest_commands,
             Some(Button::Force) => o.force = !o.force,
             Some(Button::Cancel) => {
@@ -1603,12 +1657,15 @@ impl Game<'_> {
                 return;
             }
             if let Some(shortcut) = shortcut {
-                o.port.shortcut(shortcut, &mut self.clipboard);
+                o.edit_port(|port| {
+                    port.shortcut(shortcut, &mut self.clipboard);
+                });
                 return;
             }
             // Only a key with text types (a `None` is a backspace to
             // `world_options_text`, the control socket's `\b`).
-            if !o.port.key(key, ctrl, false)
+            let handled = o.edit_port(|port| port.key(key, ctrl, false));
+            if !handled
                 && types_text
                 && let Some(text) = event.text.as_deref()
             {
@@ -1748,8 +1805,7 @@ impl Game<'_> {
                             o.view = View::GameRules;
                         }
                         Button::Lan => {
-                            o.lan = !o.lan;
-                            o.port.focused = false;
+                            o.toggle_lan();
                         }
                         Button::CommandAccess => o.guest_commands = !o.guest_commands,
                         Button::Force => o.force = !o.force,
@@ -1805,12 +1861,15 @@ impl Game<'_> {
             Some(text) => {
                 let digits: String = text.chars().filter(char::is_ascii_digit).collect();
                 if !digits.is_empty() {
-                    o.port.insert_text(&digits);
+                    o.edit_port(|port| {
+                        port.insert_text(&digits);
+                    });
                 }
             }
             None => {
-                o.port
-                    .key(winit::keyboard::KeyCode::Backspace, false, false);
+                o.edit_port(|port| {
+                    port.key(winit::keyboard::KeyCode::Backspace, false, false);
+                });
             }
         }
     }
@@ -1976,6 +2035,7 @@ mod tests {
             lan: false,
             port: EditBox::new(0.0, 0.0, 150.0, 20.0),
             hint: 25565,
+            port_error: None,
             guest_commands: false,
             force: true,
             hardcore,
@@ -2147,30 +2207,55 @@ mod tests {
     /// A remote world (`o.remote`) has no port box to hover.
     #[test]
     fn the_port_box_explains_itself_on_hover() {
-        let mut port = EditBox::new(158.0, 100.0, 40.0, 20.0);
-        let tip = |port: &EditBox| {
+        let mut o = options(true, false);
+        o.port = EditBox::new(158.0, 100.0, 40.0, 20.0);
+        let tip = |o: &WorldOptions| {
             // Observe the component key, independent of the loaded UI language.
-            WorldOptions::port_tooltip(port, (159.0, 101.0), false)
+            o.port_tooltip((159.0, 101.0))
                 .and_then(|t| t.translation_key().map(str::to_owned))
         };
-        assert_eq!(tip(&port).as_deref(), Some("lanServer.port"));
-        // Empty takes the suggestion, a number in range is fine.
-        assert_eq!(tip(&port).as_deref(), Some("lanServer.port"));
+        assert_eq!(tip(&o).as_deref(), Some("lanServer.port"));
         for bad in ["0", "80", "70000", "abc", "-1"] {
-            port.set_value(bad);
-            assert_eq!(
-                tip(&port).as_deref(),
-                Some("lanServer.port.invalid"),
-                "{bad}"
-            );
+            o.edit_port(|port| port.set_value(bad));
+            assert_eq!(tip(&o).as_deref(), Some("lanServer.port.invalid"), "{bad}");
         }
-        for good in ["1024", "25565", "65535"] {
-            port.set_value(good);
-            assert_eq!(tip(&port).as_deref(), Some("lanServer.port"), "{good}");
-        }
-        assert!(WorldOptions::port_tooltip(&port, (157.0, 101.0), false).is_none());
-        assert!(WorldOptions::port_tooltip(&port, (159.0, 121.0), false).is_none());
-        assert!(WorldOptions::port_tooltip(&port, (159.0, 101.0), true).is_none());
+        assert!(o.port_tooltip((157.0, 101.0)).is_none());
+        assert!(o.port_tooltip((159.0, 121.0)).is_none());
+        o.remote = true;
+        assert!(o.port_tooltip((159.0, 101.0)).is_none());
+    }
+
+    #[test]
+    fn apply_rejects_an_occupied_port_unless_it_is_the_initial_port() {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let occupied = listener.local_addr().unwrap().port();
+        let mut o = options(true, false);
+        o.lan = true;
+        o.port = EditBox::new(158.0, 100.0, 40.0, 20.0);
+        o.edit_port(|box_| box_.set_value(&occupied.to_string()));
+        assert!(!o.active(Button::Apply));
+        assert_eq!(
+            o.widget_tooltip((159.0, 101.0), (320.0, 240.0), false)
+                .and_then(|(tip, _, _)| tip.translation_key().map(str::to_owned))
+                .as_deref(),
+            Some("lanServer.port.unavailable")
+        );
+
+        o.toggle_lan();
+        drop(listener);
+        o.toggle_lan();
+        assert!(o.active(Button::Apply));
+
+        o.edit_port(|box_| box_.set_value(""));
+        assert!(o.active(Button::Apply));
+
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let occupied = listener.local_addr().unwrap().port();
+        o.initial.lan = true;
+        o.initial.port = occupied;
+        o.edit_port(|box_| box_.set_value(&occupied.to_string()));
+        o.force = !o.initial.force;
+        assert!(o.active(Button::Apply));
     }
 
     /// Every switch carries vanilla's tooltip, and a greyed-out one the reason
