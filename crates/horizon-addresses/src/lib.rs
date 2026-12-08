@@ -27,6 +27,10 @@ pub const OFFICIAL_SERVER_STATUS: &str = "play.playhorizon.dev:24454";
 /// files sends the player there.
 pub const WEBSITE: &str = "https://playhorizon.dev";
 
+/// The launcher's download page, named when the game refuses a folder the launcher never
+/// registered (a launcher too old to register it).
+pub const LAUNCHER_DOWNLOAD: &str = "https://playhorizon.dev/download";
+
 /// Minecraft's product links, offered by the official build's Mods screen.
 pub const MINECRAFT_WEBSITE: &str = "https://minecraft.net";
 pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
@@ -95,21 +99,11 @@ pub const CARGO_CRATES_IO_SOURCE: &str = "registry+https://github.com/rust-lang/
 /// own bases; these are where a client finds the lists.
 pub const DIST_BASES: &[&str] = &["https://dl.playhorizon.dev/{tag}/{file}"];
 
-/// The horizon-mixins repository, which `cargo install --git` builds the mixins tool from.
-pub const HORIZON_MIXINS_GIT: &str = "https://gitlab.com/horizon-rust/horizon-mixins";
-
 /// The pinned horizon-mixins archive the launcher downloads for `[[native.mixin]]` builds.
 pub const HORIZON_MIXINS_SOURCE: &str =
     "https://codeload.github.com/horizon-rust/horizon-mixins/tar.gz";
-
-/// Where the fork releases the prebuilt horizon-mixins tool; a release's tag and file follow.
-pub const MIXINS_TOOL_RELEASES: &str = "https://github.com/horizon-rust/horizon/releases/download";
 
 /// Where the fork publishes each game build's mod SDK (`sdk-<build id>`) and the game releases
 /// whose `sdk.json` names their build; a release's tag and file follow. `HORIZON_SDK_BASE`
 /// overrides it.
 pub const SDK_RELEASES: &str = "https://github.com/horizon-rust/horizon/releases/download";
-
-/// The fork's newest releases, which `cargo horizon-mod` reads to find the one SDK a short sha names.
-pub const SDK_RELEASE_LIST: &str =
-    "https://api.github.com/repos/horizon-rust/horizon/releases?per_page=100";

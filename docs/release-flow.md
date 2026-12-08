@@ -528,16 +528,19 @@ release and never changes again (`--check` says whether it is complete).
 with every key the environment holds, `RELEASE_SIGNING_KEY` and `RELEASE_SIGNING_KEY_NEXT`, and the two names take
 turns:
 
-1. `tools/ci/new_release_key.sh <the empty name>` makes the next key; add its public key to release-keys.txt
-   and to the installers' copies (`packaging/server/install.sh`, `install.ps1`) beside the old one. From then on
+1. `tools/ci/new_release_key.sh <the empty name>` makes the next key; add its public key to release-keys.txt,
+   to the roles' `releases` keys (a roles file the root signs: upload the lists re-signed for its epoch first and
+   the new `roles-<n>.json` last, then build it in as one more line of `BUILT_IN_CHAIN` in
+   `crates/horizon-release-sign/src/dist_store.rs`), to `packaging/server/releases-list-keys.txt` and to the installers' copies
+   (`packaging/server/install.sh`, `install.ps1`) beside the old one. From then on
    every release is signed with both keys (one line each).
 2. Wait until launchers and servers built with both keys are in use (a few weeks: launchers update themselves).
-3. Delete the old key's secret (`glab variable delete <its name> --scope release`) and its line in release-keys.txt
-   and the installers.
+3. Delete the old key's secret (`glab variable delete <its name> --scope release`) and its line in release-keys.txt,
+   releases-list-keys.txt and the installers.
    The next rotation makes its new key under the name just freed.
 
 If the old key may have leaked, skip the wait: stop publishing, remove its public key from release-keys.txt (and
-the installers' copies) at once and delete its secret. Removing a key from the source doesn't untrust it in
+releases-list-keys.txt and the installers' copies) at once and delete its secret. Removing a key from the source doesn't untrust it in
 binaries already installed, so ship new launchers, servers and installers through a channel players can check.
 Launchers built before the new key cannot check releases signed only with it: they refuse to install them with a
 clear message, and players download the launcher again from the website once.
@@ -762,8 +765,8 @@ release.
   arguments it opens the per-user setup (`launcher/src/installer.rs`) instead of Home, and
   `horizon-launcher.exe uninstall` removes it again. Both files are in the release's signed `SHA256SUMS`.
 
-Making a launcher release GitLab's latest instead would break servers: every `horizon-server` already installed,
-`install.sh` and `install.ps1` ask for `releases/latest` and expect the game's archives there, and a server that
+Making a launcher release GitLab's latest instead would break servers: every `horizon-server` from before the signed lists
+asks for `releases/latest` and expect the game's archives there, and a server that
 can't update can't fetch the fix either. So the game release stays the latest, and it sends people to the launcher
 (#1647): its notes open with a "Want to play? Download the Horizon launcher" block (`PLAYERS` in
 `tools/release_train.py`: raw HTML, which GitLab shows and launchers' notes skip; the site's Releases page leaves
