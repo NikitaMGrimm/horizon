@@ -12,6 +12,8 @@ use std::ops::RangeInclusive;
 use crate::graphics::Graphics;
 use crate::graphics_style::Cost;
 
+pub mod bloom;
+
 /// Where an effect's picture comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

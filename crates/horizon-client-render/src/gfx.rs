@@ -2236,6 +2236,9 @@ pub struct Renderer {
     /// The built-in shader effects' settings and the ones that failed to set up
     /// (`set_builtin`); off by default.
     builtin: BuiltinState,
+    /// Bloom's GPU state, made on the first frame it draws (`draw_builtin`); `None` while
+    /// it is off.
+    bloom: Option<crate::builtin::bloom::BloomPass>,
     /// Horizon's own shader pack building on a background worker thread (`load_native_shader_pack`).
     native_pack_loader: native_pack_async::NativePackLoader,
     /// The manifest of the Horizon pack `external` runs, as the game reads it.
@@ -5393,6 +5396,7 @@ impl Renderer {
             pack_post: None,
             pack_loading: None,
             builtin: BuiltinState::default(),
+            bloom: None,
             native_pack_loader: native_pack_async::NativePackLoader::default(),
             pack_metadata: None,
             executor: None,
@@ -7353,6 +7357,11 @@ impl Renderer {
     pub fn set_builtin(&mut self, cfg: crate::builtin::BuiltinConfig) {
         if self.builtin.cfg != cfg {
             self.builtin.rebuild(cfg);
+            if !cfg.bloom.enabled {
+                self.bloom = None;
+            } else if let Some(bloom) = &mut self.bloom {
+                bloom.retry();
+            }
         }
     }
     /// `upscale`: output pixels per rendered pixel, for TAA to rebuild (1: native).
@@ -14258,7 +14267,29 @@ impl Renderer {
         target: &wgpu::Texture,
     ) {
         log::trace!("builtin {id} drawn into {:?}", target.format());
-        let _ = (encoder, view);
+        if id == "bloom" {
+            if self.bloom.is_none() {
+                match crate::builtin::bloom::BloomPass::new(
+                    &self.device,
+                    target.format().remove_srgb_suffix(),
+                ) {
+                    Some(bloom) => self.bloom = Some(bloom),
+                    None => {
+                        log::warn!("builtin bloom: no pipeline; off until the settings change");
+                        self.builtin.failed.push(id);
+                        return;
+                    }
+                }
+            }
+            let Some(bloom) = &mut self.bloom else {
+                return;
+            };
+            let size = [target.width(), target.height()];
+            if !bloom.draw(&self.device, encoder, view, size, self.builtin.cfg.bloom) {
+                log::warn!("builtin bloom: draw failed; off until the settings change");
+                self.builtin.failed.push(id);
+            }
+        }
     }
 }
 /// Window frames are drawn only once their depth is made (`remake_depth`).
