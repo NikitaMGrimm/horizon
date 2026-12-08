@@ -9,7 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: cargo horizon-mod use-jar <path> [--take <prefix>]...";
+const USAGE: &str =
+    "usage: cargo horizon-mod use-jar <path> [--take <prefix>]... [--url <https://…>]";
 
 /// The game's jar store: `$HORIZON_HOME/jars`, else `<platform data dir>/horizon/jars`
 /// (matching `horizon_client_render::logging::game_home().join("jars")`).
@@ -121,17 +122,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     };
     let mut take = Vec::new();
+    let mut url = None;
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         match (arg.as_str(), rest.next()) {
             ("--take", Some(prefix)) => take.push(prefix.clone()),
+            ("--url", Some(address)) => url = Some(address.clone()),
             _ => return Err(USAGE.into()),
         }
     }
-    use_jar_in(Path::new("."), Path::new(path), take, &default_jar_store())
+    use_jar_in(
+        Path::new("."),
+        Path::new(path),
+        take,
+        url,
+        &default_jar_store(),
+    )
 }
 
-fn use_jar_in(mod_dir: &Path, path: &Path, take: Vec<String>, store: &Path) -> Result<(), String> {
+fn use_jar_in(
+    mod_dir: &Path,
+    path: &Path,
+    take: Vec<String>,
+    url: Option<String>,
+    store: &Path,
+) -> Result<(), String> {
     let manifest_path = mod_dir.join(MANIFEST);
     let text = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
@@ -141,6 +156,9 @@ fn use_jar_in(mod_dir: &Path, path: &Path, take: Vec<String>, store: &Path) -> R
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let identity = horizon_port_pack::jar::read_identity(path)?;
     let mut jar = JarRef::new(identity.id, identity.version, format!("{hash:x}"))?;
+    if let Some(url) = url {
+        jar = jar.with_url(url)?;
+    }
     if !take.is_empty() {
         jar = jar.with_take(take)?;
         // The hash pins these files, so an entry that keeps nothing now never will.
@@ -177,6 +195,14 @@ fn use_jar_in(mod_dir: &Path, path: &Path, take: Vec<String>, store: &Path) -> R
                 jar.id(),
                 jar.version(),
                 existing.take().unwrap_or_default()
+            ));
+        }
+        if jar.url().is_some() && existing.url() != jar.url() {
+            return Err(format!(
+                "{MANIFEST}: {} {} is already listed with url {:?}; edit its entry to change where it is fetched from",
+                jar.id(),
+                jar.version(),
+                existing.url()
             ));
         }
         listed = true;
@@ -271,7 +297,7 @@ mod tests {
         let jar_path = tmp.path().join("example.jar");
         make_fabric_jar(&jar_path, "example_mod", "1.2.3");
 
-        use_jar_in(&mod_dir, &jar_path, Vec::new(), &default_store).unwrap();
+        use_jar_in(&mod_dir, &jar_path, Vec::new(), None, &default_store).unwrap();
         let manifest =
             Manifest::parse(&fs::read_to_string(mod_dir.join(MANIFEST)).unwrap()).unwrap();
         assert_eq!(manifest.jar.len(), 1);
