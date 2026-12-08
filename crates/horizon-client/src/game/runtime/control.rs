@@ -65,7 +65,7 @@ const HELP: &[&str] = &[
     "narration                      the narrator's status and the last messages it was asked to say",
     "bench SECONDS [raw]            reset stats, wait, then reply with the summary (raw: every frame time too)",
     "fly X1 Y1 Z1 X2 Y2 Z2 SECONDS [PITCH [raw]]  fly the camera along a line at constant speed, then reply with the frame summary (raw: every frame time too)",
-    "camera pose X Y Z YAW PITCH [ROLL [FOV]] | camera off | camera status  draw the world from a view-only camera pose without moving the player",
+    "camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera off | camera status  draw the world from a view-only camera pose without moving the player",
     "open WORLD [SEED] [creative]   open or create a world from the title screen",
     "save                           save the world",
     "save-all                       save the world, rewriting every resident chunk",
@@ -91,8 +91,9 @@ pub struct ControlCamera {
 }
 
 fn parse_control_camera(words: &[&str]) -> Result<ControlCamera> {
-    if !(7..=9).contains(&words.len()) {
-        return Err("usage: camera pose X Y Z YAW PITCH [ROLL [FOV]]".into());
+    const USAGE: &str = "usage: camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV]";
+    if words.len() < 7 {
+        return Err(USAGE.into());
     }
     let number = |i: usize| words[i].parse::<f64>();
     let x = number(2)?;
@@ -100,16 +101,24 @@ fn parse_control_camera(words: &[&str]) -> Result<ControlCamera> {
     let z = number(4)?;
     let yaw = number(5)? as f32;
     let pitch = number(6)? as f32;
-    let roll = if words.len() >= 8 {
-        Some(number(7)? as f32)
-    } else {
-        None
-    };
-    let fov = if words.len() >= 9 {
-        Some(number(8)? as f32)
-    } else {
-        None
-    };
+    let mut roll = None;
+    let mut fov = None;
+    let mut at = 7;
+    while at < words.len() {
+        let slot = match words[at] {
+            "--roll" => &mut roll,
+            "--fov" => &mut fov,
+            _ => return Err(USAGE.into()),
+        };
+        if slot.is_some() {
+            return Err(format!("camera pose repeats {}", words[at]).into());
+        }
+        let Some(value) = words.get(at + 1) else {
+            return Err(USAGE.into());
+        };
+        *slot = Some(value.parse::<f64>()? as f32);
+        at += 2;
+    }
     if ![x, y, z].iter().all(|v| v.is_finite())
         || !yaw.is_finite()
         || !pitch.is_finite()
@@ -1463,7 +1472,7 @@ impl Game<'_> {
                     Ok(Some(control_camera_json(self.control_camera)))
                 }
                 _ => Err(
-                    "usage: camera pose X Y Z YAW PITCH [ROLL [FOV]] | camera off | camera status"
+                    "usage: camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera off | camera status"
                         .into(),
                 ),
             },
@@ -2241,11 +2250,18 @@ mod tests {
         assert_eq!(camera.fov, None);
 
         let camera = parse_control_camera(&[
-            "camera", "pose", "10.5", "64", "-2.25", "123", "-135", "15", "200",
+            "camera", "pose", "10.5", "64", "-2.25", "123", "-135", "--roll", "15", "--fov", "200",
         ])
         .unwrap();
         assert_eq!(camera.roll, Some(15.0));
         assert_eq!(camera.fov, Some(179.0));
+
+        let camera = parse_control_camera(&[
+            "camera", "pose", "10.5", "64", "-2.25", "123", "-135", "--fov", "80",
+        ])
+        .unwrap();
+        assert_eq!(camera.roll, None);
+        assert_eq!(camera.fov, Some(80.0));
     }
 
     #[test]
@@ -2260,6 +2276,16 @@ mod tests {
             parse_control_camera(&["camera", "pose", "0", "64", "0", "0"]).is_err(),
             "a missing pitch is an error"
         );
+        for extra in [
+            &["--roll"][..],
+            &["--roll", "NaN"][..],
+            &["--roll", "1", "--roll", "2"][..],
+            &["15"][..],
+        ] {
+            let mut words = vec!["camera", "pose", "0", "64", "0", "0", "0"];
+            words.extend(extra.iter().copied());
+            assert!(parse_control_camera(&words).is_err(), "{extra:?}");
+        }
     }
 
     #[test]
@@ -2285,7 +2311,7 @@ mod tests {
             assert!(status["fov"].is_null());
 
             let response = game
-                .control_command("camera pose 12 70 -8 42 -12 15 80", &reply, &NoLoop)
+                .control_command("camera pose 12 70 -8 42 -12 --roll 15 --fov 80", &reply, &NoLoop)
                 .unwrap();
             assert_eq!(response, Some(json!({ "ok": true })));
             let camera = game.control_camera.unwrap();

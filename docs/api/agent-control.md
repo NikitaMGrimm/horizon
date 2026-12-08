@@ -52,7 +52,7 @@ API offers; the other commands the game's socket answers are test hooks and expe
 
 ## Changelog
 
-- 0.1.3 adds optional roll and field-of-view values to `camera pose`.
+- 0.1.3 adds optional `--roll` and `--fov` values to `camera pose`.
 - 0.1.2 adds `camera pose`, `camera off` and `camera status` for a view-only rendered camera that does
   not move the player.
 - 0.1.1 adds the `export` command group for fixed-clock offscreen export and the `export` completion event.

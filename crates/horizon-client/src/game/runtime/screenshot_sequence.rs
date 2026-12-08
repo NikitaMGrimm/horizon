@@ -148,11 +148,17 @@ impl Game<'_> {
     fn sequence_scene(&mut self) -> Result<String> {
         let frame = self.sequence_frame_asks.take();
         let view = self.camera_view(1.0).ok_or("no camera")?;
-        let (position, yaw, pitch) = self.native_camera_pose_now(1.0, view);
+        let (position, yaw, pitch) = if self.studio.flying() {
+            view
+        } else {
+            self.native_camera_pose_now(1.0, view)
+        };
         let roll = match frame {
             None => self.posed_roll,
             Some(asks) => {
-                let roll = if let Some(roll) = self.control_camera.and_then(|camera| camera.roll) {
+                let roll = if self.studio.flying() {
+                    0.0
+                } else if let Some(roll) = self.control_camera.and_then(|camera| camera.roll) {
                     roll
                 } else if asks {
                     self.native_camera_roll_now(self.clock.camera_fraction() as f32)
