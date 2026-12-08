@@ -9,12 +9,12 @@ pub(super) fn reading() -> bool {
 pub(super) fn writing() -> bool {
     matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.components_before_1_21_5)
 }
-// The components whose codec ends in a `show_in_tooltip` boolean until 1.21.4 (26.3 ids; the last is
+// The components whose codec ends in a `show_in_tooltip` boolean until 1.21.4 (pinned 26.4 ids; the last is
 // jukebox_playable, whose flag 1.21.5 dropped like the others).
-pub(super) const TOOLTIP_FLAGS: &[i32] = &[4, 13, 14, 15, 16, 45, 47, 58, 64, 66];
+pub(super) const TOOLTIP_FLAGS: &[i32] = &[4, 13, 14, 15, 16, 46, 48, 59, 65, 67];
 // The old hide_additional_tooltip hid item-specific tooltip providers.
 pub(super) const ADDITIONAL: &[i32] = &[
-    74, 79, 62, 78, 52, 51, 77, 82, 70, 71, 63, 48, 109, 76, 53, 95, 57,
+    75, 80, 63, 79, 53, 52, 78, 83, 71, 72, 64, 49, 110, 77, 54, 96, 58,
 ];
 
 pub(super) fn tooltip_ids() -> (i32, i32) {
@@ -70,7 +70,11 @@ pub(super) fn read_stack(r: &mut Reader) -> Result<Option<Stack>> {
         hidden.dedup();
         stack.added.push((
             component::TOOLTIP_DISPLAY,
-            Component::TooltipDisplay { hide, hidden },
+            Component::TooltipDisplay {
+                split: true,
+                hide,
+                hidden,
+            },
         ));
     }
     for _ in 0..negative {
@@ -152,7 +156,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
     }
     let tooltip = stack.component(component::TOOLTIP_DISPLAY);
     let (hide, hidden) = match tooltip {
-        Some(Component::TooltipDisplay { hide, hidden }) => (*hide, hidden.as_slice()),
+        Some(Component::TooltipDisplay { hide, hidden, .. }) => (*hide, hidden.as_slice()),
         _ => (false, &[][..]),
     };
     let added: Vec<_> = stack
@@ -327,6 +331,7 @@ mod tests {
             assert_eq!(
                 stack.component(component::TOOLTIP_DISPLAY),
                 (!hidden.is_empty()).then_some(&Component::TooltipDisplay {
+                    split: true,
                     hide: false,
                     hidden: hidden.clone()
                 }),
@@ -372,9 +377,21 @@ mod tests {
             };
             assert_eq!(r.remaining(), 0, "{version:?}");
             let mut expected = Writer::new();
-            expected.bytes(&[1, 1, 2, 0, 76, 1]);
-            expected.varint(1598); // Pinned angler_pottery_sherd.
-            expected.bytes(&[1, 0, 0, 0, 0, 0, 3, 17]);
+            expected.varint(1);
+            expected.varint(1);
+            expected.varint(2);
+            expected.varint(0);
+            expected.varint(component::POT_DECORATIONS);
+            expected.bool(true);
+            expected.varint(1626); // Pinned angler_pottery_sherd.
+            expected.varint(1);
+            expected.varint(0);
+            expected.varint(0);
+            for _ in 0..3 {
+                expected.bool(false);
+            }
+            expected.varint(component::DAMAGE);
+            expected.varint(17);
             let expected = Slot::read(&mut Reader::new(&expected.data)).unwrap();
             assert_eq!(stack, expected, "{version:?}");
 
@@ -447,8 +464,9 @@ mod tests {
                 .unwrap()
                 .component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
+                split: true,
                 hide: true,
-                hidden: vec![4, 13, 47]
+                hidden: vec![4, 13, 48]
             })
         );
         let mut w = Writer::new();
@@ -475,10 +493,10 @@ mod tests {
                 let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
                 Template::read(&mut Reader::new(&old.data)).unwrap()
             };
-            assert_eq!((stack.item, stack.count), (473, 3));
+            assert_eq!((stack.item, stack.count), (489, 3));
             let mut pinned = Writer::new();
             Template::write(&stack, &mut pinned);
-            assert_eq!(pinned.data, [0xd9, 3, 3, 0, 0]);
+            assert_eq!(pinned.data, [0xe9, 3, 3, 0, 0]);
             let mut down = Writer::new();
             {
                 let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
@@ -557,7 +575,10 @@ mod tests {
                 Slot::read(&mut r).unwrap()
             };
             assert_eq!(r.remaining(), 0, "{label}");
-            let mut expected = Slot::read(&mut Reader::new(&pinned)).unwrap();
+            let mut expected = {
+                let _up = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), Way::Up);
+                Slot::read(&mut Reader::new(&pinned)).unwrap()
+            };
             let mut actual = stack.clone();
             actual
                 .as_mut()
@@ -666,7 +687,10 @@ mod tests {
                 Slot::read(&mut r).unwrap()
             };
             assert_eq!(r.remaining(), 0, "{label}");
-            let mut expected = Slot::read(&mut Reader::new(&pinned)).unwrap();
+            let mut expected = {
+                let _up = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), Way::Up);
+                Slot::read(&mut Reader::new(&pinned)).unwrap()
+            };
             let mut actual = stack.clone();
             actual
                 .as_mut()

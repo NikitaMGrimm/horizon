@@ -356,9 +356,20 @@ fn fill(
             children: Vec::new(),
             redirect: redirect(child),
             parser: argument.then(|| {
+                // 26.4's report nests the parser and its properties under
+                // `argument`; older reports used flat `parser`/`properties`.
+                let report = child.get("argument").unwrap_or(child);
                 (
-                    child["parser"].as_str().unwrap_or_default().to_owned(),
-                    child["properties"].clone(),
+                    report["type"]
+                        .as_str()
+                        .or_else(|| child["parser"].as_str())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    if report == child {
+                        child["properties"].clone()
+                    } else {
+                        report.clone()
+                    },
                 )
             }),
             suggestions: if argument {
@@ -416,7 +427,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
         w.u8(u8::from(p.get("min").is_some()) | u8::from(p.get("max").is_some()) << 1);
     };
     match parser {
-        "brigadier:integer" => {
+        "brigadier:integer" | "minecraft:integer" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_i64() {
@@ -424,7 +435,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:long" => {
+        "brigadier:long" | "minecraft:long" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_i64() {
@@ -432,7 +443,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:float" => {
+        "brigadier:float" | "minecraft:float" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_f64() {
@@ -440,7 +451,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:double" => {
+        "brigadier:double" | "minecraft:double" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_f64() {
@@ -454,12 +465,28 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
             _ => 0,
         }),
         "minecraft:entity" => {
-            let single = u8::from(p["amount"] == "single");
-            let players = u8::from(p["type"] == "players");
+            let single =
+                u8::from(p["single_result"].as_bool().unwrap_or(false) || p["amount"] == "single");
+            let players =
+                u8::from(p["players_only"].as_bool().unwrap_or(false) || p["type"] == "players");
             w.u8(single | players << 1);
         }
-        "minecraft:score_holder" => w.u8(u8::from(p["amount"] == "multiple")),
-        "minecraft:time" => w.i32(p["min"].as_i64().unwrap_or(0) as i32),
+        "minecraft:score_holder" => w.u8(u8::from(
+            p["multiple"].as_bool().unwrap_or(false) || p["amount"] == "multiple",
+        )),
+        "minecraft:time" => {
+            flags(&mut w);
+            for key in ["min", "max"] {
+                if let Some(v) = p[key].as_i64() {
+                    w.i32(v as i32);
+                }
+            }
+        }
+        "minecraft:vec2" | "minecraft:vec3" => w.bool(p["auto_center"].as_bool().unwrap_or(false)),
+        "minecraft:pattern" => {
+            w.string(p["pattern"].as_str().unwrap_or_default());
+            w.bool(false);
+        }
         "minecraft:resource"
         | "minecraft:resource_key"
         | "minecraft:resource_or_tag"
@@ -660,8 +687,8 @@ mod tests {
         let mods = serde_json::json!({"type": "root", "children": {
             "machine": {"type": "literal", "children": {
                 "use": {"type": "literal", "children": {
-                    "mode": {"type": "argument", "parser": "brigadier:string",
-                        "properties": {"type": "word"}, "custom_argument": "test:machine",
+                    "mode": {"type": "argument", "parser": "minecraft:word",
+                        "properties": {}, "custom_argument": "test:machine",
                         "suggestions": "minecraft:ask_server", "executable": true}
                 }}
             }}
@@ -676,9 +703,9 @@ mod tests {
         let (id, properties) = mode_node.parser.as_ref().unwrap();
         assert_eq!(
             horizon_protocol::packets::play::ARGUMENT_TYPES[*id as usize],
-            "brigadier:string"
+            "minecraft:word"
         );
-        let expected = horizon_protocol::packets::play::ArgumentProperties::String(0);
+        let expected = horizon_protocol::packets::play::ArgumentProperties::None;
         assert_eq!(
             horizon_protocol::packets::play::ArgumentProperties::decode(*id, properties),
             Ok(expected),
@@ -778,6 +805,31 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    #[test]
+    fn the_26_4_report_builds_a_decodable_command_packet() {
+        use horizon_protocol::buf::{Codec, Reader, Writer};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/horizon-client/26.4-pre-1");
+        if !dir.is_dir() {
+            return;
+        }
+        let tree = CommandTree::load(&dir).expect("commands.json");
+        let path = Builtin::find(&dir).expect("registries.json");
+        let builtin = Builtin::load(&path).expect("registries.json");
+        let packet = tree.packet(4, false, &builtin);
+        let mut w = Writer::new();
+        Commands::write(&packet, &mut w);
+        let decoded = Commands::read(&mut Reader::new(&w.data)).expect("decodable tree");
+        assert_eq!(decoded.nodes.len(), packet.nodes.len());
+        assert!(decoded.nodes.iter().any(|n| {
+            n.name == "time"
+                && n.parser.as_ref().is_some_and(|(id, _)| {
+                    horizon_protocol::packets::play::ARGUMENT_TYPES[*id as usize]
+                        == "minecraft:time"
+                })
+        }));
     }
 }
 

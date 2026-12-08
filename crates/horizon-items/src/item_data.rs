@@ -712,18 +712,9 @@ impl ItemStack {
     pub fn data(&self) -> Option<&StackData> {
         self.extra.as_deref()
     }
-    /// `ItemStack.get(DataComponents.TOOLTIP_STYLE)`: the `Identifier` naming
-    /// the tooltip background and frame sprites (`tooltip/<path>_background`
-    /// and `_frame`); None when absent or removed.
-    pub fn tooltip_style(&self) -> Option<String> {
-        let data = self.data()?;
-        if data.other("!minecraft:tooltip_style").is_some() {
-            return None;
-        }
-        match data.other("minecraft:tooltip_style")? {
-            Tag::String(s) => Some(s.to_string_lossy()),
-            _ => None,
-        }
+    /// `ItemStack.is`: the stack holds `item`, whatever its count and components.
+    pub fn is(&self, item: &str) -> bool {
+        &*self.item == item
     }
     /// Whether the stack carries component `id`: its own data sets it, or its item has it by
     /// default and the stack's changes don't remove it (a `!id` entry). Reads the live

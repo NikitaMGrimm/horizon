@@ -5254,6 +5254,7 @@ impl Game<'_> {
             ProjectileKind::Arrow { .. }
                 | ProjectileKind::Trident
                 | ProjectileKind::Snowball
+                | ProjectileKind::IceBall
                 | ProjectileKind::Thrown(_)
                 | ProjectileKind::Egg
                 | ProjectileKind::SmallFireball
@@ -5699,6 +5700,7 @@ impl Game<'_> {
             let amount = match p.kind {
                 ProjectileKind::SmallFireball => 5.0,
                 ProjectileKind::LargeFireball { .. } => 6.0,
+                ProjectileKind::IceBall => p.ice_ball_damage(),
                 ProjectileKind::Thrown(t) => t.damage,
                 _ => 0.0,
             };
@@ -5720,6 +5722,7 @@ impl Game<'_> {
                 ProjectileKind::EnderPearl
                     | ProjectileKind::Egg
                     | ProjectileKind::Snowball
+                    | ProjectileKind::IceBall
                     | ProjectileKind::Thrown(_)
                     | ProjectileKind::LargeFireball { .. }
             ) {
@@ -6099,6 +6102,48 @@ impl Game<'_> {
                 }
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
+            }
+            // IceBall.onHitEntity: ceil(speed * 1.3) damage, then the same
+            // breaking burst and `entity.ice_ball.break` as any ball projectile.
+            (ProjectileKind::IceBall, hit) => {
+                let amount = p.ice_ball_damage();
+                match hit {
+                    Hit::Entity {
+                        who: Who::Mob(id), ..
+                    } => {
+                        let hurt = self.damage_projectile_with_weapon(p, id, amount, source, aim);
+                        if hurt {
+                            self.thrown_hurt_mob(p, id, "minecraft:ice_ball", amount);
+                            self.shot_post_attack(
+                                p,
+                                Who::Mob(id),
+                                "minecraft:ice_ball",
+                                "minecraft:thrown",
+                            );
+                        } else if !self.mobs.iter().any(|m| m.id == id) {
+                            // VehicleEntity.hurtServer: the ball's damage.
+                            self.hurt_vehicle(p, id, amount);
+                        }
+                    }
+                    // LivingEntity.hurtServer observes invulnerability before refusing.
+                    Hit::Entity {
+                        who: Who::Player, ..
+                    } => {
+                        let from = [p.previous.x, p.previous.y, p.previous.z];
+                        self.mob_hits_player(amount, from, "minecraft:thrown");
+                    }
+                    _ => {}
+                }
+                self.thrown_break_event(p.id, atp);
+                self.item_burst(atp, "minecraft:ice_ball");
+                // ThrowableBallProjectile.onHit after onHitEntity: the break sound.
+                let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
+                self.audio.play(
+                    "minecraft:entity.ice_ball.break",
+                    Some(atp),
+                    0.5,
+                    pitch,
+                );
             }
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
@@ -7827,6 +7872,7 @@ impl Game<'_> {
         let item = &*stack.item;
         let kind = match item {
             "minecraft:snowball" => ProjectileKind::Snowball,
+            "minecraft:ice_ball" => ProjectileKind::IceBall,
             "minecraft:egg" | "minecraft:blue_egg" | "minecraft:brown_egg" => ProjectileKind::Egg,
             "minecraft:ender_pearl" => ProjectileKind::EnderPearl,
             "minecraft:wind_charge" => {
@@ -7869,6 +7915,7 @@ impl Game<'_> {
             ProjectileKind::Snowball | ProjectileKind::Thrown(_) => {
                 "minecraft:entity.snowball.throw"
             }
+            ProjectileKind::IceBall => "minecraft:entity.ice_ball.throw",
             ProjectileKind::Egg => "minecraft:entity.egg.throw",
             _ => "minecraft:entity.ender_pearl.throw",
         };

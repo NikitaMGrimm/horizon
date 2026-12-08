@@ -6,7 +6,8 @@ impl Game<'_> {
     /// (`BuildCreativeModeTabContentsEvent`, `CreativeModeTabs.buildAllTabContents`): push each
     /// stack to `items`, in order. `has_permissions` is the build's `hasPermissions`. Asked for
     /// every item tab, the first time the creative inventory opens after the resources load and
-    /// whenever `has_permissions` changes. Client-side.
+    /// whenever `has_permissions` changes. Stacks added to `minecraft:op_blocks` are kept only with
+    /// `has_permissions`. Client-side.
     pub(in crate::game) fn native_build_creative_mode_tab_contents(
         &mut self,
         tab: &str,

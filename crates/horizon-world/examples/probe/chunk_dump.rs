@@ -15,11 +15,14 @@
 //! order HORIZON_ORDER lists), each with its eight neighbours so feature spill
 //! persists, exactly as the oracle does.
 //! For every target chunk this prints `chunk X Z`, one `q QY NAME...` line per
-//! quart layer (16 columns, z-major), one `y Y ID...` line per block row and
+//! quart layer of the stored, upscaled biomes (16 columns, z-major), one `y Y ID...` line per block row and
 //! one `be X Y Z CANONICAL_NBT` line per block entity and one `t block|fluid
 //! NAME X Y Z PRIORITY` line per scheduled tick.
 use crate::support::common::tag;
-use horizon_core::position::ChunkPos;
+use horizon_core::{
+    biome::obfuscate_seed,
+    position::{BlockPos, ChunkPos},
+};
 #[path = "../datapacks/reader.rs"]
 mod pack_reader;
 use serde_json::Value;
@@ -31,6 +34,7 @@ use {
         registry::BlockRegistry,
         worldgen::{
             biome::BiomeId,
+            biome_chunk::BiomeRegion,
             blending::{BlendingData, Direction8, OldChunk, OldWorld, Sides},
             generator::{FlatSettings, GeneratorData, OverworldGenerator, ProtoChunk},
             overrides::WorldgenOverrides,
@@ -306,28 +310,13 @@ pub fn main() -> Result<(), Error> {
         Ok(preset) => {
             OverworldGenerator::flat(data.clone(), seed, &flat_preset(&resources, &preset)?, true)?
         }
-        Err(_) => {
-            let stem = preset_text
-                .map(|text| -> Result<Value, Error> {
-                    let mut world_preset: Value = serde_json::from_str(&text)?;
-                    let Some(stem) = world_preset["dimensions"].get_mut(&dimension) else {
-                        return Err(
-                            format!("world preset {preset} has no {dimension} dimension").into(),
-                        );
-                    };
-                    Ok(stem.take())
-                })
-                .transpose()?;
-            OverworldGenerator::for_world_with_settings(
-                data.clone(),
-                seed,
-                preset,
-                &dimension,
-                true,
-                stem.as_ref(),
-                None,
-            )?
-        }
+        Err(_) => OverworldGenerator::for_world(
+            data.clone(),
+            seed,
+            "minecraft:normal",
+            &dimension,
+            std::env::var_os("HORIZON_NO_STRUCTURES").is_none(),
+        )?,
     };
     let mut worker = generator.worker();
     let old_spec = std::env::var("HORIZON_OLD_CHUNKS").ok();
@@ -487,12 +476,24 @@ pub fn main() -> Result<(), Error> {
                 let chunk = &chunks[&(x, z)];
                 writeln!(w, "chunk {x} {z}")?;
                 let (min, height) = (chunk.terrain.min_y(), chunk.terrain.height());
+                // 26.4 stores the eight-corner biome zoom, not the raw noise
+                // biome. `CachedChunkBiomeResolver` is this same lookup over
+                // the chunk's one-quart margin of `NoiseBiomeChunk` values.
+                let neighborhood = (z - 1..=z + 1)
+                    .flat_map(|cz| (x - 1..=x + 1).map(move |cx| (cx, cz)))
+                    .map(|(cx, cz)| chunks[&(cx, cz)].biomes().clone())
+                    .collect();
+                let biome_region = BiomeRegion::new(neighborhood, obfuscate_seed(seed))?;
                 for qy in min >> 2..=(min + height - 1) >> 2 {
                     let mut line = format!("q {qy}");
                     for qz in 0..4 {
                         for qx in 0..4 {
+                            let block = BlockPos::new(x * 16 + qx * 4, qy * 4, z * 16 + qz * 4);
+                            let biome = biome_region
+                                .biome(block)
+                                .expect("biome neighborhood covers the target chunk");
                             line.push(' ');
-                            line.push_str(chunk.biome_at(x * 16 + qx * 4, qy * 4, z * 16 + qz * 4));
+                            line.push_str(chunk.data().biome_name(*biome));
                         }
                     }
                     writeln!(w, "{line}")?;

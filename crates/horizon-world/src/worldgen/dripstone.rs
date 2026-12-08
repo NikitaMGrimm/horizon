@@ -1,5 +1,5 @@
-//! `minecraft:speleothem_cluster` and `minecraft:large_dripstone`
-//! (SpeleothemClusterFeature, LargeDripstoneFeature and SpeleothemUtils).
+//! `minecraft:speleothem_cluster` and `minecraft:large_speleothem`
+//! (SpeleothemClusterFeature, LargeSpeleothemFeature and SpeleothemUtils).
 use super::{
     DecodeError, Object,
     block_feature::FeatureBlockBindings,
@@ -8,13 +8,17 @@ use super::{
     int_range, number_text, optional,
     placement::{PlacementContext, PlacementQueryError},
     required,
-    tree::{TreeDecoder, TreeResult, kind, read, scan_column, unit_float, write},
+    tree::{TreeDecoder, TreeResult, kind, read, unit_float, write},
     tree_blocks::{self as tb, TreeBlocks},
     value_provider::{FloatProvider, IntProvider},
 };
 use crate::{heightmap::HeightmapType, registry::BlockStateId};
 use horizon_core::{geometry::trig, random::RandomSource};
 use std::{collections::BTreeSet, sync::Arc};
+
+/// `SharedConstants.DEBUG_LARGE_SPELEOTHEM`: a debug-worldgen switch, off in
+/// release builds. On, a large speleothem is drawn as glass.
+const DEBUG_LARGE_SPELEOTHEM: bool = false;
 
 fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
     FeatureExecutionError::Query(error)
@@ -85,26 +89,19 @@ impl Speleothem {
         if !self.empty_or_water(read(world, pos)?) {
             return Ok(None);
         }
-        // Column.scan: up to range - 1 empty blocks from pos, then the edge.
-        // pos is known empty, and the block that ended the walk was read
-        // by it: neither is read again.
+        // Column.scanDirection checks the origin again for each direction,
+        // then reads the stopping block once more as the potential edge.
         let mut scan = |step: i32| -> TreeResult<Option<i32>, W::Error> {
-            let (start, limit) = match range - 1 {
-                ..=0 => (pos, 0),
-                n => ([pos[0], pos[1].wrapping_add(step), pos[2]], n - 1),
-            };
-            let mut stop = None;
-            let y = scan_column(world, start, step, limit, |s| {
-                let keep = self.empty_or_water(s);
-                if !keep {
-                    stop = Some(s);
+            let mut y = pos[1];
+            let mut index = 1;
+            while index < range {
+                if !self.empty_or_water(read(world, [pos[0], y, pos[2]])?) {
+                    break;
                 }
-                keep
-            })?;
-            let state = match stop {
-                Some(state) => state,
-                None => read(world, [pos[0], y, pos[2]])?,
-            };
+                y = y.wrapping_add(step);
+                index += 1;
+            }
+            let state = read(world, [pos[0], y, pos[2]])?;
             Ok(edge(self, state).then_some(y))
         };
         let ceiling = scan(1)?;
@@ -509,7 +506,7 @@ impl SpeleothemClusterFeature {
 }
 
 #[derive(Clone, Debug)]
-pub struct LargeDripstoneFeature {
+pub struct LargeSpeleothemFeature {
     speleothem: Speleothem,
     search_range: i32,
     column_radius: IntProvider,
@@ -521,7 +518,7 @@ pub struct LargeDripstoneFeature {
     min_radius_for_wind: i32,
     min_bluntness_for_wind: f32,
 }
-struct LargeDripstone {
+struct LargeSpeleothem {
     root: [i32; 3],
     up: bool,
     radius: i32,
@@ -564,7 +561,7 @@ fn speleothem_height(distance: f64, radius: f64, scale: f64, bluntness: f64) -> 
     let height = (scale * (part1 - part2 - part3)).max(0.0);
     height / 0.384 * radius
 }
-impl LargeDripstone {
+impl LargeSpeleothem {
     fn height_at(&self, radius: f32) -> i32 {
         speleothem_height(
             f64::from(radius),
@@ -574,7 +571,7 @@ impl LargeDripstone {
         ) as i32
     }
 }
-impl LargeDripstoneFeature {
+impl LargeSpeleothemFeature {
     pub(crate) fn decode(
         json: &str,
         bindings: &FeatureBlockBindings<'_>,
@@ -582,13 +579,11 @@ impl LargeDripstoneFeature {
         remaining: &mut usize,
     ) -> Result<Self, DecodeError> {
         let object: Object = serde_json::from_str(json)?;
-        if kind(&object)? != "minecraft:large_dripstone" {
-            return Err(DecodeError::Field("large dripstone type"));
+        if kind(&object)? != "minecraft:large_speleothem" {
+            return Err(DecodeError::Field("large speleothem type"));
         }
         let registry = bindings.registry();
-        let dripstone = registry
-            .default_state("minecraft:dripstone_block")
-            .ok_or(DecodeError::Field("dripstone block"))?;
+        let base = block_state(bindings, required(&object, "base_block")?)?;
         let pointed = registry
             .default_state("minecraft:pointed_dripstone")
             .ok_or(DecodeError::Field("pointed dripstone"))?;
@@ -600,7 +595,7 @@ impl LargeDripstoneFeature {
         Ok(Self {
             speleothem: Speleothem::new(
                 bindings,
-                dripstone,
+                base,
                 pointed,
                 decoder.block_set(required(&object, "replaceable_blocks")?)?,
             )?,
@@ -641,6 +636,7 @@ impl LargeDripstoneFeature {
             )?,
         })
     }
+    /// `LargeSpeleothemFeature.place`.
     pub(crate) fn place<W: FeatureWorld + PlacementContext, R: RandomSource>(
         &self,
         world: &mut W,
@@ -672,21 +668,21 @@ impl LargeDripstoneFeature {
             by_height.min(max_r)
         };
         let radius = random.next_int_bound(max_radius - min_r + 1)? + min_r;
-        let mut stalactite = LargeDripstone {
+        let mut stalactite = LargeSpeleothem {
             root: [origin[0], ceiling - 1, origin[2]],
             up: false,
             radius,
             bluntness: f64::from(self.stalactite_bluntness.sample(random)),
             scale: f64::from(self.height_scale.sample(random)),
         };
-        let mut stalagmite = LargeDripstone {
+        let mut stalagmite = LargeSpeleothem {
             root: [origin[0], floor + 1, origin[2]],
             up: true,
             radius,
             bluntness: f64::from(self.stalagmite_bluntness.sample(random)),
             scale: f64::from(self.height_scale.sample(random)),
         };
-        let suitable = |d: &LargeDripstone| {
+        let suitable = |d: &LargeSpeleothem| {
             d.radius >= self.min_radius_for_wind
                 && d.bluntness >= f64::from(self.min_bluntness_for_wind)
         };
@@ -719,10 +715,11 @@ impl LargeDripstoneFeature {
         }
         Ok(true)
     }
+    /// `LargeSpeleothemFeature.LargeSpeleothem.moveBackUntilBaseIsInsideStoneAndShrinkRadiusIfNecessary`.
     fn move_back<W: FeatureWorld>(
         &self,
         world: &mut W,
-        d: &mut LargeDripstone,
+        d: &mut LargeSpeleothem,
         wind: Wind,
     ) -> TreeResult<bool, W::Error> {
         let s = &self.speleothem;
@@ -743,6 +740,7 @@ impl LargeDripstoneFeature {
         }
         Ok(false)
     }
+    /// `SpeleothemUtils.isCircleMostlyEmbeddedInStone`.
     fn circle_embedded<W: FeatureWorld>(
         &self,
         world: &mut W,
@@ -765,11 +763,12 @@ impl LargeDripstoneFeature {
         }
         Ok(true)
     }
+    /// `LargeSpeleothemFeature.LargeSpeleothem.placeBlocks`.
     fn place_blocks<W: FeatureWorld + PlacementContext, R: RandomSource>(
         &self,
         world: &mut W,
         random: &mut R,
-        d: &LargeDripstone,
+        d: &LargeSpeleothem,
         wind: Wind,
     ) -> TreeResult<(), W::Error> {
         let s = &self.speleothem;
@@ -802,8 +801,20 @@ impl LargeDripstoneFeature {
                     let state = read(world, adjusted)?;
                     if s.empty_water_or_lava(state) {
                         out_of_stone = true;
-                        write(world, adjusted, s.base, 2)?;
-                    } else if out_of_stone && s.blocks.has(state, tb::BASE_STONE_OVERWORLD) {
+                        // `Block block = DEBUG_LARGE_SPELEOTHEM ? Blocks.GLASS :
+                        // this.baseBlock.getBlock();` then `block.defaultBlockState()`
+                        // (the base is already the block's default state).
+                        let block = if DEBUG_LARGE_SPELEOTHEM {
+                            let glass = s.blocks.default_state("minecraft:glass");
+                            glass.unwrap_or(s.base)
+                        } else {
+                            s.base
+                        };
+                        write(world, adjusted, block, 2)?;
+                    } else if out_of_stone
+                        && s.blocks
+                            .has(read(world, adjusted)?, tb::BASE_STONE_OVERWORLD)
+                    {
                         break;
                     }
                     pos[1] = pos[1].wrapping_add(if d.up { 1 } else { -1 });

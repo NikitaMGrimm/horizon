@@ -104,6 +104,7 @@ pub fn is_monster(s: Species) -> bool {
             | S::Enderman
             | S::Endermite
             | S::Evoker
+            | S::Frostbite
             | S::Giant
             | S::Guardian
             | S::Husk
@@ -207,7 +208,7 @@ fn zombie_family(s: Species) -> bool {
     use Species as S;
     matches!(
         s,
-        S::Zombie | S::Husk | S::Drowned | S::ZombieVillager | S::ZombifiedPiglin
+        S::Zombie | S::Husk | S::Drowned | S::Frostbite | S::ZombieVillager | S::ZombifiedPiglin
     )
 }
 fn is_raider(s: Species) -> bool {

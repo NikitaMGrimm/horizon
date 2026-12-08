@@ -25,6 +25,7 @@ pub mod cave;
 pub mod chorus_plant;
 pub mod chunk_shaper;
 pub mod climate;
+pub mod crevasse;
 pub mod decoration;
 pub mod decoration_order;
 pub mod delta;

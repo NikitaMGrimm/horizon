@@ -53,7 +53,14 @@ fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
         }
         component::EQUIPPABLE => {
             w.varint(r.varint()?);
-            sound(r, &mut w)?;
+            if up {
+                w.bool(true);
+                sound(r, &mut w)?;
+            } else if r.bool()? {
+                sound(r, &mut w)?;
+            } else {
+                direct_sound(&mut w, "minecraft:item.armor.equip_generic");
+            }
             for _ in 0..2 {
                 let present = r.bool()?;
                 w.bool(present);
@@ -100,15 +107,26 @@ fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
             }
             if up {
                 w.bool(false); // Equippable's default canBeSheared.
-                w.varint(1448); // Pinned item.shears.snip (1447) as a sound holder.
+                w.bool(true);
+                w.varint(1000); // Pinned item.shears.snip (999) as a sound holder.
             } else {
                 r.bool()?;
-                skip_sound(r)?;
+                if r.bool()? {
+                    skip_sound(r)?;
+                } else {
+                    direct_sound(&mut w, "minecraft:item.shears.snip");
+                }
             }
         }
         _ => return Ok(None),
     }
     Ok(Some(w.data))
+}
+
+fn direct_sound(w: &mut Writer, id: &str) {
+    w.varint(0);
+    w.string(id);
+    w.bool(false);
 }
 
 /// A sound holder that isn't written on: read past, whatever the other side has.
@@ -225,7 +243,10 @@ mod tests {
                 Slot::read(&mut r).unwrap()
             };
             assert_eq!(r.remaining(), 0, "{label}");
-            let mut expected = Slot::read(&mut Reader::new(&pinned)).unwrap();
+            let mut expected = {
+                let _up = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), Way::Up);
+                Slot::read(&mut Reader::new(&pinned)).unwrap()
+            };
             let mut actual = stack.clone();
             actual
                 .as_mut()

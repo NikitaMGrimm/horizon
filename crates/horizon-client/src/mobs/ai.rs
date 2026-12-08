@@ -603,6 +603,7 @@ pub fn family(s: Species) -> Family {
         S::Zombie
         | S::Husk
         | S::Drowned
+        | S::Frostbite
         | S::ZombieVillager
         | S::Skeleton
         | S::Stray
@@ -983,6 +984,7 @@ pub fn is_monster(s: Species) -> bool {
         S::Zombie
             | S::Husk
             | S::Drowned
+            | S::Frostbite
             | S::ZombieVillager
             | S::ZombifiedPiglin
             | S::Giant
@@ -1821,7 +1823,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                     self.m.position.z.floor_i32(),
                 ) == "minecraft:powder_snow" =>
             {
-                if self.m.species() != Species::Wither {
+                if !matches!(self.m.species(), Species::Wither | Species::Frostbite) {
                     self.m.fall_distance = 0.0;
                     self.m.stuck_multiplier =
                         Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32));
@@ -2295,18 +2297,28 @@ fn base_tick(
 fn freeze_tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>) {
     let in_snow = in_powder_snow(m, w);
     m.in_powder_snow = in_snow;
-    if !in_snow && m.ticks_frozen == 0 {
+    let freezing = m.has_effect("minecraft:freezing");
+    if !in_snow && !freezing && m.ticks_frozen == 0 {
         return;
     }
     let can_freeze = can_freeze(m, w);
+    let cap = crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE;
+    // FreezingMobEffect.applyEffectTick: `freezeForTicks(1)` on every tick
+    // the effect has left, then PowderSnowBlock.entityInside's own tick.
+    if freezing && can_freeze {
+        m.ticks_frozen = (m.ticks_frozen + 1).min(cap);
+    }
     if in_snow && can_freeze {
-        m.ticks_frozen =
-            (m.ticks_frozen + 1).min(crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE);
-    } else {
+        m.ticks_frozen = (m.ticks_frozen + 1).min(cap);
+    } else if !can_freeze || (!in_snow && !freezing) {
         m.ticks_frozen = (m.ticks_frozen - 2).max(0);
     }
     if m.age.is_multiple_of(40) && m.is_fully_frozen() && can_freeze {
-        m.damage(level, 1.0, Damage::of(DamageKind::Freeze));
+        m.damage(
+            level,
+            if freezing { 1.5 } else { 1.0 },
+            Damage::of(DamageKind::Freeze),
+        );
     }
 }
 /// Whether the mob's box (shrunk by `1.0E-5`) touches a lava block: the
@@ -3232,6 +3244,7 @@ fn custom_server_ai_step(m: &mut Mob, cx: &mut Cx) {
         Species::Zombie
         | Species::Husk
         | Species::Drowned
+        | Species::Frostbite
         | Species::ZombieVillager
         | Species::Skeleton
         | Species::Stray
@@ -3879,6 +3892,7 @@ pub fn after_hurt(m: &mut Mob, source: &Damage, attack: &crate::health::Attack) 
         Species::Zombie
         | Species::Husk
         | Species::Drowned
+        | Species::Frostbite
         | Species::ZombieVillager
         | Species::ZombifiedPiglin => super::undead::after_hurt(m, source),
         // PiglinAi.wasHurtBy: drop what is being admired, no admiring for
@@ -6595,7 +6609,7 @@ mod burn_and_rose_tests {
     }
 
     /// `Mob.isSunBurnTick`: `isInWaterOrRain() || isInPowderSnow || wasInPowderSnow`
-    /// is not burnable, so a zombie standing in powder snow only freezes. The
+    /// is not burnable, so a zombie standing in powder snow does not burn. The
     /// draws are the mob's own, so the answer over a run of them is fixed.
     #[test]
     #[ignore = "daily"]
@@ -7883,11 +7897,12 @@ mod freeze_tests {
     /// `LivingEntity.aiStep`'s freezing, through `freeze_tick`: powder snow
     /// builds a mob's frozen ticks towards the 140 that freeze it, and at 140 a
     /// tick that falls on the 40-tick damage interval hurts it by 1. A skeleton
-    /// answers `canFreeze` false, so it takes neither, and so does the stray (by
-    /// tag), while the bogged, parched, wither skeleton and a zombie freeze.
+    /// answers `canFreeze` false, and in 26.4 the `#immune_to_freezing` tag
+    /// holds every `#undead` mob (so the bogged, parched, wither skeleton,
+    /// stray and zombie take neither), while a sulfur cube freezes.
     #[test]
     #[ignore = "daily"]
-    fn a_skeleton_never_freezes() {
+    fn undead_mobs_never_freeze() {
         crate::mobs::world::with_built_test_world(
             &[],
             |world, registry| {
@@ -7928,20 +7943,35 @@ mod freeze_tests {
                     assert_eq!(frozen(skeleton, 0), (0, 0.0), "{skeleton}");
                     assert_eq!(frozen(skeleton, 140), (138, 0.0), "{skeleton} frozen");
                 }
-                // The bogged, parched and wither skeleton extend AbstractSkeleton,
-                // not Skeleton, and freeze like a zombie.
-                for sibling in [
+                // `#minecraft:undead` is in `#minecraft:immune_to_freezing` in
+                // 26.4, so the other skeletons and the zombies thaw instead.
+                for undead in [
                     "minecraft:bogged",
                     "minecraft:parched",
                     "minecraft:wither_skeleton",
+                    "minecraft:zombie",
                 ] {
-                    assert_eq!(frozen(sibling, 0), (1, 0.0), "{sibling}");
-                    assert_eq!(frozen(sibling, 139), (140, 1.0), "{sibling} frozen");
+                    assert_eq!(frozen(undead, 0), (0, 0.0), "{undead}");
+                    assert_eq!(frozen(undead, 139), (137, 0.0), "{undead} frozen");
                 }
-                // A zombie in the same block freezes, and at 140 takes the 1.
-                assert_eq!(frozen("minecraft:zombie", 139), (140, 1.0));
+                // FreezingMobEffect: out of powder snow it adds one frozen tick
+                // a tick, holds the thaw, and a fully frozen hit is 1.5.
+                let pig = |effect: bool| {
+                    let kind = Arc::new(types.types["minecraft:pig"].clone());
+                    let mut m = Mob::new(1, kind, Vec3::new(10.5, 64.0, 10.5), 0.0);
+                    m.ticks_frozen = 139;
+                    if effect {
+                        m.add_effect("minecraft:freezing", 100, 0);
+                    }
+                    m.age = 40;
+                    let start = m.health;
+                    freeze_tick(&mut m, w, &mut crate::health::TestLevel::new(0).level());
+                    (m.ticks_frozen, start - m.health)
+                };
+                assert_eq!(pig(false), (137, 0.0));
+                assert_eq!(pig(true), (140, 1.5));
                 // SulfurCube.canFreeze: a cube carrying a block in its body does
-                // not freeze; without one it freezes and takes the 1 like a zombie.
+                // not freeze; without one it freezes and takes the 1.
                 assert_eq!(
                     frozen_with("minecraft:sulfur_cube", 0, Some("minecraft:stone")),
                     (0, 0.0)

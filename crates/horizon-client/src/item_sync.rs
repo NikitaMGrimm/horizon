@@ -923,14 +923,20 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
                     Tag::List(colors.iter().map(|c| Tag::Int(*c)).collect()),
                 ),
             ]),
-            Component::TooltipDisplay { hide, hidden } => {
+            Component::TooltipDisplay {
+                split,
+                hide,
+                hidden,
+            } => {
                 let hidden = hidden
                     .iter()
                     .filter_map(|id| Some(Tag::String(name(*id)?.into())));
-                // As `OptionalFieldCodec`, the saved form leaves `hide_tooltip`
-                // out when it is false; `decode_components` compares the raid
-                // captain banner's tooltip against that form exactly.
+                // As `OptionalFieldCodec`, the saved form leaves default-valued
+                // `split_lines` and `hide_tooltip` out.
                 let mut entries = vec![("hidden_components", Tag::List(hidden.collect()))];
+                if !*split {
+                    entries.push(("split_lines", Tag::Byte(0)));
+                }
                 if *hide {
                     entries.push(("hide_tooltip", Tag::Byte(1)));
                 }

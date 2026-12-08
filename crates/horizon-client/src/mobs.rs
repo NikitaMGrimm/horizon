@@ -1223,6 +1223,10 @@ pub struct Extra {
     /// Some(MAX) is permanent, otherwise the remaining lifetime. The value is `counter`.
     pub nautilus_attack_cooldown_ttl: Option<i64>,
     pub counter2: i32,
+    /// `Zombie.freezingTracker`'s affliction time (`FreezingTime`, -1 outside
+    /// powder snow) and conversion time plus one (`FrostbiteConversionTime`).
+    pub frostbite_time: i32,
+    pub frostbite_conversion: i32,
     pub home: Option<[i32; 3]>,
     /// A copper golem's `openedChestPos`.
     pub opened_chest: Option<[i32; 3]>,
@@ -3588,18 +3592,9 @@ pub enum TargetChange {
     Keep,
 }
 impl MobWorld<'_> {
-    /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
-    /// type tag `tag`, as the world's packs bind it.
-    pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {
-        match self.entity_tags {
-            Some(tags) => tags.get(tag).is_some_and(|members| members.contains(id)),
-            None => self.data.entity_has(tag, id),
-        }
-    }
-    /// The entity type tags `EntityType.is` reads in this world: the data
-    /// packs' when the world has some, the game's own otherwise.
-    pub fn entity_type_tags(&self) -> &HashMap<String, std::collections::HashSet<String>> {
-        self.entity_tags.unwrap_or(&self.data.entity_tags)
+    /// `LevelAccessor.getDifficulty`: the level's difficulty.
+    pub fn level_difficulty(&self) -> u8 {
+        self.difficulty.id
     }
 
     /// The currently selected player view. The ordinary tick uses `player`;

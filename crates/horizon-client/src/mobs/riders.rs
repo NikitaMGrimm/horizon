@@ -501,6 +501,7 @@ fn ranged(s: Species) -> bool {
             | Species::Stray
             | Species::Bogged
             | Species::Parched
+            | Species::Frostbite
             | Species::Pillager
             | Species::Witch
             | Species::Piglin
@@ -589,6 +590,7 @@ pub fn takes_vehicle_body(vehicle: &Mob, rider: &Mob, controlling: bool) -> bool
             | Species::Parched
             | Species::WitherSkeleton
             | Species::Drowned
+            | Species::Frostbite
     );
     // Bat, Ghast and Phantom are the Mobs that are not PathfinderMobs (the
     // ender dragon is no `Mob` here).

@@ -60,7 +60,7 @@ impl std::fmt::Debug for TreeBlocks {
             .finish_non_exhaustive()
     }
 }
-const DEFAULTS: [&str; 20] = [
+const DEFAULTS: [&str; 21] = [
     "minecraft:cobblestone",
     "minecraft:mossy_cobblestone",
     "minecraft:chest",
@@ -81,6 +81,7 @@ const DEFAULTS: [&str; 20] = [
     "minecraft:cave_air",
     "minecraft:dirt",
     "minecraft:mud",
+    "minecraft:glass",
 ];
 impl TreeBlocks {
     pub(crate) fn build(bindings: &FeatureBlockBindings<'_>) -> Result<Self, DecodeError> {
@@ -300,6 +301,7 @@ impl TreeBlocks {
             Some(d) => Some(i32::from(*d)),
         }
     }
+    /// `Block.defaultBlockState`: the block's default state.
     pub(crate) fn default_state(&self, name: &str) -> Option<BlockStateId> {
         self.defaults.get(name).copied()
     }

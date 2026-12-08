@@ -63,6 +63,7 @@ pub enum Species {
     Zombie,
     Husk,
     Drowned,
+    Frostbite,
     ZombieVillager,
     Skeleton,
     Stray,
@@ -708,6 +709,20 @@ pub const ALL: &[Def] = &[
             "entity.drowned.death"
         ],
         Some("entity.drowned.step"),
+        Baby::Abs(0.49, 0.98, 0.775)
+    ),
+    def!(
+        Frostbite,
+        "frostbite",
+        "frostbite#main",
+        "entity/zombie/frostbite",
+        A::Zombie,
+        [
+            "entity.frostbite.ambient",
+            "entity.frostbite.hurt",
+            "entity.frostbite.death"
+        ],
+        Some("entity.frostbite.step"),
         Baby::Abs(0.49, 0.98, 0.775)
     ),
     def!(
@@ -1490,6 +1505,7 @@ impl Def {
             S::Zombie
                 | S::Husk
                 | S::Drowned
+                | S::Frostbite
                 | S::ZombieVillager
                 | S::Skeleton
                 | S::Stray
@@ -1555,6 +1571,21 @@ impl Def {
                         | S::Zoglin
                         | S::Wither
                 ),
+            // The `burn_in_daylight` entity type tag.
+            burns_in_day: matches!(
+                s,
+                S::Zombie
+                    | S::ZombieHorse
+                    | S::Drowned
+                    | S::Frostbite
+                    | S::ZombieVillager
+                    | S::Skeleton
+                    | S::Stray
+                    | S::Bogged
+                    | S::WitherSkeleton
+                    | S::Phantom
+                    | S::ZombieNautilus
+            ),
             undead,
             // `#can_breathe_under_water` as the game ships it, for resources
             // without the tag file: the loaded tag decides
@@ -1594,6 +1625,7 @@ impl Def {
             S::Zombie
                 | S::Husk
                 | S::Drowned
+                | S::Frostbite
                 | S::ZombieVillager
                 | S::Skeleton
                 | S::Stray

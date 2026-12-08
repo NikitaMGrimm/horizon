@@ -380,6 +380,11 @@ fn apply(id: i32, pick: impl Fn(&Ids) -> Remap) -> i32 {
     }
 }
 
+/// Whether a reader is currently turning an older server's ids into pinned ids.
+pub(crate) fn renumbering_up() -> bool {
+    matches!(ACTIVE.get(), Some((_, Way::Up)))
+}
+
 /// An item id as read or about to be written on this thread. Written for an older client, an item it
 /// lacks becomes its stand-in.
 pub fn item(id: i32) -> i32 {
@@ -538,6 +543,7 @@ mod tests {
                 (
                     18,
                     Component::TooltipDisplay {
+                        split: true,
                         hide: false,
                         hidden: vec![47],
                     },

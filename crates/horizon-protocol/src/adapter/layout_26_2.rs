@@ -193,10 +193,11 @@ pub(super) fn commands(
 ) -> Result<Vec<u8>> {
     let mut tree = play::Commands::read(&mut Reader::new(payload))?;
     for node in &mut tree.nodes {
-        let Some((parser, props)) = &node.parser else {
+        let Some((parser, props)) = node.parser.as_ref() else {
             continue;
         };
-        let lacks_registry = match play::ArgumentProperties::decode(*parser, props) {
+        let parser = *parser;
+        let lacks_registry = match play::ArgumentProperties::decode(parser, props) {
             Ok(play::ArgumentProperties::Registry(name)) => absent(&if name.contains(':') {
                 name
             } else {
@@ -204,14 +205,53 @@ pub(super) fn commands(
             }),
             _ => false,
         };
-        match ids
-            .command_argument_type
-            .down(*parser)
-            .filter(|_| !lacks_registry)
-        {
+        let name = play::ARGUMENT_TYPES[parser as usize];
+        let old = match name {
+            "minecraft:word" | "minecraft:quoted_string" | "minecraft:greedy_string" => {
+                Some(STRING_PARSER)
+            }
+            // Older clients have no time maximum or uncentred coordinate parser. Keep the
+            // command usable as a server-checked string rather than validating it differently.
+            "minecraft:time" => match play::ArgumentProperties::decode(parser, props) {
+                Ok(play::ArgumentProperties::Time { max: None, .. }) => {
+                    ids.command_argument_type.down(parser)
+                }
+                _ => None,
+            },
+            "minecraft:vec2" | "minecraft:vec3" => {
+                match play::ArgumentProperties::decode(parser, props) {
+                    Ok(play::ArgumentProperties::Vec2 {
+                        center_correct: true,
+                    })
+                    | Ok(play::ArgumentProperties::Vec3 {
+                        center_correct: true,
+                    }) => ids.command_argument_type.down(parser),
+                    _ => None,
+                }
+            }
+            _ => ids.command_argument_type.down(parser),
+        };
+        match old.filter(|_| !lacks_registry) {
             Some(old) => {
                 if let Some(p) = &mut node.parser {
                     p.0 = old;
+                    if old == STRING_PARSER {
+                        p.1 = vec![match name {
+                            "minecraft:quoted_string" => 1,
+                            "minecraft:greedy_string" => 2,
+                            _ => 0,
+                        }];
+                    } else if name == "minecraft:time" {
+                        let min = match play::ArgumentProperties::decode(parser, &p.1) {
+                            Ok(play::ArgumentProperties::Time { min, .. }) => min.unwrap_or(0),
+                            _ => 0,
+                        };
+                        let mut w = Writer::new();
+                        w.i32(min);
+                        p.1 = w.data;
+                    } else if matches!(name, "minecraft:vec2" | "minecraft:vec3") {
+                        p.1.clear();
+                    }
                 }
             }
             None => {
@@ -441,27 +481,68 @@ mod tests {
             nodes: vec![
                 node(0, vec![1, 2], None),
                 node(2, vec![], Some((uuid, vec![]))),
-                node(2, vec![], Some((3, vec![0]))), // brigadier:integer, no bounds
+                node(2, vec![], Some((24, vec![0]))), // minecraft:integer, no bounds
             ],
             root: 0,
         };
         let mut w = Writer::new();
         play::Commands::write(&tree, &mut w);
         let body = commands(ids(), |_| false, &w.data).unwrap();
+        let _up = ids::renumbering(ids(), Way::Up);
         let out = play::Commands::read(&mut Reader::new(&body)).unwrap();
         let uuid_down = ids().command_argument_type.down(uuid);
         match uuid_down {
-            // uuid is new in 26.3: a greedy string asking the server.
+            // A parser the client lacks becomes a greedy string asking the server.
             None => {
-                assert_eq!(out.nodes[1].parser, Some((STRING_PARSER, vec![2])));
+                assert_eq!(out.nodes[1].parser, Some((20, Vec::new())));
                 assert_eq!(
                     out.nodes[1].suggestions.as_deref(),
                     Some("minecraft:ask_server")
                 );
             }
-            Some(old) => assert_eq!(out.nodes[1].parser.as_ref().unwrap().0, old),
+            Some(_) => assert_eq!(out.nodes[1].parser.as_ref().unwrap().0, uuid),
         }
-        assert_eq!(out.nodes[2].parser, Some((3, vec![0])));
+        assert_eq!(out.nodes[2].parser, Some((24, vec![0])));
+    }
+
+    #[test]
+    fn new_argument_layouts_are_written_for_a_26_2_client() {
+        let node = |parser: (i32, Vec<u8>)| play::CommandNode {
+            kind: 2,
+            executable: true,
+            restricted: false,
+            children: Vec::new(),
+            redirect: None,
+            name: "x".into(),
+            parser: Some(parser),
+            suggestions: None,
+        };
+        let tree = play::Commands {
+            nodes: vec![
+                play::CommandNode {
+                    kind: 0,
+                    executable: false,
+                    restricted: false,
+                    children: vec![1, 2, 3, 4, 5],
+                    redirect: None,
+                    name: String::new(),
+                    parser: None,
+                    suggestions: None,
+                },
+                node((42, Vec::new())),          // quoted string
+                node((20, Vec::new())),          // greedy string
+                node((58, vec![1, 0, 0, 0, 1])), // time, minimum only
+                node((60, vec![1])),             // vec2, centred
+                node((61, vec![1])),             // vec3, centred
+            ],
+            root: 0,
+        };
+        let mut w = Writer::new();
+        play::Commands::write(&tree, &mut w);
+        let body = commands(ids(), |_| false, &w.data).unwrap();
+        let _up = ids::renumbering(ids(), Way::Up);
+        let back = play::Commands::read(&mut Reader::new(&body)).unwrap();
+        assert_eq!(back, tree);
     }
 
     #[test]
@@ -502,16 +583,16 @@ mod tests {
         // A 1.21.11 client has no world_clock registry: its `commands` packet failed with
         // "Registry minecraft:world_clock not found" and the login ended.
         let body = commands(ids(), |r| r == "minecraft:world_clock", &w.data).unwrap();
+        let _up = ids::renumbering(ids(), Way::Up);
         let out = play::Commands::read(&mut Reader::new(&body)).unwrap();
-        assert_eq!(out.nodes[1].parser, Some((STRING_PARSER, vec![2])));
+        assert_eq!(out.nodes[1].parser, Some((20, Vec::new())));
         assert_eq!(
             out.nodes[1].suggestions.as_deref(),
             Some("minecraft:ask_server")
         );
-        let kept = ids().command_argument_type.down(resource).unwrap();
         assert_eq!(
             out.nodes[2].parser,
-            Some((kept, registry("minecraft:block")))
+            Some((resource, registry("minecraft:block")))
         );
     }
 

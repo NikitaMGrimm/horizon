@@ -1276,10 +1276,23 @@ impl Game<'_> {
                         .projectiles
                         .iter()
                         .find(|pr| pr.id == p.id as u32)
-                        .cloned()
-                {
-                    let at = [pr.position.x, pr.position.y, pr.position.z];
-                    self.item_burst(at, &pr);
+                        .and_then(|pr| {
+                            let item = match pr.kind {
+                                horizon_client::projectiles::ProjectileKind::Snowball => {
+                                    "minecraft:snowball"
+                                }
+                                horizon_client::projectiles::ProjectileKind::IceBall => {
+                                    "minecraft:ice_ball"
+                                }
+                                horizon_client::projectiles::ProjectileKind::Egg => "minecraft:egg",
+                                horizon_client::projectiles::ProjectileKind::Thrown(t) => t.item,
+                                _ => return None,
+                            };
+                            Some(([pr.position.x, pr.position.y, pr.position.z], item))
+                        });
+                    if let Some((at, item)) = crumbs {
+                        self.item_burst(at, item);
+                    }
                 }
                 if p.event == super::super::combat::DROWN_EVENT {
                     self.remote_drown(p.id);

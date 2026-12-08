@@ -315,59 +315,59 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
     let r = &mut r;
     let code = match kind {
         // `Unit.CODEC`: an empty map.
-        34 | 120 => HashOps::empty_map(),
+        34 | 121 => HashOps::empty_map(),
         // Persistent codecs only: the stream form is the codec's NBT.
         // intangible_projectile, map_decorations, debug_stick_state, recipes,
         // lock (an `ItemPredicate`) and container_loot.
-        22 | 49 | 59 | 68 | 81 | 82 => HashOps::from_nbt(&r.nbt().ok()?, &[]),
+        22 | 45 | 50 | 60 | 69 | 82 | 83 => HashOps::from_nbt(&r.nbt().ok()?, &[]),
         // `Codec.FLOAT`: minimum_attack_charge, potion_duration_scale.
-        7 | 54 => float(r)?,
+        7 | 55 => float(r)?,
         // `Identifier.CODEC`: tooltip_style, note_block_sound.
-        35 | 73 => string(&r.string(32767).ok()?),
+        35 | 74 => string(&r.string(32767).ok()?),
         // `Enchantable`, `VillagerFood`.
         31 => int_record("value", r)?,
         44 => int_record("nutrition", r)?,
         // `DyeColor.CODEC`: dye, wolf/collar, tropical_fish/base_color and
         // pattern_color, cat/collar, sheep/color, shulker/color, cushion/color.
-        46 | 91 | 96 | 97 | 114 | 115 | 116 | 121 => dye(r.varint().ok()?)?,
+        47 | 92 | 97 | 98 | 115 | 116 | 117 | 122 => dye(r.varint().ok()?)?,
         8 => registry_entry("minecraft:damage_type", names, r)?,
         43 => registry_entry("minecraft:block_transformer", names, r)?,
-        88 => registry_entry("minecraft:villager_type", names, r)?,
-        89 => registry_entry("minecraft:wolf_variant", names, r)?,
-        90 => registry_entry("minecraft:wolf_sound_variant", names, r)?,
-        100 => registry_entry("minecraft:pig_variant", names, r)?,
-        101 => registry_entry("minecraft:pig_sound_variant", names, r)?,
-        102 => registry_entry("minecraft:cow_variant", names, r)?,
-        103 => registry_entry("minecraft:cow_sound_variant", names, r)?,
-        104 => registry_entry("minecraft:chicken_variant", names, r)?,
-        105 => registry_entry("minecraft:chicken_sound_variant", names, r)?,
-        106 => registry_entry("minecraft:zombie_nautilus_variant", names, r)?,
-        107 => registry_entry("minecraft:frog_variant", names, r)?,
-        112 => registry_entry("minecraft:cat_variant", names, r)?,
-        113 => registry_entry("minecraft:cat_sound_variant", names, r)?,
-        117 => registry_entry("minecraft:decorated_pot_pattern", names, r)?,
+        89 => registry_entry("minecraft:villager_type", names, r)?,
+        90 => registry_entry("minecraft:wolf_variant", names, r)?,
+        91 => registry_entry("minecraft:wolf_sound_variant", names, r)?,
+        101 => registry_entry("minecraft:pig_variant", names, r)?,
+        102 => registry_entry("minecraft:pig_sound_variant", names, r)?,
+        103 => registry_entry("minecraft:cow_variant", names, r)?,
+        104 => registry_entry("minecraft:cow_sound_variant", names, r)?,
+        105 => registry_entry("minecraft:chicken_variant", names, r)?,
+        106 => registry_entry("minecraft:chicken_sound_variant", names, r)?,
+        107 => registry_entry("minecraft:zombie_nautilus_variant", names, r)?,
+        108 => registry_entry("minecraft:frog_variant", names, r)?,
+        113 => registry_entry("minecraft:cat_variant", names, r)?,
+        114 => registry_entry("minecraft:cat_sound_variant", names, r)?,
+        118 => registry_entry("minecraft:decorated_pot_pattern", names, r)?,
         // The mob variants that are enums.
-        92 => named(&FOX, r)?,
-        93 => named(&SALMON, r)?,
-        94 => named(&PARROT, r)?,
-        95 => {
+        93 => named(&FOX, r)?,
+        94 => named(&SALMON, r)?,
+        95 => named(&PARROT, r)?,
+        96 => {
             let id = r.varint().ok()?;
             string(TROPICAL.iter().find(|(packed, _)| *packed == id)?.1)
         }
-        98 => named(&MOOSHROOM, r)?,
-        99 => match r.varint().ok()? {
+        99 => named(&MOOSHROOM, r)?,
+        100 => match r.varint().ok()? {
             99 => string("evil"),
             id => pick(&RABBIT, id)?,
         },
-        108 => named(&HORSE, r)?,
-        110 => named(&LLAMA, r)?,
-        111 => named(&AXOLOTL, r)?,
+        109 => named(&HORSE, r)?,
+        111 => named(&LLAMA, r)?,
+        112 => named(&AXOLOTL, r)?,
         // `TypedEntityData` (entity_data, block_entity_data) and `CustomData`.
-        60 => typed_data("minecraft:entity_type", names, r)?,
-        62 => typed_data("minecraft:block_entity_type", names, r)?,
-        61 => HashOps::from_nbt(&r.nbt().ok()?, &[]),
+        61 => typed_data("minecraft:entity_type", names, r)?,
+        63 => typed_data("minecraft:block_entity_type", names, r)?,
+        62 => HashOps::from_nbt(&r.nbt().ok()?, &[]),
         // `BlockItemStateProperties`: a string map.
-        78 => {
+        79 => {
             let n = r.count(r.remaining()).ok()?;
             let mut entries = Vec::with_capacity(r.initial_capacity(n));
             for _ in 0..n {
@@ -379,7 +379,7 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
         // `ArmorTrim`, `InstrumentComponent`, `provides_trim_material` and
         // `BannerPatternLayers` holders (a reference stays typed in Horizon but
         // a direct one comes here).
-        58 => {
+        59 => {
             let material = holder_or("minecraft:trim_material", names, r, trim_material)?;
             let pattern = holder_or("minecraft:trim_pattern", names, r, trim_pattern)?;
             RecordHash::new()
@@ -387,9 +387,9 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
                 .field("pattern", pattern)
                 .build()
         }
-        63 => holder_or("minecraft:instrument", names, r, |r| instrument(r, names))?,
-        64 => holder_or("minecraft:trim_material", names, r, trim_material)?,
-        74 => list(r, |r| {
+        64 => holder_or("minecraft:instrument", names, r, |r| instrument(r, names))?,
+        65 => holder_or("minecraft:trim_material", names, r, trim_material)?,
+        75 => list(r, |r| {
             let pattern = holder_or("minecraft:banner_pattern", names, r, banner_pattern)?;
             let color = dye(r.varint().ok()?)?;
             Some(
@@ -400,9 +400,9 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
             )
         })?,
         // `SulfurCubeContent`: one template.
-        80 => template_code(r, names)?,
+        81 => template_code(r, names)?,
         // `PotDecorations`: back, left, right, front.
-        76 => {
+        77 => {
             let mut rec = RecordHash::new();
             for side in ["back", "left", "right", "front"] {
                 rec = rec.optional(side, optional(r, |r| template_code(r, names))?);
@@ -410,7 +410,7 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
             rec.build()
         }
         // `ItemContainerContents`: the occupied slots as `{slot, item}`.
-        77 => {
+        78 => {
             let n = r.count(256).ok()?;
             let mut slots = Vec::new();
             for slot in 0..n {
@@ -426,7 +426,7 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
             HashOps::create_list(slots)
         }
         // `Bees`: occupants.
-        79 => list(r, |r| {
+        80 => list(r, |r| {
             let data = typed_data("minecraft:entity_type", names, r)?;
             let ticks = r.varint().ok()?;
             let min = r.varint().ok()?;
@@ -439,7 +439,7 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
             )
         })?,
         // `SignText`: messages, the filtered ones when they differ, colour, glow.
-        118 | 119 => {
+        119 | 120 => {
             let (messages, code) = four_texts(r)?;
             // `filteredMessagesForSerialization`: absent when equal to the messages.
             let filtered = if r.bool().ok()? {

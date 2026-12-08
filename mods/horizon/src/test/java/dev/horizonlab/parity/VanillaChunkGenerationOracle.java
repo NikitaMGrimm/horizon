@@ -337,7 +337,7 @@ public final class VanillaChunkGenerationOracle {
         };
         var check = new StructureCheck((pos, visitor) -> CompletableFuture.completedFuture(null), access, templates, levelKey, generator, randomState, height, biomeSource, seed, DataFixers.getDataFixer());
         var level = (ServerLevel) allocate.invoke(unsafe, OracleLevel.class);
-        OracleLevel.structures = new StructureManager(level, new WorldOptions(seed, true, false), check);
+        OracleLevel.structures = new StructureManager(level, new WorldOptions(seed, System.getenv("HORIZON_NO_STRUCTURES") == null, false), check);
         var pyramid = ChunkPyramid.GENERATION_PYRAMID;
         // HORIZON_OLD_CHUNKS=SEED:x0,z0,x1,z1: chunks another seed generated, which count as saved by an older
         // version (blending data, no worldgen heightmap) and which the target chunks blend with.
@@ -386,7 +386,8 @@ public final class VanillaChunkGenerationOracle {
                 int x0 = Integer.parseInt(args[4]), z0 = Integer.parseInt(args[5]), x1 = Integer.parseInt(args[6]), z1 = Integer.parseInt(args[7]);
                 for (int x = x0; x <= x1; x++) for (int z = z0; z <= z1; z++) {
                     var chunk = chunkAt.apply(x, z);
-                    generator.createStructures(access, state, OracleLevel.structures, chunk, templates, levelKey);
+                    // 26.4's createStructures is asynchronous; the census must wait for its starts.
+                    generator.createStructures(access, state, OracleLevel.structures, chunk, templates, levelKey).join();
                     for (var start : chunk.getAllStarts().values()) {
                         if (start.getPieces().isEmpty()) continue;
                         var box = start.getBoundingBox();
@@ -455,12 +456,15 @@ public final class VanillaChunkGenerationOracle {
             int bx0 = tx0 - 1, bz0 = tz0 - 1, bx1 = tx1 + 1, bz1 = tz1 + 1;
             int sm = oldChunks.isEmpty() ? 8 : 9; // blending reads the neighbours of old chunks 7 away
             int sx0 = tx0 - sm, sz0 = tz0 - sm, sx1 = tx1 + sm, sz1 = tz1 + sm;
+            // Schedule 26.4's asynchronous starts together, then finish them before references or terrain read them.
+            var structureTasks = new ArrayList<CompletableFuture<ChunkAccess>>();
             for (int z = sz0; z <= sz1; z++) for (int x = sx0; x <= sx1; x++) {
                 if (oldChunks.contains(ChunkPos.pack(x, z))) continue;
                 var chunk = chunkAt.apply(x, z);
-                generator.createStructures(access, state, OracleLevel.structures, chunk, templates, levelKey);
+                if (System.getenv("HORIZON_NO_STRUCTURES") == null) structureTasks.add(generator.createStructures(access, state, OracleLevel.structures, chunk, templates, levelKey));
                 chunk.setPersistedStatus(ChunkStatus.STRUCTURE_STARTS);
             }
+            for (var task : structureTasks) task.join();
             int rm = oldChunks.isEmpty() ? 0 : 1; // Blender.of asks for the centre chunk itself at STRUCTURE_REFERENCES
             for (int z = tz0 - rm; z <= tz1 + rm; z++) for (int x = tx0 - rm; x <= tx1 + rm; x++) {
                 if (oldChunks.contains(ChunkPos.pack(x, z))) continue;
@@ -528,7 +532,7 @@ public final class VanillaChunkGenerationOracle {
                 for (int qy = height.getMinY() >> 2; qy <= height.getMaxY() >> 2; qy++) {
                     StringBuilder line = new StringBuilder("q " + qy);
                     for (int qz = 0; qz < 4; qz++) for (int qx = 0; qx < 4; qx++)
-                        line.append(' ').append(target.getBiome((x << 2) + qx, qy, (z << 2) + qz).unwrapKey().orElseThrow().identifier());
+                        line.append(' ').append(target.getBiome((x << 4) + (qx << 2), QuartPos.toBlock(qy), (z << 4) + (qz << 2)).unwrapKey().orElseThrow().identifier());
                     w.println(line);
                 }
                 for (int y = height.getMinY(); y <= height.getMaxY(); y++) {

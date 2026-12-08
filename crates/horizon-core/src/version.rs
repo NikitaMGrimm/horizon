@@ -4,7 +4,7 @@
 /// `WorldVersion.id()`.
 pub const VERSION_ID: &str = "26.4-pre-1";
 /// `WorldVersion.name()`: level.dat, the server list, crash reports.
-pub const VANILLA_VERSION: &str = "26.4 Pre-Release 1";
+pub const VANILLA_VERSION: &str = "26.4-pre-1";
 /// `SharedConstants.getProtocolVersion()`.
 pub const PROTOCOL_VERSION: i32 = 1073742173;
 /// `WorldVersion.dataVersion()`: the DataVersion of saved chunks, entities and level.dat.

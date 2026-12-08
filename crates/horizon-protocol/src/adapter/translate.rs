@@ -262,7 +262,7 @@ pub fn clientbound(
         (State::Play, cb::LIGHT_UPDATE) => light_update(session, payload)?,
         (State::Play, cb::UPDATE_ADVANCEMENTS) => {
             let _legacy = session.legacy_item_context();
-            advancements(ids, payload)?
+            advancements(ids, payload, session.version.at_most(ServerVersion::V26_2))?
         }
         (State::Play, cb::LEVEL_PARTICLES) => {
             let _legacy = session.legacy_item_context();
@@ -283,7 +283,9 @@ pub fn clientbound(
         (State::Play, cb::MOVE_ENTITY_ROT) if session.version.at_most(ServerVersion::V26_2) => {
             move_entity(payload, false, true)?
         }
-        (State::Play, cb::ENTITY_POSITION_SYNC) if session.version.at_most(ServerVersion::V26_2) => {
+        (State::Play, cb::ENTITY_POSITION_SYNC)
+            if session.version.at_most(ServerVersion::V26_2) =>
+        {
             position_sync(payload)?
         }
         (State::Play, cb::ANIMATE) if session.version.at_most(ServerVersion::V26_2) => {
@@ -954,8 +956,10 @@ fn renumber_states(ids: &Ids, states: &Paletted, new_bits: u8) -> Paletted {
 }
 
 /// 26.2 keeps an advancement's tab position in its display (two floats after the background); 26.3 sends
-/// it after the whole advancement, displayed or not. What follows the added advancements is unchanged.
-fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
+/// it after the whole advancement, displayed or not. `position_in_display` is true only through 26.2: a 26.3
+/// packet already has the pinned field order and needs just its icon's registry ids and component layouts
+/// brought forward. What follows the added advancements is unchanged.
+fn advancements(ids: &'static Ids, payload: &[u8], position_in_display: bool) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
     w.bool(r.bool()?);
@@ -978,6 +982,9 @@ fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
                 let _up = ids::renumbering(ids, Way::Up);
                 crate::item::Template::read(&mut r)?
             };
+            // The read above normalized the icon to pinned item and component ids. Writing it while the
+            // older-server guard is still active would renumber those ids a second time; in 26.4 the
+            // component insertion at 45 shifts every later component (banner_patterns is 75, not 26.3's 74).
             crate::item::Template::write(&icon, &mut w);
             w.varint(r.varint()?);
             let flags = r.i32()?;
@@ -985,7 +992,9 @@ fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
             if flags & 1 != 0 {
                 w.string(&r.string(32767)?);
             }
-            position = (r.f32()?, r.f32()?);
+            if position_in_display {
+                position = (r.f32()?, r.f32()?);
+            }
         }
         let groups = r.count(r.remaining())?;
         w.varint(groups as i32);
@@ -997,8 +1006,13 @@ fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
             }
         }
         w.bool(r.bool()?);
-        w.f32(position.0);
-        w.f32(position.1);
+        if position_in_display {
+            w.f32(position.0);
+            w.f32(position.1);
+        } else {
+            w.f32(r.f32()?);
+            w.f32(r.f32()?);
+        }
     }
     w.bytes(r.rest());
     Ok(w.data)
@@ -2675,6 +2689,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_26_3_advancement_packet_keeps_its_trailing_positions_and_updates_icon_components() {
+        use crate::item::{Component, component};
+
+        // Vanilla 26.3's actual ClientboundUpdateAdvancementsPacket after granting voluntary_exile,
+        // captured from protocol 777. The wire packet id (133) is omitted. Its white-banner icon uses
+        // 26.3's item 1417 and component 74 (banner_patterns); 26.4 uses item 1442 and component 75.
+        const VANILLA_26_3: &str = concat!(
+            "0002236d696e6563726166743a616476656e747572652f766f6c756e746172795f6578696c6501186d696e6563726166",
+            "743a616476656e747572652f726f6f74010a0800097472616e736c617465002c616476616e63656d656e74732e616476",
+            "656e747572652e766f6c756e746172795f6578696c652e7469746c65000a0800097472616e736c617465003261647661",
+            "6e63656d656e74732e616476656e747572652e766f6c756e746172795f6578696c652e6465736372697074696f6e0089",
+            "0b0104004a081809200821070208250f12080408020f090a0800097472616e736c617465001e626c6f636b2e6d696e65",
+            "63726166742e6f6d696e6f75735f62616e6e6572000c011200014a000000000601010f766f6c756e746172795f657869",
+            "6c65013f80000041000000186d696e6563726166743a616476656e747572652f726f6f7400010a0800097472616e736c",
+            "6174650021616476616e63656d656e74732e616476656e747572652e726f6f742e7469746c65000a0800097472616e73",
+            "6c6174650027616476616e63656d656e74732e616476656e747572652e726f6f742e6465736372697074696f6e00e60a",
+            "0100000000000001306d696e6563726166743a6775692f616476616e63656d656e74732f6261636b67726f756e64732f",
+            "616476656e747572650102106b696c6c65645f736f6d657468696e67136b696c6c65645f62795f736f6d657468696e67",
+            "0100000000415c00000002236d696e6563726166743a616476656e747572652f766f6c756e746172795f6578696c6501",
+            "0f766f6c756e746172795f6578696c6501000001a21989b308186d696e6563726166743a616476656e747572652f726f",
+            "6f7402136b696c6c65645f62795f736f6d657468696e6700106b696c6c65645f736f6d657468696e670001",
+        );
+        let bytes: Vec<u8> = VANILLA_26_3
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        let session = Session::new(ServerVersion::V26_3);
+        let (id, body) = clientbound(
+            &session,
+            State::Play,
+            packet_ids::play::clientbound::UPDATE_ADVANCEMENTS,
+            &bytes,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(id, packet_ids::play::clientbound::UPDATE_ADVANCEMENTS);
+        let body = body.unwrap();
+        let play::Clientbound::UpdateAdvancements(packet) =
+            play::Clientbound::decode(id, &body).unwrap()
+        else {
+            panic!("not an advancement update");
+        };
+        assert_eq!(packet.added.len(), 2);
+        let voluntary = &packet.added[0];
+        assert_eq!(voluntary.id, "minecraft:adventure/voluntary_exile");
+        assert_eq!((voluntary.x, voluntary.y), (1.0, 8.0));
+        let display = voluntary.display.as_ref().unwrap();
+        assert_eq!(display.icon.item, 1442); // minecraft:white_banner in 26.4
+        assert!(matches!(
+            display.icon.component(component::BANNER_PATTERNS),
+            Some(Component::BannerPatterns(patterns)) if patterns.len() == 8
+        ));
+        assert!(display.icon.component(component::ITEM_NAME).is_some());
+        assert!(display.icon.component(component::RARITY).is_some());
+        let Some(Component::TooltipDisplay {
+            split,
+            hide,
+            hidden,
+        }) = display.icon.component(component::TOOLTIP_DISPLAY)
+        else {
+            panic!("the banner's tooltip display was not decoded");
+        };
+        assert!(split); // 26.4 added this flag; 26.3 always split lines
+        assert!(!hide);
+        assert_eq!(hidden, &[component::BANNER_PATTERNS]);
+        assert_eq!((packet.added[1].x, packet.added[1].y), (0.0, 13.75));
+    }
+
+    #[test]
     fn a_1_21_11_unknown_entity_is_dropped_and_vanilla_entities_are_remapped() {
         let session = Session::new(ServerVersion::V1_21_11);
         for (kind, data, expected) in [
@@ -2908,7 +2992,8 @@ mod tests {
         }
         w.varint(0);
         w.varint(0);
-        let body = light_update(&w.data).unwrap();
+        let body =
+            light_update(&Session::new(super::super::ServerVersion::V26_2), &w.data).unwrap();
         let p =
             play::Clientbound::decode(packet_ids::play::clientbound::LIGHT_UPDATE, &body).unwrap();
         let play::Clientbound::LightUpdate(l) = p else {
@@ -3139,7 +3224,7 @@ pub(super) mod tests_support {
         respawn(payload, ServerVersion::V26_2)
     }
     pub fn advancements_26_2(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
-        advancements(ids, payload)
+        advancements(ids, payload, true)
     }
 }
 

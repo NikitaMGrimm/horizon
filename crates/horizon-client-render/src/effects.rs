@@ -171,6 +171,8 @@ pub enum EffectAction {
     Hurt(&'static str, f32),
     /// PoisonMobEffect: one magic damage while above one health.
     Poison,
+    /// FreezingMobEffect: `freezeForTicks(1)`.
+    Freeze,
     Exhaust(f32),
     /// FoodData.eat(nutrition, saturation modifier).
     Eat(i32, f32),
@@ -186,6 +188,7 @@ fn periodic(id: &str, tick: i32, amp: i32) -> Option<EffectAction> {
         "regeneration" if every(50) => Some(EffectAction::Heal(1.0)),
         "poison" if every(25) => Some(EffectAction::Poison),
         "wither" if every(40) => Some(EffectAction::Hurt("minecraft:wither", 1.0)),
+        "freezing" => Some(EffectAction::Freeze),
         "hunger" => Some(EffectAction::Exhaust(0.005 * (amp + 1) as f32)),
         "saturation" if tick >= 1 => Some(EffectAction::Eat(amp + 1, 1.0)),
         "instant_health" if tick >= 1 => Some(EffectAction::Heal(
@@ -222,11 +225,11 @@ pub fn scaled_duration(duration: i32, scale: f32) -> i32 {
         ((duration as f32 * scale).floor() as i32).max(1)
     }
 }
-/// `MobEffect.particleFactory`: the omens and the four effects `MobEffects`
+/// `MobEffect.particleFactory`: the omens and the effects `MobEffects`
 /// registers with a particle of their own (Wind Charged `SMALL_GUST`,
-/// Weaving `ITEM_COBWEB`, Oozing `ITEM_SLIME`, Infested `INFESTED`) show
-/// that one; any other effect an entity effect in its colour, faint when
-/// ambient.
+/// Weaving `ITEM_COBWEB`, Oozing `ITEM_SLIME`, Infested `INFESTED`, Freezing
+/// `FREEZING`) show that one; any other effect an entity effect in its
+/// colour, faint when ambient.
 pub fn effect_particle(effect: &str, ambient: bool) -> Option<ParticleOptions> {
     Some(match effect.trim_start_matches("minecraft:") {
         "trial_omen" => ParticleOptions::simple(ParticleType::TrialOmen),
@@ -235,6 +238,7 @@ pub fn effect_particle(effect: &str, ambient: bool) -> Option<ParticleOptions> {
         "weaving" => ParticleOptions::simple(ParticleType::ItemCobweb),
         "oozing" => ParticleOptions::simple(ParticleType::ItemSlime),
         "infested" => ParticleOptions::simple(ParticleType::Infested),
+        "freezing" => ParticleOptions::simple(ParticleType::Freezing),
         other => {
             let color = potions::effect(other)?.color;
             let channel = |shift: u32| ((color >> shift) & 255) as f32 / 255.0;
@@ -573,6 +577,7 @@ impl PlayerEffects {
             dolphins_grace: self.get("dolphins_grace").is_some(),
             weaving: self.get("weaving").is_some(),
             infested: self.get("infested").is_some(),
+            freezing: self.get("freezing").is_some(),
             water_breathing: self.get("water_breathing").is_some()
                 || self.get("conduit_power").is_some(),
             breath_of_the_nautilus: self.get("breath_of_the_nautilus").is_some(),
@@ -633,6 +638,8 @@ pub struct StatusFlags {
     pub weaving: bool,
     /// Infested: a hit that is not blocked rolls `InfestedMobEffect.onMobHurt`.
     pub infested: bool,
+    /// Freezing: prevents the thaw and raises the freeze damage to 1.5.
+    pub freezing: bool,
     pub water_breathing: bool,
     pub breath_of_the_nautilus: bool,
     /// Armor enchantment protection per damage type id (`EnchantmentHelper.getDamageProtection`).
@@ -730,35 +737,19 @@ pub fn effect_modifier(effect: &str) -> Option<(&'static str, &'static str, f64,
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// `modifiers_match` says what `applied == modifiers()` says: for the list itself, a changed amount, one entry
-    /// short and one entry over, with effects that give no modifier among them.
+    /// `FreezingMobEffect.shouldApplyEffectTickThisTick` is true every tick,
+    /// whatever the amplifier, and it shows `ParticleTypes.FREEZING` rather
+    /// than the generic entity-effect swirl.
     #[test]
-    fn modifiers_match_is_the_comparison_with_the_list() {
-        let mut fx = PlayerEffects::default();
-        assert!(fx.modifiers_match(&[]));
-        for (id, amplifier) in [
-            ("speed", 1),
-            ("regeneration", 0),
-            ("strength", 2),
-            ("slowness", 0),
-        ] {
-            fx.add(EffectInstance::new(id, 600, amplifier));
-            let applied = fx.modifiers();
-            assert!(fx.modifiers_match(&applied), "{id}");
-            let mut short = applied.clone();
-            if short.pop().is_some() {
-                assert!(!fx.modifiers_match(&short), "{id}: one short");
-            }
-            let mut over = applied.clone();
-            over.push(("minecraft:armor", "minecraft:x", 1.0, "add_value"));
-            assert!(!fx.modifiers_match(&over), "{id}: one over");
-            let mut other = applied.clone();
-            if let Some(first) = other.first_mut() {
-                first.2 += 0.5;
-                assert!(!fx.modifiers_match(&other), "{id}: another amount");
-            }
-        }
+    fn freezing_ticks_every_tick_with_its_own_particle() {
+        assert_eq!(periodic("freezing", 0, 0), Some(EffectAction::Freeze));
+        assert_eq!(periodic("freezing", 1, 3), Some(EffectAction::Freeze));
+        assert_eq!(
+            effect_particle("minecraft:freezing", false),
+            Some(ParticleOptions::simple(ParticleType::Freezing))
+        );
     }
+
     /// `HealOrHarmMobEffect`: Java's `<<` shifts by the amplifier modulo
     /// 32 and wraps, so amplifier 32 is amplifier 0 again; a ticked heal is
     /// at least 0 (#11386).

@@ -422,6 +422,10 @@ impl DensityCompiler {
                 InterpolatedSampler::new(self.compile_raw(input)?, xz, y)?
                     .with_identity(self.instance, id.0),
             ),
+            GraphNode::Upscale { input, axes } => Arc::new(
+                UpscaleSampler::new(self.compile_raw(input)?, axes)?
+                    .with_identity(self.instance, id.0),
+            ),
             GraphNode::Surface {
                 density,
                 upper,
