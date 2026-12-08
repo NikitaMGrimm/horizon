@@ -38,10 +38,13 @@ fn depth_at(dims: vec2<i32>, uv: vec2<f32>) -> f32 {
         let t = (f32(i) + 0.5) / f32(samples);
         let at = mix(in.uv, light, t);
         let depth = depth_at(dims, at);
+        // A tight falloff around the light: a wide one lifts the whole screen to white.
+        let d = distance(at, light);
+        let weight = exp(-d * d * 24.0) * 0.5;
         // Geometry within the cap and nearer than the pixel blocks the shaft; reversed-Z,
         // so a nearer surface has the larger depth.
         let blocked = depth > scene && depth >= params.light_cap.z;
-        shafts += select(max(0.0, 1.0 - distance(at, light)), 0.0, blocked);
+        shafts += select(weight, 0.0, blocked);
     }
     return vec4(vec3(shafts / f32(samples)), 1.0);
 }
