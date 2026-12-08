@@ -152,7 +152,9 @@ impl Game<'_> {
         let roll = match frame {
             None => self.posed_roll,
             Some(asks) => {
-                let roll = if asks {
+                let roll = if let Some(roll) = self.control_camera.and_then(|camera| camera.roll) {
+                    roll
+                } else if asks {
                     self.native_camera_roll_now(self.clock.camera_fraction() as f32)
                 } else {
                     0.0

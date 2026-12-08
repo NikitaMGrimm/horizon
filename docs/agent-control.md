@@ -158,12 +158,13 @@ passes on without checking it).
 
 ## View-only camera
 
-`camera pose X Y Z YAW PITCH` draws the world from that position and rotation without moving the
-player entity, changing its input or sending movement packets for it. Only the rendered picture, the
-sound listener and camera-facing billboards follow the pose; chunk streaming and server movement
-validation still follow the player. `camera status` returns the active pose, and `camera off`
-returns to normal control. The coordinates and angles must be finite; pitch clamps to `-90..90`.
-Studio freecam keeps its existing precedence while it is flying.
+`camera pose X Y Z YAW PITCH [ROLL [FOV]]` draws the world from that position and rotation without
+moving the player entity, changing its input or sending movement packets for it. Only the rendered
+picture, the sound listener, camera-facing billboards and the optional roll/field of view follow the
+pose; chunk streaming and server movement validation still follow the player. `camera status`
+returns the active pose, and `camera off` returns to normal control. The coordinates and angles must
+be finite; pitch clamps to `-90..90` and FOV to `1..179`. Without roll or FOV the game keeps its
+ordinary calculations. Studio freecam keeps its existing precedence while it is flying.
 
 ## No AI
 

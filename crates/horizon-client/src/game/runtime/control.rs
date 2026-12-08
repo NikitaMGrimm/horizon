@@ -14,7 +14,7 @@ use winit::{event::MouseButton, keyboard::KeyCode};
 
 /// The control protocol's version (`docs/api/stability.md`): before 1.0 an
 /// addition makes the next patch and a breaking change the next line.
-const PROTOCOL: &str = "0.1.2";
+const PROTOCOL: &str = "0.1.3";
 
 /// The command groups the game serves, as `help` chains them: what `hello` reports as its features.
 const FEATURES: &[&str] = &[
@@ -65,7 +65,7 @@ const HELP: &[&str] = &[
     "narration                      the narrator's status and the last messages it was asked to say",
     "bench SECONDS [raw]            reset stats, wait, then reply with the summary (raw: every frame time too)",
     "fly X1 Y1 Z1 X2 Y2 Z2 SECONDS [PITCH [raw]]  fly the camera along a line at constant speed, then reply with the frame summary (raw: every frame time too)",
-    "camera pose X Y Z YAW PITCH | camera off | camera status  draw the world from a view-only camera pose without moving the player",
+    "camera pose X Y Z YAW PITCH [ROLL [FOV]] | camera off | camera status  draw the world from a view-only camera pose without moving the player",
     "open WORLD [SEED] [creative]   open or create a world from the title screen",
     "save                           save the world",
     "save-all                       save the world, rewriting every resident chunk",
@@ -84,11 +84,15 @@ pub struct ControlCamera {
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// The camera's own roll, or the game's ordinary one with `None`.
+    pub roll: Option<f32>,
+    /// The camera's own field of view, or the game's ordinary one with `None`.
+    pub fov: Option<f32>,
 }
 
 fn parse_control_camera(words: &[&str]) -> Result<ControlCamera> {
-    if words.len() != 7 {
-        return Err("usage: camera pose X Y Z YAW PITCH".into());
+    if !(7..=9).contains(&words.len()) {
+        return Err("usage: camera pose X Y Z YAW PITCH [ROLL [FOV]]".into());
     }
     let number = |i: usize| words[i].parse::<f64>();
     let x = number(2)?;
@@ -96,13 +100,30 @@ fn parse_control_camera(words: &[&str]) -> Result<ControlCamera> {
     let z = number(4)?;
     let yaw = number(5)? as f32;
     let pitch = number(6)? as f32;
-    if ![x, y, z].iter().all(|v| v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() {
+    let roll = if words.len() >= 8 {
+        Some(number(7)? as f32)
+    } else {
+        None
+    };
+    let fov = if words.len() >= 9 {
+        Some(number(8)? as f32)
+    } else {
+        None
+    };
+    if ![x, y, z].iter().all(|v| v.is_finite())
+        || !yaw.is_finite()
+        || !pitch.is_finite()
+        || roll.is_some_and(|roll| !roll.is_finite())
+        || fov.is_some_and(|fov| !fov.is_finite())
+    {
         return Err("camera pose values must be finite".into());
     }
     Ok(ControlCamera {
         position: Vec3::new(x, y, z),
         yaw,
         pitch: pitch.clamp(-90.0, 90.0),
+        roll,
+        fov: fov.map(|fov| fov.clamp(1.0, 179.0)),
     })
 }
 
@@ -112,6 +133,8 @@ fn control_camera_json(camera: Option<ControlCamera>) -> Value {
         "position": camera.map(|c| [c.position.x, c.position.y, c.position.z]),
         "yaw": camera.map(|c| c.yaw),
         "pitch": camera.map(|c| c.pitch),
+        "roll": camera.and_then(|c| c.roll),
+        "fov": camera.and_then(|c| c.fov),
     })
 }
 
@@ -1439,7 +1462,10 @@ impl Game<'_> {
                 Some("status") if words.len() == 2 => {
                     Ok(Some(control_camera_json(self.control_camera)))
                 }
-                _ => Err("usage: camera pose X Y Z YAW PITCH | camera off | camera status".into()),
+                _ => Err(
+                    "usage: camera pose X Y Z YAW PITCH [ROLL [FOV]] | camera off | camera status"
+                        .into(),
+                ),
             },
             "fly" => {
                 self.require_world()?;
@@ -2211,6 +2237,15 @@ mod tests {
         assert_eq!(camera.position, Vec3::new(10.5, 64.0, -2.25));
         assert_eq!(camera.yaw, 123.0);
         assert_eq!(camera.pitch, -90.0);
+        assert_eq!(camera.roll, None);
+        assert_eq!(camera.fov, None);
+
+        let camera = parse_control_camera(&[
+            "camera", "pose", "10.5", "64", "-2.25", "123", "-135", "15", "200",
+        ])
+        .unwrap();
+        assert_eq!(camera.roll, Some(15.0));
+        assert_eq!(camera.fov, Some(179.0));
     }
 
     #[test]
@@ -2246,15 +2281,19 @@ mod tests {
             assert!(status["position"].is_null());
             assert!(status["yaw"].is_null());
             assert!(status["pitch"].is_null());
+            assert!(status["roll"].is_null());
+            assert!(status["fov"].is_null());
 
             let response = game
-                .control_command("camera pose 12 70 -8 42 -12", &reply, &NoLoop)
+                .control_command("camera pose 12 70 -8 42 -12 15 80", &reply, &NoLoop)
                 .unwrap();
             assert_eq!(response, Some(json!({ "ok": true })));
             let camera = game.control_camera.unwrap();
             assert_eq!(camera.position, Vec3::new(12.0, 70.0, -8.0));
             assert_eq!(camera.yaw, 42.0);
             assert_eq!(camera.pitch, -12.0);
+            assert_eq!(camera.roll, Some(15.0));
+            assert_eq!(camera.fov, Some(80.0));
 
             let error = game
                 .control_command("camera pose NaN 70 -8 42 -12", &reply, &NoLoop)
@@ -2275,6 +2314,8 @@ mod tests {
             assert_eq!(status["position"], json!([12.0, 70.0, -8.0]));
             assert_eq!(status["yaw"], json!(42.0));
             assert_eq!(status["pitch"], json!(-12.0));
+            assert_eq!(status["roll"], json!(15.0));
+            assert_eq!(status["fov"], json!(80.0));
 
             let response = game.control_command("camera off", &reply, &NoLoop).unwrap();
             assert_eq!(response, Some(json!({ "ok": true })));
