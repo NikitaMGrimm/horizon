@@ -407,9 +407,10 @@ impl BloomPass {
         let quarter = size.map(|s| s.div_ceil(4).max(1));
         let targets = Targets {
             size,
-            scene: target(device, "Built-in bloom scene", size),
-            half: target(device, "Built-in bloom half", half),
-            quarter: target(device, "Built-in bloom quarter", quarter),
+            // The scene copy keeps the frame's format: a texture copy cannot convert formats.
+            scene: target(device, "Built-in bloom scene", size, self.format),
+            half: target(device, "Built-in bloom half", half, INTERMEDIATE),
+            quarter: target(device, "Built-in bloom quarter", quarter, INTERMEDIATE),
         };
         let validation = pollster::block_on(validation.pop());
         let memory = pollster::block_on(memory.pop());
@@ -522,7 +523,12 @@ fn pipeline(
 }
 
 /// A sampled render target of `size` at the stages' format.
-fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
+fn target(
+    device: &wgpu::Device,
+    label: &str,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Target {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -533,7 +539,7 @@ fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: INTERMEDIATE,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::COPY_DST,

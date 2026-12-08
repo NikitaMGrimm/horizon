@@ -55,6 +55,7 @@ struct Target {
 /// God rays' GPU state, made on the first frame the effect draws and kept until it is
 /// switched off or fails.
 pub struct GodRays {
+    format: wgpu::TextureFormat,
     shaft_layout: wgpu::BindGroupLayout,
     output_layout: wgpu::BindGroupLayout,
     shafts_pipeline: wgpu::RenderPipeline,
@@ -176,6 +177,7 @@ impl GodRays {
             return None;
         }
         Some(Self {
+            format,
             shaft_layout,
             output_layout,
             shafts_pipeline,
@@ -301,8 +303,9 @@ impl GodRays {
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shafts = self.size.map(|s| s.div_ceil(2).max(1));
-        let copy = target(device, "God rays scene", self.size);
-        let shafts = target(device, "God rays shafts", shafts);
+        // The frame copy keeps the frame's format: a texture copy cannot convert formats.
+        let copy = target(device, "God rays scene", self.size, self.format);
+        let shafts = target(device, "God rays shafts", shafts, INTERMEDIATE);
         let composite_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("God rays composite"),
             layout: &self.output_layout,
@@ -411,7 +414,12 @@ fn fullscreen_pass(
 }
 
 /// A sampled render target of `size` at the pass's format.
-fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
+fn target(
+    device: &wgpu::Device,
+    label: &str,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Target {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -422,7 +430,7 @@ fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: INTERMEDIATE,
+        format,
         // COPY_SRC: a test reads the shafts back to check the pass wrote light.
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT
