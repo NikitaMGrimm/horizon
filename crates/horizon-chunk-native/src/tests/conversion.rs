@@ -875,6 +875,7 @@ fn refuses_mixed_storage_and_occupied_output() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn refuses_a_native_store_written_with_a_different_registry() {
     if let Some(root) = std::env::var_os("HORIZON_CONVERT_FLUID_MISMATCH") {
         register_mod_fluid(ModFluidType {
@@ -940,6 +941,7 @@ fn refuses_a_native_store_written_with_a_different_registry() {
 
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
+            "--include-ignored",
             "--exact",
             "tests::conversion::refuses_a_native_store_written_with_a_different_registry",
         ])
@@ -1132,6 +1134,7 @@ fn crash_child() {
 }
 
 #[test]
+#[ignore = "daily"]
 #[cfg(unix)]
 fn process_abort_at_every_switch_boundary_recovers_both_ways() {
     use std::{os::unix::process::ExitStatusExt, process::Command};
@@ -1146,7 +1149,11 @@ fn process_abort_at_every_switch_boundary_recovers_both_ways() {
                 run(&root, Format::Native);
             }
             let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::conversion::crash_child"])
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "tests::conversion::crash_child",
+                ])
                 .env("HORIZON_CONVERT_CRASH_ROOT", &root)
                 .env("HORIZON_CONVERT_CRASH_INTO", format!("{into:?}"))
                 .env("HORIZON_CONVERT_CRASH_AT", crash.to_string())
