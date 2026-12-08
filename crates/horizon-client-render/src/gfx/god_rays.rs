@@ -1,0 +1,519 @@
+//! Radial god rays: light shafts marched from each pixel towards the sun or moon, through
+//! the depth buffer.
+//!
+//! Design: `docs/design/builtin-shaders.md` §7.
+
+use glam::{Mat4, Vec2, Vec3};
+
+use crate::builtin::GodRaysConfig;
+
+/// The shafts' format, and the frame copy's: high precision, so HDR stays HDR.
+const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The light's position on screen (UV, y down), or `None` when it is behind the camera or
+/// off screen.
+pub(crate) fn screen_position(view_proj: Mat4, dir: Vec3) -> Option<Vec2> {
+    // A directional light is a point at infinity: w = 0 keeps the camera's translation out.
+    let clip = view_proj * dir.extend(0.0);
+    if clip.w <= 0.0 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    let uv = Vec2::new(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
+    ((0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y)).then_some(uv)
+}
+
+/// One march sample's visibility: 0 when the sample's reversed-Z depth is nearer than the
+/// pixel's, 1 for sky or geometry behind it.
+#[cfg(test)]
+pub(crate) fn shaft_weight(sample_depth: f32, scene_depth: f32) -> f32 {
+    if sample_depth > scene_depth { 0.0 } else { 1.0 }
+}
+
+/// The reversed-Z depth of a world `distance` from the camera, as `world_projection` writes
+/// it (`near` at 1, `far` at 0).
+pub(crate) fn cap_depth(near: f32, far: f32, distance: f32) -> f32 {
+    (near / (far - near) * (far / distance - 1.0)).clamp(0.0, 1.0)
+}
+
+/// The shafts' half-resolution target, and the frame copied for the composite to read while
+/// it writes the frame.
+struct Targets {
+    size: [u32; 2],
+    copy: Target,
+    shafts: Target,
+    /// Reads the frame copy and the shafts while the composite writes the frame.
+    composite_group: wgpu::BindGroup,
+}
+
+/// One render target: the texture keeps its view's memory alive.
+struct Target {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// God rays' GPU state, made on the first frame the effect draws and kept until it is
+/// switched off or fails.
+pub struct GodRays {
+    shaft_layout: wgpu::BindGroupLayout,
+    output_layout: wgpu::BindGroupLayout,
+    shafts_pipeline: wgpu::RenderPipeline,
+    copy_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    depth_sampler: wgpu::Sampler,
+    frame_sampler: wgpu::Sampler,
+    uniform: wgpu::Buffer,
+    size: [u32; 2],
+    targets: Option<Targets>,
+    /// A pipeline or allocation failed: off until `retry` (the settings changed).
+    failed: bool,
+}
+
+impl GodRays {
+    /// The pass for frames in `format` (the view's format: no sRGB suffix), or `None` when
+    /// the device rejects the pipelines.
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) -> Option<Self> {
+        let format = format.remove_srgb_suffix();
+        let shafts_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("God rays"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("god_rays.wgsl").into()),
+        });
+        let composite_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("God rays composite"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("god_rays_composite.wgsl").into()),
+        });
+        let uniform_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let texture = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: ty,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(ty),
+            count: None,
+        };
+        let shaft_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("God rays shafts"),
+            entries: &[
+                uniform_entry,
+                texture(1, wgpu::TextureSampleType::Depth),
+                sampler(2, wgpu::SamplerBindingType::NonFiltering),
+            ],
+        });
+        let output_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("God rays composite"),
+            entries: &[
+                uniform_entry,
+                texture(1, wgpu::TextureSampleType::Float { filterable: true }),
+                sampler(2, wgpu::SamplerBindingType::Filtering),
+                texture(3, wgpu::TextureSampleType::Float { filterable: true }),
+            ],
+        });
+        let shaft_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("God rays shafts"),
+                bind_group_layouts: &[Some(&shaft_layout)],
+                ..Default::default()
+            });
+        let output_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("God rays composite"),
+                bind_group_layouts: &[Some(&output_layout)],
+                ..Default::default()
+            });
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shafts_pipeline = pipeline(
+            device,
+            "God rays shafts",
+            &shaft_pipeline_layout,
+            &shafts_module,
+            "fs_shafts",
+            INTERMEDIATE,
+            &[],
+        );
+        let copy_pipeline = pipeline(
+            device,
+            "God rays copy",
+            &output_pipeline_layout,
+            &composite_module,
+            "fs_copy",
+            INTERMEDIATE,
+            &[],
+        );
+        let composite_pipeline = pipeline(
+            device,
+            "God rays composite",
+            &output_pipeline_layout,
+            &composite_module,
+            "fs_composite",
+            format,
+            &[],
+        );
+        let depth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("God rays depth"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let frame_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("God rays frame"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("God rays"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let validation = pollster::block_on(validation.pop());
+        let memory = pollster::block_on(memory.pop());
+        if let Some(error) = validation.or(memory) {
+            log::warn!("builtin god rays: {error}");
+            return None;
+        }
+        Some(Self {
+            shaft_layout,
+            output_layout,
+            shafts_pipeline,
+            copy_pipeline,
+            composite_pipeline,
+            depth_sampler,
+            frame_sampler,
+            uniform,
+            size,
+            targets: None,
+            failed: false,
+        })
+    }
+
+    /// After a settings change: an effect that failed to set up gets another try.
+    pub fn retry(&mut self) {
+        self.failed = false;
+    }
+
+    /// The frame's size changed: the targets are made again on the next draw.
+    pub fn resize(&mut self, size: [u32; 2]) {
+        if self.size != size {
+            self.size = size;
+            self.targets = None;
+        }
+    }
+
+    /// March the shafts from `depth` and add them to `scene`. `near` and `far` are the
+    /// camera's reversed-Z planes. `false` if the pass failed: it stays off until `retry`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        view_proj: Mat4,
+        light_dir: Vec3,
+        near: f32,
+        far: f32,
+        cfg: GodRaysConfig,
+    ) -> bool {
+        if self.failed || self.size[0] == 0 || self.size[1] == 0 {
+            return !self.failed;
+        }
+        let Some(light) = screen_position(view_proj, light_dir) else {
+            return true;
+        };
+        if !self.make_targets(device) {
+            return false;
+        }
+        let targets = self.targets.as_ref().expect("made above");
+        let light_cap = [
+            light.x,
+            light.y,
+            cap_depth(near, far, cfg.max_distance),
+            cfg.intensity,
+        ];
+        let counts = [cfg.samples.max(1), 0, 0, 0];
+        queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&light_cap));
+        queue.write_buffer(&self.uniform, 16, bytemuck::cast_slice(&counts));
+        // The depth and the scene are the frame's, so these two groups are made per frame;
+        // the composite's views are the cached ones.
+        let shaft_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("God rays shafts"),
+            layout: &self.shaft_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
+                },
+            ],
+        });
+        let copy_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("God rays copy"),
+            layout: &self.output_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(scene),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.frame_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&targets.shafts.view),
+                },
+            ],
+        });
+        fullscreen_pass(
+            encoder,
+            "God rays copy",
+            &targets.copy.view,
+            &self.copy_pipeline,
+            &copy_group,
+        );
+        fullscreen_pass(
+            encoder,
+            "God rays shafts",
+            &targets.shafts.view,
+            &self.shafts_pipeline,
+            &shaft_group,
+        );
+        fullscreen_pass(
+            encoder,
+            "God rays composite",
+            scene,
+            &self.composite_pipeline,
+            &targets.composite_group,
+        );
+        true
+    }
+
+    fn make_targets(&mut self, device: &wgpu::Device) -> bool {
+        if self.targets.as_ref().is_some_and(|t| t.size == self.size) {
+            return true;
+        }
+        self.targets = None;
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shafts = self.size.map(|s| s.div_ceil(2).max(1));
+        let copy = target(device, "God rays scene", self.size);
+        let shafts = target(device, "God rays shafts", shafts);
+        let composite_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("God rays composite"),
+            layout: &self.output_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&copy.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.frame_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&shafts.view),
+                },
+            ],
+        });
+        let validation = pollster::block_on(validation.pop());
+        let memory = pollster::block_on(memory.pop());
+        if let Some(error) = validation.or(memory) {
+            log::warn!("builtin god rays: {error}");
+            self.failed = true;
+            return false;
+        }
+        self.targets = Some(Targets {
+            size: self.size,
+            copy,
+            shafts,
+            composite_group,
+        });
+        true
+    }
+}
+
+/// One full-screen pass of `module` and `fragment`, entries `vs_post`/`fragment`.
+fn pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    fragment: &str,
+    format: wgpu::TextureFormat,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
+    let options = wgpu::PipelineCompilationOptions {
+        constants,
+        ..Default::default()
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_post"),
+            buffers: &[],
+            compilation_options: options.clone(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::COLOR,
+            })],
+            compilation_options: options,
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// One full-screen triangle of `pipeline` onto `target`, loaded first.
+fn fullscreen_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+) {
+    let attachments = [Some(wgpu::RenderPassColorAttachment {
+        view: target,
+        resolve_target: None,
+        depth_slice: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        },
+    })];
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &attachments,
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// A sampled render target of `size` at the pass's format.
+fn target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: INTERMEDIATE,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    Target {
+        _texture: texture,
+        view,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::{Mat4, Vec3};
+
+    #[test]
+    fn the_sun_behind_the_camera_has_no_screen_position() {
+        let vp = Mat4::look_at_rh(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0), Vec3::Y).inverse()
+            * Mat4::perspective_rh(1.2, 1.5, 0.05, 1000.0);
+        assert_eq!(super::screen_position(vp, Vec3::new(0.0, 0.0, 1.0)), None);
+        assert!(super::screen_position(vp, Vec3::new(0.0, 0.0, -5.0)).is_some());
+    }
+
+    #[test]
+    fn more_samples_never_oscillate_the_accumulation() {
+        fn march(samples: u32, depth: impl Fn(f32) -> f32) -> f32 {
+            (0..samples)
+                .map(|i| {
+                    let t = (i as f32 + 0.5) / samples as f32;
+                    if depth(t) > 0.5 {
+                        0.0
+                    } else {
+                        1.0 / samples as f32
+                    }
+                })
+                .sum()
+        }
+        let depth = |_t: f32| 0.0; // sky everywhere: no occlusion
+        let a = march(4, depth);
+        let b = march(16, depth);
+        assert!(a <= b + 1e-3 && b <= 1.0 + 1e-3);
+    }
+
+    #[test]
+    fn a_nearer_sample_blocks_a_shaft() {
+        assert_eq!(super::shaft_weight(0.9, 0.5), 0.0);
+        assert_eq!(super::shaft_weight(0.0, 0.5), 1.0);
+        assert_eq!(super::shaft_weight(0.5, 0.5), 1.0);
+    }
+
+    #[test]
+    fn the_cap_depth_is_the_reversed_projection_of_the_distance() {
+        let near = crate::gfx::NEAR_PLANE;
+        let far = 256.0;
+        let projection = crate::gfx::world_projection(70.0, 1.0, far);
+        for distance in [near, 8.0, 64.0, far] {
+            let projected = projection.project_point3(Vec3::new(0.0, 0.0, -distance)).z;
+            let cap = super::cap_depth(near, far, distance);
+            assert!(
+                (projected - cap).abs() < 1e-3,
+                "{distance}: projected {projected}, cap {cap}"
+            );
+        }
+    }
+}

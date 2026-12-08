@@ -656,6 +656,7 @@ mod frame_gen;
 pub use frame_export::{ExportFrame, FRAME_EXPORT_STALL_TIMEOUT};
 pub(crate) mod frame_targets;
 mod frustum;
+mod god_rays;
 mod gpu_culling;
 mod hdr;
 mod hdr_icc;
@@ -974,11 +975,16 @@ struct BuiltinState {
     /// Effects whose setup failed: off until the next rebuild (a settings change or a new
     /// renderer), so a transient allocation failure does not stay forever.
     failed: Vec<&'static str>,
+    /// God rays' pass, made on the first frame the effect draws.
+    god_rays: Option<god_rays::GodRays>,
 }
 impl BuiltinState {
     fn rebuild(&mut self, cfg: crate::builtin::BuiltinConfig) {
         self.cfg = cfg;
         self.failed.clear();
+        if let Some(rays) = &mut self.god_rays {
+            rays.retry();
+        }
     }
     /// Whether effect `id` is switched on.
     fn on(&self, id: &str) -> bool {
@@ -14253,7 +14259,28 @@ impl Renderer {
             }
             match crate::builtin::unmet(e.requires, ctx) {
                 Some(req) => log::debug!("builtin {} skipped: {}", e.id, req.reason()),
-                None => self.draw_builtin(encoder, e.id, view_target, target_texture),
+                None => {
+                    // The world depth the post chain would read: the window's, or 4x MSAA's
+                    // resolved one where it drew at the window's size.
+                    let window = [self.config.width, self.config.height];
+                    // Cloned: the views are refcounted handles, and the draw needs &mut self.
+                    let depth = if overlay.world_depth {
+                        self.depth.clone()
+                    } else {
+                        self.world_post
+                            .depth_at(window)
+                            .filter(|_| overlay.msaa_depth)
+                            .cloned()
+                    };
+                    self.draw_builtin(
+                        encoder,
+                        e.id,
+                        view_target,
+                        target_texture,
+                        frame,
+                        depth.as_ref(),
+                    )
+                }
             }
         }
     }
@@ -14265,6 +14292,8 @@ impl Renderer {
         id: &'static str,
         view: &wgpu::TextureView,
         target: &wgpu::Texture,
+        frame: &Frame,
+        depth: Option<&wgpu::TextureView>,
     ) {
         log::trace!("builtin {id} drawn into {:?}", target.format());
         if id == "bloom" {
@@ -14287,6 +14316,44 @@ impl Renderer {
             let size = [target.width(), target.height()];
             if !bloom.draw(&self.device, encoder, view, size, self.builtin.cfg.bloom) {
                 log::warn!("builtin bloom: draw failed; off until the settings change");
+                self.builtin.failed.push(id);
+            }
+        }
+        if id == "god_rays" {
+            let Some(depth) = depth else { return };
+            let size = [self.config.width, self.config.height];
+            let view_proj = self
+                .views(frame)
+                .primary()
+                .view_proj(frame.bob * frame.spin);
+            let angle = frame.sky.sun_angle.to_radians();
+            let sun = glam::Vec3::new(0.0, angle.cos(), -angle.sin());
+            // The sun above the horizon, else the moon, which is opposite it.
+            let light = if sun.y >= 0.0 { sun } else { -sun };
+            let cfg = self.builtin.cfg.god_rays;
+            if self.builtin.god_rays.is_none() {
+                self.builtin.god_rays = god_rays::GodRays::new(&self.device, target.format(), size);
+            }
+            let drawn = match self.builtin.god_rays.as_mut() {
+                Some(rays) => {
+                    rays.resize(size);
+                    rays.draw(
+                        &self.device,
+                        &self.queue,
+                        encoder,
+                        view,
+                        depth,
+                        view_proj,
+                        light,
+                        NEAR_PLANE,
+                        frame.depth_far,
+                        cfg,
+                    )
+                }
+                None => false,
+            };
+            if !drawn {
+                log::warn!("builtin god rays: the pass could not be made");
                 self.builtin.failed.push(id);
             }
         }
