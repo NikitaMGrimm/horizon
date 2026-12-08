@@ -52,6 +52,7 @@ API offers; the other commands the game's socket answers are test hooks and expe
 
 ## Changelog
 
+- 0.1.4 adds `camera path add`, `camera path play` and `camera path clear` for view-only spline camera paths.
 - 0.1.3 adds optional `--roll` and `--fov` values to `camera pose`.
 - 0.1.2 adds `camera pose`, `camera off` and `camera status` for a view-only rendered camera that does
   not move the player.

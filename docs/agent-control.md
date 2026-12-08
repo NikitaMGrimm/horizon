@@ -144,7 +144,7 @@ passes on without checking it).
 | Trading, riding, shearing (right-click an entity) | Merchant, Horse | yes | yes | `interact-entity ID` |
 | Horse, llama inventory | Horse | yes | yes | `mount-menu` |
 | Books, lecterns, signs | Book, Sign | yes | yes | `book [next\|back\|take\|done]`, `signedit X Y Z` |
-| Move, look, find a path | (playing) | yes | yes | `move`, `goto`, `look`, `look-at`, `turn`, `jump`; view-only rendering camera: `camera` |
+| Move, look, find a path | (playing) | yes | yes | `move`, `goto`, `look`, `look-at`, `turn`, `jump`; view-only rendering camera: `camera`, `camera-path` |
 | Mine, place, use, attack, hotbar, drop | (playing) | yes | yes | `break`, `place`, `interact`, `use-item`, `attack`, `select`, `drop` |
 | Raw keys and mouse buttons | (all) | yes | yes | `key`, `mouse`, `release` |
 | Controllers | (all) | yes | yes | `pad` |
@@ -162,9 +162,17 @@ passes on without checking it).
 moving the player entity, changing its input or sending movement packets for it. Only the rendered
 picture, the sound listener, camera-facing billboards and the optional roll/field of view follow the
 pose; chunk streaming and server movement validation still follow the player. `camera status`
-returns the active pose, and `camera off` returns to normal control. The coordinates and angles must
+returns the active pose and path state, and `camera off` returns to normal control. The coordinates and angles must
 be finite; pitch clamps to `-90..90` and FOV to `1..179`. `--roll` and `--fov` are independent;
 without one the game keeps its ordinary calculation. Studio freecam keeps its existing precedence while it is flying.
+
+`camera path` builds a live view-only spline path from keyframes. `camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV]`
+inserts or replaces a keyframe at `TIME_MS` milliseconds after playback starts; `camera path play` starts it and replies when the
+last keyframe is reached, and `camera path clear` removes the keyframes. Positions use Studio's Catmull-Rom interpolation and
+rotations use quaternion slerp, so multi-keyframe paths curve smoothly. An omitted roll or FOV repeats the path's last keyframe;
+the first keyframe defaults to roll `0` and the game's current FOV. Before the first keyframe time the camera holds its first pose.
+Playback leaves the final pose active. `camera pose` or `camera off` stops playback, while the stored keyframes remain until
+`camera path clear`. The player entity, input, movement packets and server chunk streaming stay unchanged throughout.
 
 ## No AI
 

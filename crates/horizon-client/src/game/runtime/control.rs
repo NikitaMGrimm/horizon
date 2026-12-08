@@ -3,7 +3,11 @@ use super::event_loop::EventLoopCtl;
 use super::{Game, Screen, editor_overlay::EditorOverlay};
 use horizon_client::gfx::pack_timing;
 use horizon_client::held::Source;
-use horizon_client::{Result, items::ItemStack};
+use horizon_client::{
+    Result,
+    items::ItemStack,
+    studio::{CameraKeyframe, CameraTrack, EvaluatedPose},
+};
 use horizon_core::geometry::Vec3;
 use serde_json::{Value, json};
 use std::{
@@ -14,7 +18,7 @@ use winit::{event::MouseButton, keyboard::KeyCode};
 
 /// The control protocol's version (`docs/api/stability.md`): before 1.0 an
 /// addition makes the next patch and a breaking change the next line.
-const PROTOCOL: &str = "0.1.3";
+const PROTOCOL: &str = "0.1.4";
 
 /// The command groups the game serves, as `help` chains them: what `hello` reports as its features.
 const FEATURES: &[&str] = &[
@@ -65,7 +69,7 @@ const HELP: &[&str] = &[
     "narration                      the narrator's status and the last messages it was asked to say",
     "bench SECONDS [raw]            reset stats, wait, then reply with the summary (raw: every frame time too)",
     "fly X1 Y1 Z1 X2 Y2 Z2 SECONDS [PITCH [raw]]  fly the camera along a line at constant speed, then reply with the frame summary (raw: every frame time too)",
-    "camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera off | camera status  draw the world from a view-only camera pose without moving the player",
+    "camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path play | camera path clear | camera off | camera status  control a view-only camera without moving the player",
     "open WORLD [SEED] [creative]   open or create a world from the title screen",
     "save                           save the world",
     "save-all                       save the world, rewriting every resident chunk",
@@ -79,7 +83,7 @@ const HELP: &[&str] = &[
 
 /// A view-only camera pose from the control socket (`camera pose`). The player, their input,
 /// movement packets and where chunks stream from stay unchanged; only the rendered view follows it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct ControlCamera {
     pub position: Vec3,
     pub yaw: f32,
@@ -88,6 +92,32 @@ pub struct ControlCamera {
     pub roll: Option<f32>,
     /// The camera's own field of view, or the game's ordinary one with `None`.
     pub fov: Option<f32>,
+}
+
+fn parse_roll_fov_flags(
+    words: &[&str],
+    mut at: usize,
+    usage: &str,
+    command: &str,
+) -> Result<(Option<f32>, Option<f32>)> {
+    let mut roll = None;
+    let mut fov = None;
+    while at < words.len() {
+        let slot = match words[at] {
+            "--roll" => &mut roll,
+            "--fov" => &mut fov,
+            _ => return Err(usage.into()),
+        };
+        if slot.is_some() {
+            return Err(format!("{command} repeats {}", words[at]).into());
+        }
+        let Some(value) = words.get(at + 1) else {
+            return Err(usage.into());
+        };
+        *slot = Some(value.parse::<f64>()? as f32);
+        at += 2;
+    }
+    Ok((roll, fov))
 }
 
 fn parse_control_camera(words: &[&str]) -> Result<ControlCamera> {
@@ -101,24 +131,7 @@ fn parse_control_camera(words: &[&str]) -> Result<ControlCamera> {
     let z = number(4)?;
     let yaw = number(5)? as f32;
     let pitch = number(6)? as f32;
-    let mut roll = None;
-    let mut fov = None;
-    let mut at = 7;
-    while at < words.len() {
-        let slot = match words[at] {
-            "--roll" => &mut roll,
-            "--fov" => &mut fov,
-            _ => return Err(USAGE.into()),
-        };
-        if slot.is_some() {
-            return Err(format!("camera pose repeats {}", words[at]).into());
-        }
-        let Some(value) = words.get(at + 1) else {
-            return Err(USAGE.into());
-        };
-        *slot = Some(value.parse::<f64>()? as f32);
-        at += 2;
-    }
+    let (roll, fov) = parse_roll_fov_flags(words, 7, USAGE, "camera pose")?;
     if ![x, y, z].iter().all(|v| v.is_finite())
         || !yaw.is_finite()
         || !pitch.is_finite()
@@ -136,7 +149,93 @@ fn parse_control_camera(words: &[&str]) -> Result<ControlCamera> {
     })
 }
 
-fn control_camera_json(camera: Option<ControlCamera>) -> Value {
+/// The live view-only camera path built by `camera path` control commands. Times are
+/// milliseconds after `camera path play`; interpolation reuses Studio's spline track.
+#[derive(Default)]
+pub struct ControlCameraPath {
+    pub track: CameraTrack,
+    started: Option<Instant>,
+    /// Includes only fixed-clock frame time during export.
+    elapsed: Duration,
+    reply: Option<Sender<String>>,
+}
+
+impl ControlCameraPath {
+    fn duration_ms(&self) -> Option<u32> {
+        self.track.keyframes.last().map(|keyframe| keyframe.time_ms)
+    }
+
+    fn elapsed_ms(&self) -> u32 {
+        self.elapsed.as_millis().min(u32::MAX as u128) as u32
+    }
+
+    fn stop(&mut self) {
+        self.started = None;
+        self.elapsed = Duration::ZERO;
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(json!({ "error": "camera path stopped" }).to_string());
+        }
+    }
+}
+
+fn parse_control_camera_keyframe(
+    words: &[&str],
+    default_roll: f32,
+    default_fov: f32,
+) -> Result<CameraKeyframe> {
+    const USAGE: &str = "usage: camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV]";
+    if words.len() < 9 {
+        return Err(USAGE.into());
+    }
+    let time_ms = words[3].parse::<u32>()?;
+    let number = |i: usize| words[i].parse::<f64>();
+    let x = number(4)?;
+    let y = number(5)?;
+    let z = number(6)?;
+    let yaw = number(7)? as f32;
+    let pitch = number(8)? as f32;
+    let (roll, fov) = parse_roll_fov_flags(words, 9, USAGE, "camera path add")?;
+    if ![x, y, z].iter().all(|v| v.is_finite())
+        || !yaw.is_finite()
+        || !pitch.is_finite()
+        || roll.is_some_and(|roll| !roll.is_finite())
+        || fov.is_some_and(|fov| !fov.is_finite())
+    {
+        return Err("camera path values must be finite".into());
+    }
+    Ok(CameraKeyframe {
+        time_ms,
+        position: [x, y, z],
+        yaw,
+        pitch: pitch.clamp(-90.0, 90.0),
+        roll: roll.unwrap_or(default_roll),
+        fov: fov.unwrap_or(default_fov).clamp(1.0, 179.0),
+    })
+}
+
+fn control_camera_from_pose(pose: EvaluatedPose) -> ControlCamera {
+    ControlCamera {
+        position: Vec3::new(pose.position.x, pose.position.y, pose.position.z),
+        yaw: pose.yaw,
+        pitch: pose.pitch,
+        roll: Some(pose.roll),
+        fov: Some(pose.fov.clamp(1.0, 179.0)),
+    }
+}
+
+fn control_camera_path_json(path: &ControlCameraPath) -> Value {
+    let Some(duration_ms) = path.duration_ms() else {
+        return Value::Null;
+    };
+    json!({
+        "keyframes": path.track.len(),
+        "duration_ms": duration_ms,
+        "playing": path.started.is_some(),
+        "time_ms": path.started.map(|_| path.elapsed_ms().min(duration_ms)),
+    })
+}
+
+fn control_camera_json(camera: Option<ControlCamera>, path: &ControlCameraPath) -> Value {
     json!({
         "active": camera.is_some(),
         "position": camera.map(|c| [c.position.x, c.position.y, c.position.z]),
@@ -144,6 +243,7 @@ fn control_camera_json(camera: Option<ControlCamera>) -> Value {
         "pitch": camera.map(|c| c.pitch),
         "roll": camera.and_then(|c| c.roll),
         "fov": camera.and_then(|c| c.fov),
+        "path": control_camera_path_json(path),
     })
 }
 
@@ -166,6 +266,40 @@ pub struct Flight {
 }
 
 impl Game<'_> {
+    /// Move the view-only camera along its control path; reply when playback ends.
+    pub(super) fn advance_control_camera_path(&mut self) {
+        let export_frame = self.export.as_ref().map(|session| session.frame_elapsed());
+        let Some((pose, elapsed_ms, duration_ms, finished)) = (|| {
+            let path = &mut self.control_camera_path;
+            let started = path.started?;
+            path.elapsed =
+                export_frame.map_or_else(|| started.elapsed(), |frame| path.elapsed + frame);
+            let elapsed_ms = path.elapsed_ms();
+            let duration_ms = path.duration_ms()?;
+            let pose = path.track.evaluate(elapsed_ms)?;
+            Some((pose, elapsed_ms, duration_ms, elapsed_ms >= duration_ms))
+        })() else {
+            return;
+        };
+        self.control_camera = Some(control_camera_from_pose(pose));
+        if finished {
+            let path = &mut self.control_camera_path;
+            path.started = None;
+            path.elapsed = Duration::ZERO;
+            if let Some(reply) = path.reply.take() {
+                let _ = reply.send(
+                    json!({
+                        "ok": true,
+                        "keyframes": path.track.len(),
+                        "duration_ms": duration_ms,
+                        "time_ms": elapsed_ms.min(duration_ms),
+                    })
+                    .to_string(),
+                );
+            }
+        }
+    }
+
     /// Move the camera along the running flight; reply when it ends.
     pub(super) fn advance_flight(&mut self) {
         let tick_ms = self
@@ -218,9 +352,14 @@ impl Game<'_> {
     }
 
     pub(super) fn resume_flight_clock(&mut self) {
+        let now = Instant::now();
         if let Some(flight) = &mut self.flight {
-            let now = Instant::now();
             flight.started = now.checked_sub(flight.elapsed).unwrap_or(now);
+        }
+        if let Some(started) = &mut self.control_camera_path.started {
+            *started = now
+                .checked_sub(self.control_camera_path.elapsed)
+                .unwrap_or(now);
         }
     }
 
@@ -1461,18 +1600,68 @@ impl Game<'_> {
             }
             "camera" => match words.get(1).copied() {
                 Some("pose") => {
-                    self.control_camera = Some(parse_control_camera(&words)?);
+                    let pose = parse_control_camera(&words)?;
+                    self.control_camera_path.stop();
+                    self.control_camera = Some(pose);
                     ok()
                 }
+                Some("path") => match words.get(2).copied() {
+                    Some("add") => {
+                        if self.control_camera_path.started.is_some() {
+                            return Err("a camera path is already playing".into());
+                        }
+                        let (default_roll, default_fov) = self
+                            .control_camera_path
+                            .track
+                            .keyframes
+                            .last()
+                            .map_or((0.0, self.settings.fov.clamp(1.0, 179.0)), |last| {
+                                (last.roll, last.fov)
+                            });
+                        let keyframe =
+                            parse_control_camera_keyframe(&words, default_roll, default_fov)?;
+                        self.control_camera_path.track.insert(keyframe);
+                        ok()
+                    }
+                    Some("play") if words.len() == 3 => {
+                        if self.control_camera_path.started.is_some() {
+                            return Err("a camera path is already playing".into());
+                        }
+                        if self.control_camera_path.track.len() < 2 {
+                            return Err("camera path play needs at least two keyframes".into());
+                        }
+                        let pose = self
+                            .control_camera_path
+                            .track
+                            .evaluate(0)
+                            .expect("a two-keyframe camera path evaluates");
+                        self.control_camera = Some(control_camera_from_pose(pose));
+                        self.control_camera_path.started = Some(Instant::now());
+                        self.control_camera_path.elapsed = Duration::ZERO;
+                        self.control_camera_path.reply = Some(reply.clone());
+                        Ok(None)
+                    }
+                    Some("clear") if words.len() == 3 => {
+                        self.control_camera_path.stop();
+                        self.control_camera_path.track.clear();
+                        ok()
+                    }
+                    _ => Err(
+                        "usage: camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path play | camera path clear"
+                            .into(),
+                    ),
+                },
                 Some("off") if words.len() == 2 => {
+                    self.control_camera_path.stop();
                     self.control_camera = None;
                     ok()
                 }
-                Some("status") if words.len() == 2 => {
-                    Ok(Some(control_camera_json(self.control_camera)))
-                }
+                Some("status") if words.len() == 2 => Ok(Some(control_camera_json(
+                    self.control_camera,
+                    &self.control_camera_path,
+                ))),
                 _ => Err(
-                    "usage: camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera off | camera status"
+                    "usage: camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path play | camera path clear | camera off | camera status"
                         .into(),
                 ),
             },
@@ -2265,6 +2454,44 @@ mod tests {
     }
 
     #[test]
+    fn camera_path_keyframes_parse_optional_roll_and_fov() {
+        let keyframe = parse_control_camera_keyframe(
+            &[
+                "camera", "path", "add", "250", "10.5", "64", "-2.25", "123", "-135",
+            ],
+            5.0,
+            80.0,
+        )
+        .unwrap();
+        assert_eq!(keyframe.time_ms, 250);
+        assert_eq!(keyframe.position, [10.5, 64.0, -2.25]);
+        assert_eq!(keyframe.yaw, 123.0);
+        assert_eq!(keyframe.pitch, -90.0);
+        assert_eq!(keyframe.roll, 5.0);
+        assert_eq!(keyframe.fov, 80.0);
+
+        let keyframe = parse_control_camera_keyframe(
+            &[
+                "camera", "path", "add", "250", "10.5", "64", "-2.25", "123", "-10", "--roll",
+                "15", "--fov", "200",
+            ],
+            5.0,
+            80.0,
+        )
+        .unwrap();
+        assert_eq!(keyframe.roll, 15.0);
+        assert_eq!(keyframe.fov, 179.0);
+        assert!(
+            parse_control_camera_keyframe(
+                &["camera", "path", "add", "250", "NaN", "64", "0", "0", "0",],
+                0.0,
+                70.0,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn camera_pose_rejects_non_finite_values() {
         for value in ["NaN", "inf", "-inf"] {
             assert!(
@@ -2349,6 +2576,101 @@ mod tests {
 
             let response = game.control_command("camera off", &reply, &NoLoop).unwrap();
             assert_eq!(response, Some(json!({ "ok": true })));
+            assert!(game.control_camera.is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn camera_path_playback_interpolates_and_finishes_at_the_last_keyframe() {
+        struct NoLoop;
+        impl EventLoopCtl for NoLoop {
+            fn exit(&self) {}
+            fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
+        }
+
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let (reply, finished) = std::sync::mpsc::channel();
+            assert!(
+                game.control_command("camera path play", &reply, &NoLoop)
+                    .is_err()
+            );
+            for line in [
+                "camera path add 0 0 70 0 0 -10 --roll 0 --fov 70",
+                "camera path add 1000 10 70 0 90 -10 --roll 20 --fov 90",
+            ] {
+                assert_eq!(
+                    game.control_command(line, &reply, &NoLoop).unwrap(),
+                    Some(json!({ "ok": true }))
+                );
+            }
+            assert!(
+                game.control_command("camera path play", &reply, &NoLoop)
+                    .unwrap()
+                    .is_none()
+            );
+            let camera = game.control_camera.unwrap();
+            assert_eq!(camera.position, Vec3::new(0.0, 70.0, 0.0));
+            assert_eq!(
+                (camera.yaw, camera.pitch, camera.roll, camera.fov),
+                (0.0, -10.0, Some(0.0), Some(70.0))
+            );
+            assert!(
+                game.control_command("camera pose NaN 70 0 0 0", &reply, &NoLoop)
+                    .is_err()
+            );
+            assert!(game.control_camera_path.started.is_some());
+            assert!(finished.try_recv().is_err());
+            let status = game
+                .control_command("camera status", &reply, &NoLoop)
+                .unwrap()
+                .unwrap();
+            assert_eq!(status["path"]["playing"], true);
+            assert_eq!(status["path"]["duration_ms"], 1000);
+
+            let half_second_ago = std::time::Instant::now()
+                .checked_sub(Duration::from_millis(500))
+                .unwrap();
+            game.control_camera_path.started = Some(half_second_ago);
+            game.advance_control_camera_path();
+            let camera = game.control_camera.unwrap();
+            assert!(
+                camera.position.x > 0.1 && camera.position.x < 9.9,
+                "{camera:?}"
+            );
+            assert!(camera.yaw > 1.0 && camera.yaw < 89.0, "{camera:?}");
+            assert!(camera.roll.unwrap() > 0.1 && camera.roll.unwrap() < 19.9);
+            assert!(camera.fov.unwrap() > 70.0 && camera.fov.unwrap() < 90.0);
+            assert!(game.control_camera_path.started.is_some());
+
+            let two_seconds_ago = std::time::Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .unwrap();
+            game.control_camera_path.started = Some(two_seconds_ago);
+            game.advance_control_camera_path();
+            let finished_reply: Value =
+                serde_json::from_str(&finished.try_recv().unwrap()).unwrap();
+            assert_eq!(finished_reply["ok"], true);
+            assert_eq!(finished_reply["duration_ms"], 1000);
+            assert!(game.control_camera_path.started.is_none());
+            let camera = game.control_camera.unwrap();
+            assert_eq!(camera.position, Vec3::new(10.0, 70.0, 0.0));
+            assert_eq!(
+                (camera.yaw, camera.pitch, camera.roll, camera.fov),
+                (90.0, -10.0, Some(20.0), Some(90.0))
+            );
+
+            assert!(
+                game.control_command("camera path play", &reply, &NoLoop)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                game.control_command("camera off", &reply, &NoLoop).unwrap(),
+                Some(json!({ "ok": true }))
+            );
+            let cancelled: Value = serde_json::from_str(&finished.try_recv().unwrap()).unwrap();
+            assert_eq!(cancelled["error"], "camera path stopped");
             assert!(game.control_camera.is_none());
         });
     }
