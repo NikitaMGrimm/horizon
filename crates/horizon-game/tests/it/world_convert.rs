@@ -305,6 +305,7 @@ fn run_cli(cwd: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+#[ignore = "daily"]
 fn convert_command_round_trips_synthetic_world_and_refuses_invalid_worlds() {
     let scratch = tempfile::tempdir().unwrap();
     let cwd = scratch.path();
@@ -496,6 +497,7 @@ fn convert_command_round_trips_synthetic_world_and_refuses_invalid_worlds() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways() {
     let scratch = tempfile::tempdir().unwrap();
     let cwd = scratch.path();

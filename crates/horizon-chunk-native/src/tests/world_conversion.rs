@@ -674,6 +674,7 @@ fn world_crash_child() {
 }
 
 #[test]
+#[ignore = "daily"]
 #[cfg(unix)]
 fn process_abort_at_every_world_and_dimension_boundary_recovers_both_ways() {
     use std::{os::unix::process::ExitStatusExt, process::Command};
@@ -689,6 +690,7 @@ fn process_abort_at_every_world_and_dimension_boundary_recovers_both_ways() {
         }
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
+                "--include-ignored",
                 "--exact",
                 "tests::world_conversion::world_crash_child",
                 "--nocapture",
@@ -739,7 +741,11 @@ fn process_abort_at_every_world_and_dimension_boundary_recovers_both_ways() {
                 run_world(world, Format::Native);
             }
             let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::world_conversion::world_crash_child"])
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "tests::world_conversion::world_crash_child",
+                ])
                 .env("HORIZON_WORLD_CRASH_ROOT", world)
                 .env("HORIZON_WORLD_CRASH_INTO", format!("{into:?}"))
                 .env("HORIZON_WORLD_CRASH_KIND", kind)
