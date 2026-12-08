@@ -74,7 +74,9 @@ and some are waiting for Ludovic:
 - **Native build queue.** Before dispatching a new build, the public registry requires GitLab to confirm that
   the exact requested game commit is `horizon-rust/horizon`'s `main` tip or one of its ancestors. Older releases
   on `main` can still build. This admission check is separate from the signature check on downloaded artifacts.
-- **A test SDK key, developer builds only.** An SDK is checked against the release keys like a release is. The
+- **A test SDK key, developer builds only.** `cargo horizon-mod` checks an SDK the releases list offers against the
+  list's pins, and any other against the current roles' release keys (its `SHA256SUMS.sig`). A cached SDK is
+  checked so again before it authorizes a further download, and `nightly` is read only from the signed list. The
   function-replacement check (`tools/ci/fn_replace_check.sh`), run by hand as `docs/release-flow.md` describes since
   the daily run is gone, can check an unpublished SDK signed with a throwaway key made for the dry run that built
   it; the debug launcher it uses takes that public key in `HORIZON_SDK_TRUSTED_KEY` (one base64 Ed25519 key, `ephemeral.pub` from
@@ -131,11 +133,18 @@ and any host only serves the bytes. This section says what is enforced today and
   A list is accepted only if it is above the record, or equal to it with identical bytes. Dates never decide
   acceptance.
 
-**Enforced today: nothing.** `horizon-release-sign` has the verifier (`horizon_release_sign::dist`), a client's
-record store (`dist_store`), the root's public key (`root-keys.txt`, 1 of 1) and the tools to make, sign and check
-lists (`make-list`, `sign-list`, `verify-list`), with tests. No launcher, server, game or install script reads the
-lists yet. Downloads are still checked as
-"Signed updates" describes above. Later merge requests switch each client over.
+**Enforced today: the mod registry's index only.** `horizon-release-sign` has the verifier
+(`horizon_release_sign::dist`), a client's record store (`dist_store`), the root's public key (`root-keys.txt`, 1 of
+1), the published `roles-1.json` that every client builds in and starts from, and the tools to make, sign and check lists (`make-list`, `sign-list`, `verify-list`), with tests.
+- The launcher reads the registry index only as `registry.json` pins it: no verified list, no index.
+- The game reads the index the launcher verified, by the copy of its pin in `mod-browser/v2/record.json`, and checks
+  only the digest. It can't link the verifier (`docs/layers.md`: the game is in the engine layer).
+- The game trusts that copy as it trusts its own files: whoever can write the game folder can already replace the
+  game and its mods. The launcher rewrites the copy in each game folder it starts, and removes it when its own list
+  fails closed.
+
+Nothing else reads the lists yet. Other downloads are still checked as "Signed updates" describes above, and later
+merge requests switch each client over.
 
 **What the scheme does not do, even when live:**
 - A host can withhold new lists (a freeze). Clients show how old their list is but keep using it.
@@ -154,7 +163,9 @@ lists yet. Downloads are still checked as
 - That folder must be writable only by the account that runs the client: the player's launcher data folder, the
   server's own data folder, the user's SDK cache. Within it, the stored roles and the web addresses an outdated
   list names are trusted as they are, not checked again from the built-in roles on every read. Each client creates
-  its own data folder before it stores anything there.
+  its own data folder before it stores anything there. The folders above it must be writable only by that account
+  too: the launcher checks the folder itself (on Unix, owned by the account and not group- or world-writable), not
+  its parents or Windows access lists.
 - On Windows, a power cut can undo the last file written. For a list, that only brings back the previous validly
   signed list. For the stored roles, it also undoes the revocation and the rollback floor they raised, until the
   next refresh stores them again. Linux syncs the folder and its parent on every refresh.
@@ -199,12 +210,23 @@ For version-pinned records of what a source review actually covered, see
   (#1024), which removes anything a merge request left in the work folder by accident, but
   not a deliberate attack. The protection is review: only agents and maintainers push to this repository, and a
   maintainer reads a fork's change before labelling it.
-- **The first install** with `install.sh` or `install.ps1` checks the signature when OpenSSL 3 is installed: it
-  verifies `SHA256SUMS.sig` (a Nightly's `SHA256SUMS.v2.sig`, for its own version) against the release key built
-  into the script, then the archive against `SHA256SUMS`. `install.ps1` looks for OpenSSL on the PATH and in Git
-  for Windows, which ships it; Windows itself can't check Ed25519. With an older OpenSSL, LibreSSL (what macOS
-  ships) or none, the script says so and checks only the SHA-256 GitLab publishes. Every update after that checks
-  the signature.
+- **The first install** with `install.sh` or `install.ps1` (and the panels' install, which runs `install.sh`)
+  installs only what Horizon's signed releases list pins. The scripts are a second bootstrap path: fetched from
+  GitLab main over TLS on each use, they pin the release keys directly rather than walking the roles, and check the
+  list's signature against them with OpenSSL 3. `install.ps1` looks for OpenSSL on the PATH and in Git for Windows,
+  which ships it. Without OpenSSL 3 (macOS ships LibreSSL: `brew install openssl@3`) nothing is installed. A
+  rotation of the release keys must also update the scripts' copies (`tests/test_release_key_copies.py`). They
+  check that the signed list is a format 2 releases list, but keep no record, so they have no rollback floor: a
+  host can serve a fresh install an older list still signed by a pinned key, and with it an older Nightly. The
+  server's own `update` then moves forward from its stored records.
+- **`--archive FILE --version NAME`** (both `install.sh` and `horizon-server update`) is outside this contract: it
+  installs an archive you already have, unverified, and says so.
+- **`horizon-server update`** refreshes the roles and the releases list into `<install>/.horizon/dist/` (on Unix
+  made private to the server's account, as `cargo horizon-mod` does its records folder; one another account could
+  write, or a link in place of its state folder, is refused) and installs the newest listed build, from the list's bases, checked against its pinned SHA-256. A tag the list
+  doesn't offer installs only by name: its `SHA256SUMS` must be signed for exactly that tag (a dated Nightly's
+  `SHA256SUMS.v2.sig`) by the current roles' release keys, and its archive is capped at 4 GiB. Run one update
+  per install at a time: two updates to the same tag share its extraction folder.
 
 ## Reporting a security problem
 
