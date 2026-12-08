@@ -14264,13 +14264,12 @@ impl Renderer {
                     // resolved one where it drew at the window's size.
                     let window = [self.config.width, self.config.height];
                     // Cloned: the views are refcounted handles, and the draw needs &mut self.
+                    // The world target's depth is single-sampled, so unlike the post chain's
+                    // request it needs no MSAA resolve to be readable.
                     let depth = if overlay.world_depth {
                         self.depth.clone()
                     } else {
-                        self.world_post
-                            .depth_at(window)
-                            .filter(|_| overlay.msaa_depth)
-                            .cloned()
+                        self.world_post.depth_at(window).cloned()
                     };
                     self.draw_builtin(
                         encoder,

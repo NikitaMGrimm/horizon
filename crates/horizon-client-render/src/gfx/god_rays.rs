@@ -66,6 +66,8 @@ pub struct GodRays {
     targets: Option<Targets>,
     /// A pipeline or allocation failed: off until `retry` (the settings changed).
     failed: bool,
+    /// The first draw logged where the light is, so a smoke run can tell "ran" from "skipped".
+    noted: bool,
 }
 
 impl GodRays {
@@ -194,6 +196,7 @@ impl GodRays {
             size,
             targets: None,
             failed: false,
+            noted: false,
         })
     }
 
@@ -230,8 +233,16 @@ impl GodRays {
             return !self.failed;
         }
         let Some(light) = screen_position(view_proj, light_dir) else {
+            if !self.noted {
+                self.noted = true;
+                log::info!("builtin god rays: on, the sun or moon is off screen");
+            }
             return true;
         };
+        if !self.noted {
+            self.noted = true;
+            log::info!("builtin god rays: on, light at {light:?}");
+        }
         if !self.make_targets(device) {
             return false;
         }
