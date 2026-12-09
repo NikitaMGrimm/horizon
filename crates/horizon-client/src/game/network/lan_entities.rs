@@ -337,7 +337,22 @@ impl Game<'_> {
                 _ => {}
             }
         });
+        // A stand nobody has had a `&mut` to since its state was built has the state it had: the
+        // lists hand out no `&mut` without `Joined::touch`, which sets `sync_dirty`.
+        // A test sets `VERIFY_STAND_STATES` to rebuild each clean stand too and check it against
+        // the kept state.
+        let verify = VERIFY_STAND_STATES.load(std::sync::atomic::Ordering::Relaxed);
+        let mut rebuilt = false;
         for a in self.armor_stands.iter().filter(|a| a.id > after) {
+            if !a.sync_dirty
+                && !verify
+                && let Some(kept) = self.stand_states.get(&a.id)
+            {
+                let e = out.add(kept.id, kept.uuid, &kept.kind);
+                e.clone_from(kept);
+                continue;
+            }
+            rebuilt = true;
             let p = a.position;
             let attributes = self.stand_attributes(&a.live);
             let e = add_state(
@@ -411,6 +426,27 @@ impl Game<'_> {
                 }
             }
             e.attributes = attributes;
+            if verify
+                && !a.sync_dirty
+                && let Some(kept) = self.stand_states.get(&a.id)
+            {
+                assert_eq!(&*e, kept, "stand {} kept state", a.id);
+            }
+            self.stand_states.insert(a.id, e.clone());
+        }
+        if rebuilt {
+            // The states of stands that were built; the dirt they carried is told.
+            self.armor_stands.for_each_quiet(|a| {
+                if a.id > after {
+                    a.sync_dirty = false;
+                }
+            });
+        }
+        // Also when every stand was a clean hit: stands that were removed leave their states.
+        if self.stand_states.len() > self.armor_stands.len() + 64 {
+            let live: std::collections::HashSet<u32> =
+                self.armor_stands.iter().map(|a| a.id).collect();
+            self.stand_states.retain(|id, _| live.contains(id));
         }
         for f in self.item_frames.iter().filter(|f| f.id > after) {
             // ItemFrame.getAddEntityPacket: the block it hangs in and its direction.
@@ -856,6 +892,11 @@ impl Game<'_> {
             if p.air_supply != 300 {
                 e.meta.push((1, serializer::INT, Value::Int(p.air_supply)));
             }
+            // A snowball's or egg's stack that is not its kind's plain item.
+            let thrown_as_other = match &p.item {
+                Some(i) => &*i.item != kind || i.count != 1 || i.extra.is_some(),
+                None => false,
+            };
             match &p.kind {
                 K::Arrow { critical, .. } => {
                     let a = p.arrow.as_deref();
@@ -901,6 +942,14 @@ impl Game<'_> {
                         serializer::ITEM_STACK,
                         Value::Item(hub.stack(&Some((**stack).clone()))),
                     ));
+                }
+                // ThrowableItemProjectile.DATA_ITEM_STACK of a snowball or an
+                // egg: the stack it was thrown as, which its break crumbs and
+                // its drawing read (a blue egg, another `item_model`). Its
+                // kind's plain item is the client's default and is not sent.
+                K::Snowball | K::Egg if thrown_as_other => {
+                    e.meta
+                        .push((8, serializer::ITEM_STACK, Value::Item(hub.stack(&p.item))));
                 }
                 // Fireball.DATA_ITEM_STACK: the item it is drawn as, which a
                 // guest has no other way of learning. A plain fire charge is
@@ -969,10 +1018,24 @@ impl Game<'_> {
                 ));
             }
         }
-        // EyeOfEnder: its item is the plain eye (DATA_ITEM_STACK's default).
-        for (id, position, velocity) in self.end.eyes_tracked().filter(|(id, ..)| *id > after) {
+        // EyeOfEnder.DATA_ITEM_STACK: the stack it was thrown from, sent when
+        // it isn't the plain eye (the default).
+        for (id, position, velocity, stack) in
+            self.end.eyes_tracked().filter(|(id, ..)| *id > after)
+        {
             let e = add_state(out, id, "minecraft:eye_of_ender", position, 0.0, false);
             e.velocity = velocity;
+            if &*stack.item != "minecraft:ender_eye"
+                || stack.count != 1
+                || stack.damage != 0
+                || stack.extra.is_some()
+            {
+                e.meta.push((
+                    8,
+                    serializer::ITEM_STACK,
+                    Value::Item(hub.stack(&Some(stack.clone()))),
+                ));
+            }
         }
         for t in self.tridents.iter().filter(|t| t.id > after) {
             let data = match t.guest.and_then(|conn| hub.guest(conn)) {
@@ -1671,6 +1734,9 @@ mod vehicle_meta_tests {
     }
 }
 
+/// Set by a test: every clean stand is rebuilt too and compared with its kept state.
+pub(crate) static VERIFY_STAND_STATES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
 mod interaction_meta_tests {
     //! A server `minecraft:interaction`'s box and response reach a guest as

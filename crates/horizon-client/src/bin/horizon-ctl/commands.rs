@@ -183,7 +183,7 @@ const STATUS_REPLY: &[Field] = &[
     f(
         "server",
         "object|null",
-        "the connected server's address, name and state; null when not connected",
+        "the connected server's address, name and state (status is connection or terrain-loading text, empty once the client has sent its loaded packet); null when not connected",
     ),
 ];
 
@@ -292,6 +292,23 @@ const CONFIRM: Param = Param {
 
 /// MCP tools that delete or overwrite the player's things (`destructiveHint`).
 pub const DESTRUCTIVE: &[&str] = &["world-delete", "fill", "setblock"];
+/// MCP tools whose result can hold text other people wrote (chat, signs, books, names, MOTDs,
+/// log lines, item names and lore): the MCP server labels it untrusted data (docs/security.md).
+pub const UNTRUSTED: &[&str] = &[
+    "events",
+    "messages",
+    "inventory",
+    "container",
+    "screen",
+    "ui",
+    "entities",
+    "wait-for",
+    "logs",
+    "servers",
+    "book",
+    "friends",
+    "lan",
+];
 /// MCP tools that reach other players or the network (`openWorldHint`): only when the player asks.
 pub const OPEN_WORLD: &[&str] = &["connect", "lan", "friends", "chat", "command"];
 
@@ -379,6 +396,12 @@ pub const COMMANDS: &[Cmd] = &[
     cmd!("screenshot", Session, "screenshot PATH", "write the next rendered frame as a PNG",
         "Relative paths are taken from horizon-ctl's directory. Over MCP the image is returned directly.",
         ["horizon-ctl screenshot view.png"], &[], mcp: true, local: false),
+    cmd!("panorama", Session, "panorama PATH [--size N] [--format cube|equirect]", "write a 360-degree capture of the world, without any GUI, as one equirectangular PNG or six cube-face PNGs",
+        "Draws the six 90-degree cube faces from the player's eye, one a frame over six frames, into a target that is never shown: only the world (sky, terrain, entities), no HUD, hand, open screen, chat, overlay or mod GUI, and the window's own frames are untouched. The faces are read back without waiting for the GPU and written on a worker; the reply comes once the files exist. cube writes PATH_south.png, _west, _north, _east, _up and _down (PATH's .png is dropped first); equirect (the default) writes PATH, four faces wide and two tall (at most 8192x4096) with the player's heading in the middle column. --size is a face's side in pixels, 16 to 4096 (default 1024). Relative paths are taken from horizon-ctl's directory. With --headless it answers as screenshot does.",
+        ["horizon-ctl panorama view.png", "horizon-ctl panorama faces/day.png --size 2048 --format cube"],
+        &[p("path", Ty::Str, "the PNG to write (cube: the name the faces' names are added to)"),
+          flag("size", Ty::Int, "a cube face's side in pixels, 16 to 4096 (default 1024)"),
+          flag("format", Ty::Enum(&["cube", "equirect"]), "equirect: one picture (default); cube: six faces")], mcp: true, local: false),
     // Observe
     cmd!("state", Observe, "state", "player, world, screen and crosshair target in one reply",
         "position, block_pos, eye, yaw, pitch, velocity, on_ground, health, food, saturation, xp, effects, gamemode, dimension, time, weather, the screen or title menu, the held item, what the crosshair points at and whether an action is running.",
@@ -503,7 +526,7 @@ pub const COMMANDS: &[Cmd] = &[
         &[p("slot", Ty::Int, "slot id"), opt("right", Ty::Bool, "right-click"), opt("shift", Ty::Bool, "shift-click")], mcp: true, local: false),
     cmd!("close", Screens, "close", "close the open menu and return to the game", "", ["horizon-ctl close"], &[], mcp: true, local: false),
     cmd!("ui", Screens, "ui", "every widget of the open screen: id, kind, label, bounds, value",
-        "Kinds: button, slider (value 0..1), field, row (worlds, servers, packs, languages), tab (selected), slot (slot-ID, with its stack). Ids come from labels (\"FOV: 70\" is fov, a repeat gets -2) or kind-N without one, and stay put when a value changes. They are slugs of the drawn label, in the client's language: read ui before clicking by id, or pin lang (docs/agent-control.md). Reflects the last drawn frame (frame counts them).",
+        "Kinds: button, slider (value 0..1), field, row (worlds, servers, packs, languages), tab (selected), slot (slot-ID, with its stack). Registered ids such as singleplayer, options, fov and done stay the same in every language; labels remain translated. Other ids fall back to the drawn label (a repeat gets -2) or kind-N without one. Reflects the last drawn frame (frame counts them).",
         ["horizon-ctl ui"], &[], mcp: true, local: false),
     cmd!("click", Screens, "click ID [right|middle] [shift]", "click a widget of ui by its id, as the mouse would",
         "A field takes focus (then type); slot-ID clicks a slot like click-slot. middle presses the middle button (pick block: a creative player clones the stack).",
@@ -807,6 +830,14 @@ pub fn markdown() -> String {
                     args.join("<br>")
                 }
             ));
+        }
+        if group == Group::World {
+            out.push_str(
+                "\n`tp`, `give`, `xp`, `enchant`, `potion`, `effect`, `time`, `summon`, and a writing\n\
+                 `container` require the world's host. To ask a multiplayer server to act, use `command`\n\
+                 with the corresponding server command; the server checks the player's permissions.\n\
+                 Reading `container` as a guest returns the items the client currently knows.\n",
+            );
         }
     }
     out.push_str(

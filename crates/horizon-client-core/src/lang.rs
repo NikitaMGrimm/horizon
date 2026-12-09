@@ -469,10 +469,16 @@ pub fn apply_deprecated(map: &mut HashMap<String, String>, json: &[u8]) {
 /// characters in strings, `=` or `=>` and `;`), which vanilla reads lang files with (expected
 /// from `Language.loadFromJson`, Gson). A file that is not JSON even so adds nothing; a value
 /// that is not a string, number or boolean (`GsonHelper.convertToString`) ends the file there.
+///
+/// Each value then goes through [`supported_formats`], as vanilla's does.
 pub fn read_lang_file(bytes: &[u8], map: &mut HashMap<String, String>) {
     use horizon_world::datafix::json::{Json, parse_lenient};
     if let Ok(entries) = serde_json::from_slice::<HashMap<String, String>>(bytes) {
-        map.extend(entries);
+        map.extend(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key, supported_formats(value))),
+        );
         return;
     }
     let text = String::from_utf8_lossy(bytes);
@@ -489,7 +495,61 @@ pub fn read_lang_file(bytes: &[u8], map: &mut HashMap<String, String>) {
             Json::Bool(b) => b.to_string(),
             Json::Null | Json::Arr(_) | Json::Obj(_) => break,
         };
-        map.insert(String::from_utf16_lossy(&key), value);
+        map.insert(String::from_utf16_lossy(&key), supported_formats(value));
+    }
+}
+
+/// `Language.UNSUPPORTED_FORMAT_PATTERN` (`%(\d+\$)?[\d.]*[df]`) replaced with `%$1s`, which
+/// `Language.loadFromJson` runs on every value it loads: the game's text formatter only takes
+/// `%s`, so a lang file's `%d`, `%5d`, `%.2f` become `%s` and `%1$d` becomes `%1$s`. Matches
+/// don't overlap and the scan goes on after each one, as `Matcher.replaceAll` does (`%%d` is
+/// `%%s`); `\d` is ASCII in Java.
+pub fn supported_formats(text: String) -> String {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| {
+        from + bytes[from..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+    };
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        // `(\d+\$)?`, greedy: taken when digits end in `$`. Without it, `[\d.]*` would stop on
+        // that `$`, which isn't `[df]`, so leaving the group out can't match either.
+        let after_digits = digits(i + 1);
+        let index = (after_digits > i + 1 && bytes.get(after_digits) == Some(&b'$'))
+            .then(|| i + 1..after_digits + 1);
+        let mut end = index.as_ref().map_or(i + 1, |r| r.end);
+        end += bytes[end..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit() || **b == b'.')
+            .count();
+        if !matches!(bytes.get(end), Some(b'd' | b'f')) {
+            i += 1;
+            continue;
+        }
+        let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
+        out.push_str(&text[copied..i]);
+        out.push('%');
+        if let Some(index) = index {
+            out.push_str(&text[index]);
+        }
+        out.push('s');
+        copied = end + 1;
+        i = end + 1;
+    }
+    match out {
+        Some(mut out) => {
+            out.push_str(&text[copied..]);
+            out
+        }
+        None => text,
     }
 }
 
@@ -796,11 +856,8 @@ mod tests {
         assert_eq!(en.get("horizon.options.controller"), Some("Controller"));
         let ru = Language::load(&[&empty], "ru_ru");
         assert_eq!(ru.get("horizon.options.controller"), Some("Геймпад"));
-        // Every bundled string carries both languages: a key added to one file
-        // and forgotten in the other shows as a key name on screen.
-        for key in en.map().keys() {
-            assert!(ru.get(key).is_some(), "{key} has no ru_ru value");
-        }
+        // A key ru_ru.json lacks is no gap on screen: `load` layers en_us under every
+        // language, so it shows the English (#12714). `tools/lang_coverage.py` lists them.
         assert_eq!(en.get("horizon.pages.mods"), Some("Mods"));
         assert_eq!(ru.get("horizon.pages.mods"), Some("Моды"));
         let zh = Language::load(&[&empty], "zh_cn");
@@ -844,6 +901,52 @@ mod tests {
             es_ve.get("horizon.options.on_screen_keyboard"),
             Some("Teclado en pantalla")
         );
+    }
+
+    #[test]
+    fn a_lang_files_number_formats_load_as_string_formats() {
+        // Expected from java.util.regex on Language.UNSUPPORTED_FORMAT_PATTERN, replaceAll("%$1s").
+        let cases = [
+            ("%d", "%s"),
+            ("Stored: %d / %d", "Stored: %s / %s"),
+            ("%1$d of %2$d", "%1$s of %2$s"),
+            ("%.2f AE/t", "%s AE/t"),
+            ("%5d", "%s"),
+            ("%3.1f%%", "%s%%"),
+            ("%%d", "%%s"),
+            ("%1$s and %2$.1f", "%1$s and %2$s"),
+            ("%12$5.2f", "%12$s"),
+            ("%d%d", "%s%s"),
+            ("%1d$", "%s$"),
+            ("Läuft %d%%", "Läuft %s%%"),
+            ("100%", "100%"),
+            ("%1$", "%1$"),
+            ("%x", "%x"),
+            ("%$d", "%$d"),
+            ("%\u{661}d", "%\u{661}d"),
+        ];
+        let strict =
+            serde_json::to_vec(&serde_json::Map::from_iter(cases.iter().enumerate().map(
+                |(i, (from, _))| (format!("test.{i}"), serde_json::Value::from(*from)),
+            )))
+            .unwrap();
+        // The lenient reader's path too: a commented file.
+        let lenient = b"# a mod's text\n{test.lenient: 'Energy: %.1f / %1$d'}".to_vec();
+        let pack = Mem(HashMap::from([
+            ("assets/minecraft/lang/en_us.json".to_owned(), strict),
+            ("assets/horizon/lang/en_us.json".to_owned(), lenient),
+        ]));
+        let en = Language::load_with(&[&pack], "en_us", &[]);
+        for (i, (from, to)) in cases.iter().enumerate() {
+            assert_eq!(en.get(&format!("test.{i}")), Some(*to), "{from}");
+        }
+        assert_eq!(en.get("test.lenient"), Some("Energy: %s / %1$s"));
+        // And the text then fills in its arguments.
+        let ((), missing) = scoped(en, || {
+            assert_eq!(tr("test.1", &[&3, &64]), "Stored: 3 / 64");
+            assert_eq!(tr("test.2", &[&1, &2]), "1 of 2");
+        });
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]
@@ -1030,13 +1133,193 @@ mod tests {
                 return Some("drops the percent sign the English text shows");
             }
         }
-        let stray = value.chars().any(|c| match c {
+        text_problem(english, value).map(|rule| match rule {
+            "control" => "carries a control character its English text lacks",
+            "invisible" => "carries an invisible character its English text lacks",
+            "combining_marks" => "stacks more combining marks than its English text allows",
+            "bidi" => "opens bidi controls it does not close, or more than its English text",
+            "formatting_code" => "has other `§` formatting codes than its English text",
+            "line_break" => "has more line breaks than twice its English text's",
+            "length" => "is longer than its English text allows",
+            _ => "has a longer unbroken run than its English text allows",
+        })
+    }
+
+    /// At most this many times the English length in characters, or the English length plus
+    /// `LENGTH_SLACK`, whichever is more; the longest run without a break is `MAX_RUN`, and the
+    /// most combining marks in a row `MAX_MARKS`, unless English has more. The same as
+    /// `tools/lang_coverage.py`.
+    const LENGTH_FACTOR: usize = 4;
+    const LENGTH_SLACK: usize = 80;
+    const MAX_RUN: usize = 60;
+    const MAX_MARKS: usize = 4;
+
+    fn is_invisible(c: char) -> bool {
+        matches!(c,
+            '\u{200b}' | '\u{2060}' | '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{ad}' | '\u{34f}'
+            | '\u{180e}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{fdd0}'..='\u{fdef}'
+            | '\u{e000}'..='\u{f8ff}'
+            | '\u{f0000}'..='\u{ffffd}'
+            | '\u{100000}'..='\u{10fffd}')
+            || ((c as u32) & 0xfffe) == 0xfffe
+    }
+    fn is_variation_selector(c: char) -> bool {
+        matches!(c,
+            '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}' | '\u{180b}'..='\u{180d}' | '\u{180f}')
+    }
+    /// One of the sorted, disjoint range lists of `tools/lang_unicode_tables.json`, which
+    /// `tools/gen_lang_unicode_tables.py` writes from the Unicode Character Database and
+    /// `tools/lang_coverage.py` reads too: std has no general category or script.
+    fn in_table(name: &str, c: char) -> bool {
+        type Tables = HashMap<String, Vec<(u32, u32)>>;
+        static TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+        let tables = TABLES.get_or_init(|| {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tools/lang_unicode_tables.json"
+            );
+            let body: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            ["spaceless", "combining", "transparent"]
+                .into_iter()
+                .map(|key| {
+                    let ranges = serde_json::from_value(body[key].clone()).unwrap();
+                    (key.to_owned(), ranges)
+                })
+                .collect()
+        });
+        let ranges = &tables[name];
+        let at = ranges.partition_point(|&(_, high)| high < c as u32);
+        ranges.get(at).is_some_and(|&(low, _)| low <= c as u32)
+    }
+    /// The legacy codes in `text` in order, ASCII ones lowercased: a `§` takes the character
+    /// after it, whatever it is, and neither is drawn (`Text::resolve_legacy`); a `§` at the end
+    /// is a code of its own.
+    fn formatting_codes(text: &str) -> Vec<Option<char>> {
+        let mut found = Vec::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '§' {
+                found.push(chars.next().map(|code| code.to_ascii_lowercase()));
+            }
+        }
+        found
+    }
+    /// The most characters one token holds that the game's wrapper cannot break inside: a token
+    /// is what lies between spaces and line breaks (`Font::split_lines` breaks there only), and
+    /// letters of a script written without spaces do not count, since a line of them is cut
+    /// where it overflows.
+    fn longest_run(text: &str) -> usize {
+        text.split(['\n', ' '])
+            .map(|token| token.chars().filter(|&c| !in_table("spaceless", c)).count())
+            .max()
+            .unwrap_or(0)
+    }
+    /// The most combining marks in a row; a transparent character between them (a joiner, a
+    /// direction mark, an emoji modifier) neither counts nor ends the row.
+    fn most_marks(text: &str) -> usize {
+        let (mut most, mut current) = (0, 0);
+        for c in text.chars().filter(|&c| !in_table("transparent", c)) {
+            current = if in_table("combining", c) {
+                current + 1
+            } else {
+                0
+            };
+            most = most.max(current);
+        }
+        most
+    }
+    /// Every bidi embedding, override and isolate `text` opens it closes, nested, and no more of
+    /// each than English opens.
+    fn bidi_balanced(english: &str, text: &str) -> bool {
+        let embedding = |c: char| matches!(c, '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}');
+        let isolate = |c: char| matches!(c, '\u{2066}'..='\u{2068}');
+        let count = |s: &str, c: char| s.chars().filter(|&x| x == c).count();
+        if text
+            .chars()
+            .filter(|&c| embedding(c) || isolate(c))
+            .any(|c| count(text, c) > count(english, c))
+        {
+            return false;
+        }
+        let mut open = Vec::new();
+        for c in text.chars() {
+            if embedding(c) || isolate(c) {
+                open.push(c);
+            } else if c == '\u{202c}' || c == '\u{2069}' {
+                let closes: fn(char) -> bool = if c == '\u{202c}' { embedding } else { isolate };
+                if !open.pop().is_some_and(closes) {
+                    return false;
+                }
+            }
+        }
+        open.is_empty()
+    }
+    /// The first rule `text`, a translation of `english`, breaks, by its name in
+    /// `tests/fixtures/translation_text_rules.json`: what it may carry beyond its placeholders.
+    fn text_problem(english: &str, text: &str) -> Option<&'static str> {
+        let stray = text.chars().any(|c| match c {
             '\n' => false,
             '\t' => !english.contains('\t'),
             c if is_bidi_control(c) => !english.contains(c),
             c => c.is_control(),
         });
-        stray.then_some("carries a control character its English text lacks")
+        if stray {
+            return Some("control");
+        }
+        let mut previous: Option<char> = None;
+        for c in text.chars() {
+            if is_invisible(c) && !english.contains(c)
+                || is_variation_selector(c)
+                    && previous.is_none_or(|p| p.is_whitespace() || is_variation_selector(p))
+            {
+                return Some("invisible");
+            }
+            previous = Some(c);
+        }
+        if most_marks(text) > MAX_MARKS.max(most_marks(english)) {
+            return Some("combining_marks");
+        }
+        if !bidi_balanced(english, text) {
+            return Some("bidi");
+        }
+        if formatting_codes(text) != formatting_codes(english) {
+            return Some("formatting_code");
+        }
+        let breaks = |s: &str| s.matches('\n').count();
+        if breaks(text) > 2 * breaks(english) {
+            return Some("line_break");
+        }
+        let length = english.chars().count();
+        if text.chars().count() > (LENGTH_FACTOR * length).max(length + LENGTH_SLACK) {
+            return Some("length");
+        }
+        (longest_run(text) > MAX_RUN.max(longest_run(english))).then_some("unbroken_run")
+    }
+
+    #[test]
+    fn translated_text_keeps_what_its_english_allows() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/translation_text_rules.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let (english, text) = (
+                case["english"].as_str().unwrap(),
+                case["text"].as_str().unwrap(),
+            );
+            assert_eq!(
+                text_problem(english, text),
+                case["rule"].as_str(),
+                "{}",
+                case["case"]
+            );
+        }
     }
 
     #[test]
@@ -1046,7 +1329,7 @@ mod tests {
         assert_eq!(problem("%2$s, %1$s", "%s and %s"), None);
         assert_eq!(problem("50% off %s, %%", "%s"), None);
         assert_eq!(problem("50 % de %s", "50%% off %s"), None);
-        assert_eq!(problem("line\nnext", "line"), None);
+        assert_eq!(problem("line\nnext", "one\ntwo"), None);
         assert_eq!(problem("a\u{2067}b\u{2069}", "\u{2067}x\u{2069}"), None);
         for (value, english) in [
             ("%s %q", "%s %s"),

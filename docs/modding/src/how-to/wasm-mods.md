@@ -18,6 +18,54 @@ calls wait without this bound. Same-thread reentry shares the enclosing call's
 remaining deadline. A contended prepared release invalidates the token
 immediately and runs the guest cleanup on the next call into that mod.
 
+## Smoke-test a local first-person body
+
+In a client-side mod scaffold, replace `src/lib.rs` with this nonblocking listener.
+Use the SDK for the game under test. The same source registers natively or in Wasm.
+
+```rust,ignore
+use mod_api::{ClientHost, FirstPersonBodyLayer, Hooks, HumanoidPart, RenderFirstPersonBodyEvent};
+
+#[derive(Default)]
+pub struct Mod;
+
+#[mod_api::horizon_mod]
+impl Hooks for Mod {
+    fn render_first_person_body(&self, _: &dyn ClientHost, event: &mut RenderFirstPersonBodyEvent<'_>) {
+        let (sin, cos) = event.player.yaw.to_radians().sin_cos();
+        event.body.show = true;
+        // World axes: east, up, south. Move back from the view without moving the camera.
+        event.body.offset = [0.22 * sin, 0.0, -0.22 * cos];
+        for part in [HumanoidPart::Head, HumanoidPart::LeftArm, HumanoidPart::RightArm] {
+            event.body.hidden.hide(part);
+        }
+        for layer in [
+            FirstPersonBodyLayer::Helmet,
+            FirstPersonBodyLayer::HeadItem,
+            FirstPersonBodyLayer::Ears,
+            FirstPersonBodyLayer::Cosmetics,
+            FirstPersonBodyLayer::HeldItems,
+            FirstPersonBodyLayer::StuckItems,
+            FirstPersonBodyLayer::Elytra,
+            FirstPersonBodyLayer::CustomLayers,
+        ] {
+            event.body.hide_layer(layer);
+        }
+    }
+}
+```
+
+Build and install with `cargo horizon-mod build --wasm` as below. In a disposable
+creative world, wear brightly dyed leggings and a helmet. Empty your main hand,
+stand still and look steeply down. The local legs and leggings should appear in
+first person, with neither head nor helmet clipping into the view. Crouch, then
+look down while seated in a boat: the body keeps the normal crouch and seat poses.
+The callback can use `event.player.living` and `event.riding` to change its offset
+in those poses. Test with an item in hand: only the separate hand pass draws it.
+Cycle F5 to both third-person views and compare against a run without the mod:
+the full model and helmet should be unchanged there, and the legs should be
+absent in plain first person without the mod.
+
 ## Owned values and `Wire`
 
 Native and wasm use the same owned-value encoding. Choose which of your own
@@ -72,7 +120,7 @@ from the commit in your `[package.metadata.horizon] sdk`, then rebuild the mod a
 mod it depends on. An existing `.hmod` keeps its old imports until it's rebuilt:
 
 ```sh
-cargo install --locked --git https://github.com/horizon-rust/horizon --rev <sdk commit> cargo-horizon-mod
+cargo install --locked --git https://gitlab.com/horizon-rust/horizon --rev <sdk commit> cargo-horizon-mod
 ```
 
 A mod carries native code or wasm code, not both. A wasm mod has no `[native]` table.
@@ -93,7 +141,7 @@ transport changed between the 2026-11-18 Nightly (`dd67b76`) and the 2026-11-19 
 on the 2026-11-20 game, and players of the 18 November Nightly needed a build of their own.
 
 `mod.wasm` is a build output and stays out of Git, so in the
-[horizon-mods](https://github.com/horizon-rust/horizon-mods) registry a wasm mod's source sits under
+[horizon-mods](https://gitlab.com/horizon-rust/horizon-mods) registry a wasm mod's source sits under
 `native/` beside the native mods. Its `horizon-mod.toml` has a `[wasm]` table and no `[native]` one,
 and its registry entry's kind is `mod`, not `native-mod`.
 

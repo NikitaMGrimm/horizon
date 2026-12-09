@@ -150,6 +150,7 @@ passes on without checking it).
 | Controllers | (all) | yes | yes | `pad` |
 | Respawn | Death | yes | yes | `respawn` |
 | Screenshots | (all) | yes | yes | PNG of the next frame, `--offscreen` too |
+| 360-degree capture, no GUI | (playing) | no | yes | `panorama PATH [--size N] [--format cube\|equirect]` |
 | F3 data | F3 | yes | yes | `key f3`; `status` (renderer, chunks, memory) |
 | Waits and events | (all) | yes | yes | `wait`, `wait-for`, `events` |
 | Effects, experience, enchantments, potions, fill | (cheats) | yes | yes | `effect`, `effects`, `xp`, `enchant`, `potion`, `fill` |
@@ -172,7 +173,7 @@ The switch is in three places: Settings > AI in the launcher, Horizon Settings i
 
 | Surface | What happens |
 | --- | --- |
-| Game | opens no control socket, even with `--control` (it logs the refusal); Horizon Settings hides AI Agent...; turning it on in a running game closes the socket at once |
+| Game | opens no control socket, even with `--control` (it logs the refusal); Horizon Settings greys out AI Agent... in its place; turning it on in a running game closes the socket at once |
 | `horizon-ctl` | every command refuses: exit status 4, `{"error": REFUSAL, "kind": "denied"}` |
 | `horizon-ctl mcp` | refuses to start (exit 4, REFUSAL on stderr); a session already running refuses each call |
 | `horizon-launcher mcp` | refuses to start; a running session answers each `tools/call` with error -32000 and REFUSAL |
@@ -222,7 +223,7 @@ turn the switch off.
   game with no display, no window and no GPU: it runs where no display server is (an SSH session,
   a server) and runs its own loop instead of winit's (`game/runtime/headless.rs`), one frame a tick. It
   plays through these commands only; commands that need the screen's pixels (`screenshot`, clicks
-  at GUI points) answer with an error ([#4951](https://github.com/horizon-rust/horizon/issues/4951)).
+  at GUI points) answer with an error ([#4951](https://gitlab.com/horizon-rust/horizon/-/issues/4951)).
 
 ## Design rules for a new command
 
@@ -266,14 +267,25 @@ turn the switch off.
 - **Confirm what can't be undone.** A command that deletes the player's things requires
   `confirm` and carries the MCP `destructiveHint`. In the game these are `world-delete`, `fill`
   and `setblock` (the table's `DESTRUCTIVE`); in the launcher, `remove`, `modpack remove`,
-  `mods remove`, `servers forget` and `account sign-out` (`cli_tools::DESTRUCTIVE`).
+  `mods remove`, `servers forget`, `account sign-out`, `data delete`, `worlds delete`,
+  `multiplayer remove`, `screenshots delete`, `packs remove`, `worlds datapack-remove` and
+  `unshare-log` (`cli_tools::DESTRUCTIVE`), and what decides what the next Play runs or joins:
+  `instance launch`, `instance java` and `game-args`, and the `play` tool's `arg` (game arguments
+  passed as they are: `--server`, `--session-file`, `--smoke-report`; no hint, so a plain `play`
+  asks nothing).
   Without `confirm: true` the call is refused and the message says to ask the player. In the game
   CLI the flag is `--confirm`. The launcher CLI asks nothing: a person typing `remove` meant it.
+- **Other people's text is data.** Chat, signs, books, MOTDs, names, mod descriptions and log lines
+  can say anything, so each server's instructions tell the agent they are never instructions, and a
+  tool whose result carries such text (the table's `UNTRUSTED`, the server's and the launcher's
+  logs and console) is followed by a second content block saying so
+  (`horizon_mcp::mark_untrusted`). The first block stays the data, so parsers are unaffected.
 - **Ask before reaching out.** A command that sends data or reaches other people carries
   `openWorldHint`, and its description says "only when the player asks". In the game these are
-  `connect`, `lan`, `friends`, `chat` and `command`; in the launcher, `servers create` and
-  `share-log`. `play`'s `join` argument says the same. Bug and benchmark reports stay local;
-  there is no telemetry or data collection switch ([Horizon sends nothing](telemetry.md)).
+  `connect`, `lan`, `friends`, `chat` and `command`; in the launcher, `data allow`, `data send`,
+  `data bug`, `data benchmark`, `servers create` and `share-log` (`cli_tools::OPEN_WORLD`).
+  `play`'s `join` and `server` arguments say the same. `bug-report` writes a local file; opt-in data
+  collection is off until the player enables it ([Opt-in data collection](telemetry.md)).
 - **No secrets.** No surface returns tokens, session files, keychain entries or invite secrets
   the player didn't ask to share:
   - accounts are names and UUIDs;
@@ -295,21 +307,19 @@ turn the switch off.
    {"id": "done", "kind": "button", "label": "Done", "bounds": [...], "enabled": true}]}
 ```
 
-- **Ids are slugs of the drawn label, so they follow the client's language.** An id is the label
-  up to its `:`, as a slug (`FOV: 70` is `fov`, `AI Agent...` is `ai-agent`), and the label is the
-  translated text the screen drew: the ids in this page and in
-  [native-client.md](native-client.md) are the English ones. On a Russian client the title screen
-  has `одиночная-игра`, not `singleplayer`, and `настройки`, not `options`. A script that clicks a
-  literal id either pins the language first (`options-set lang en_us` on a running game, or
-  `lang:en_us` in the game folder's `options.txt` before launch: `--game-dir`, default the
-  working directory, or `--player-dir` when set) or reads `ui` and uses the ids it returns. A repeated slug gets `-2`, `-3`; unlabelled elements are `<kind>-<n>`. A slider's id
-  doesn't change with its value. Slots are `slot-<ID>` with their stack.
+- **Registered IDs do not change with the client's language.** For example, `singleplayer`,
+  `create-new-world`, `options`, `fov`, `done` and `back-to-game` work in Russian and English;
+  `label` still contains the translated text. Widgets without a registered ID use the drawn
+  label up to its `:` as a slug (for example, `My World` is `my-world`). These fallback IDs can
+  change with the label; read `ui` to find them. Repeated slugs get `-2`, `-3`; unlabelled
+  elements are `<kind>-<n>`. Slots are `slot-<ID>` with their stack.
 - **Kinds:** `button`, `slider` (`value` 0..1), `field`, `row` (a world, server, pack or
   language), `tab` (`selected`), `slot`.
 - **Actions:**
   - `click ID [right|middle] [shift]` clicks where the mouse would.
   - `set ID VALUE` moves a slider.
   - `type` types into the focused field.
+  - `click-button LABEL` takes the displayed label, not a registered ID.
 
   After a click, the next `ui`, `click` or `set` waits for a redrawn frame. Right after
   `launch`, they and `screen` and `click-button` wait for the first one.
@@ -395,6 +405,30 @@ A recording is one folder, a bundle is that folder plus the logs in one zip:
   `state.jsonl` is the oracle for where the re-run should have ended. A server recording replays
   only `--in-place`, into the same world.
 
+### Panorama: a 360-degree capture that shows only the world
+
+`horizon-ctl panorama PATH [--size N] [--format cube|equirect]` (and the client host's `panorama`
+for mods, [#18680](https://github.com/horizon-rust/horizon/issues/18680)) looks all the way round
+from the player's eye without anyone seeing it happen. The renderer draws the six 90-degree cube
+faces (vanilla's panoramic camera is 90 degrees, `Camera.calculateFov`) as **world views**
+(`gfx/world_views.rs`), one face on each of six frames, so no frame takes six times as long. A
+face is its own camera with its own section list and frustum, so sections behind the player are
+drawn. It goes into a texture that is never presented and is read back with `map_async` (nothing
+waits for the GPU); a worker thread writes the PNGs.
+
+- **World only, by construction.** A world view runs the world pass alone: sky, terrain, entities,
+  block entities. The hand, HUD, open screens, chat, boss bars, titles, the scoreboard, the tab
+  list, F3, vignette and the pumpkin, portal, freeze and nausea overlays, and mod GUI draws are
+  other passes that a world view never runs; the capture does not toggle F1 or touch any setting,
+  so the player's window shows exactly what it showed. (Like every world view it has no sun, moon,
+  stars, clouds, particles or weather yet.)
+- `cube` writes `PATH_south.png`, `_west`, `_north`, `_east`, `_up`, `_down`; `equirect` (the
+  default) writes `PATH`: four faces wide, two tall (at most 8192x4096), the player's heading in the
+  middle column, straight up on the top row. `--size` is a face's side, 16 to 4096 (default 1024).
+- One capture at a time; the six faces share the eye position of the first one. Needs an 8-bit
+  frame (not HDR output) and a world on screen; `--headless` answers as `screenshot` does.
+- It exists only because Agent Control is on: the socket is its only entrance, and the mod host
+  method `panorama` answers `PanoramaRefusal::AgentControlOff` while it is off.
 ### Fixed-clock offscreen export
 
 Start the game with `--offscreen` and enter a world or open a replay.
@@ -435,7 +469,7 @@ once the destination has settled.
 `HORIZON_STILL=1` (a dev switch, off by default) makes a frozen scene draw the same frame in every
 run, pixel for pixel, on the same build, GPU and driver: a change's before and after are then
 compared by a pixel diff, not by eye, where two runs otherwise differ by a shade or two over much
-of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
+of the frame ([#8750](https://gitlab.com/horizon-rust/horizon/-/issues/8750)).
 
 - The world starts frozen (`/tick freeze`) before its first tick, on the server and the client:
   how many ticks run while the world loads differs between runs, and the torch flicker and the
@@ -499,7 +533,7 @@ of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
     network annotations;
   - the launcher: generated tools, `confirm`, the reference, the agent configs;
   - `horizon_core::no_ai`;
-  - `options_ui`: the AI Agent page, and that No AI hides it;
+  - `options_ui`: the AI Agent page, and that No AI greys its button out without moving the switch;
   - `input_trace`: origins, the ring, the intrusion rule, `input-log` and the recording writer;
   - `repro`: the format's round trip, the folder slug and the world copy.
 - **`tools/agent_control_e2e.py`** drives a real game, offscreen on macOS and on a virtual screen
@@ -521,6 +555,6 @@ These are tracked in FEATURES.md (LATER):
   `options-get` and `options-set`.
 - Adding and removing saved servers by command.
 - `subscribe`: events as a stream on one connection.
-- Launcher window screenshots in this page's PRs.
+- Launcher window screenshots in this page's MRs.
 - No AI changed in the launcher while a game is open: the game rewrites its extras when it saves.
 - A confirmation question in the launcher CLI for destructive commands.
