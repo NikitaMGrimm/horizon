@@ -279,6 +279,28 @@ impl SettingSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{Reader, Writer};
+
+    /// The exact bytes of a four-field `SettingSpec` as an old SDK sends it
+    /// (`toggle("on", "first.on", true)`): key, label, no tooltip, kind
+    /// Toggle with default true. Adding new Wire types must not change how an
+    /// existing one encodes, so an old mod's payload still decodes.
+    const OLD_SETTING_SPEC_BYTES: &[u8] = &[
+        2, 0, 0, 0, 111, 110, 8, 0, 0, 0, 102, 105, 114, 115, 116, 46, 111, 110, 0, 0, 0, 0, 0,
+        1,
+    ];
+
+    #[test]
+    fn an_old_sdk_payload_still_decodes() {
+        let mut input = Reader::new(OLD_SETTING_SPEC_BYTES);
+        assert_eq!(
+            input.take::<SettingSpec>().unwrap(),
+            SettingSpec::toggle("on", "first.on", true)
+        );
+        let mut out = Writer::new();
+        out.put(&SettingSpec::toggle("on", "first.on", true));
+        assert_eq!(out.bytes(), OLD_SETTING_SPEC_BYTES);
+    }
 
     #[test]
     fn a_setting_that_cannot_work_is_refused_with_its_reason() {
