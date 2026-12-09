@@ -105,6 +105,37 @@ fn a_nightly_is_the_listed_sdk_that_says_it_is_that_nightly() {
     );
 }
 
+#[test]
+fn a_nightly_can_pin_the_same_unlabelled_index_as_its_sdk() {
+    let base = tempfile::tempdir().unwrap();
+    let twin = "0123456000000000000000000000000000000000";
+    release_in(base.path(), BUILD, None);
+    release_in(base.path(), twin, None);
+    let nightly = "nightly-2026-12-06-0123456";
+    let nightly_folder = base.path().join(nightly);
+    fs::create_dir(&nightly_folder).unwrap();
+    let sdk_tag = format!("sdk-{BUILD}");
+    let twin_tag = format!("sdk-{twin}");
+    let nightly_index = nightly_folder.join(sdk::INDEX);
+    fs::copy(base.path().join(&sdk_tag).join(sdk::INDEX), &nightly_index).unwrap();
+    let tags = [nightly, &sdk_tag, &twin_tag];
+    let source = Base::Folder(base.path().to_owned());
+    let mut trust = Trust {
+        keys: Vec::new(),
+        kept_keys: Vec::new(),
+        list: Some(listing(base.path(), &tags)),
+    };
+    assert_eq!(resolve(&source, &trust, "nightly").unwrap(), BUILD);
+
+    fs::remove_file(nightly_index).unwrap();
+    trust.list = Some(listing(base.path(), &tags));
+    let error = resolve(&source, &trust, "nightly").unwrap_err();
+    assert!(
+        error.contains("has no SDK in Horizon's releases list"),
+        "{error}"
+    );
+}
+
 /// Serves `roots[i]`'s files as `http://127.0.0.1:<port>/<i>/<path>`: the port.
 fn serve(roots: Vec<PathBuf>) -> u16 {
     serve_then(roots, Box::new(|| {}))

@@ -248,7 +248,7 @@ pub(crate) fn resolve(base: &Base, trust: &Trust, text: &str) -> Result<String, 
 
 /// The SDK of the newest Nightly `list` offers named `text` (`nightly`, or `nightly-<date>` for
 /// that day's). A Nightly's tag names its commit by 7 digits only, so its SDK is the listed one
-/// whose build starts with them and whose pinned `sdk.json` says it is that day's Nightly.
+/// whose build starts with them and whose pinned `sdk.json` identifies that Nightly.
 fn listed_nightly(hosts: &[Host], list: &Releases, text: &str) -> Result<String, String> {
     let nightly = list
         .tags
@@ -260,6 +260,7 @@ fn listed_nightly(hosts: &[Host], list: &Releases, text: &str) -> Result<String,
         .max_by_key(|t| &t.tag[8..18])
         .ok_or_else(|| format!("Horizon's releases list offers no Nightly {text}"))?;
     let (name, commit) = (&nightly.tag[..18], &nightly.tag[19..]);
+    let nightly_pin = nightly.file(sdk::INDEX);
     let found: Vec<&str> = list
         .tags
         .iter()
@@ -267,11 +268,17 @@ fn listed_nightly(hosts: &[Host], list: &Releases, text: &str) -> Result<String,
         .filter(|(t, build)| {
             horizon_mod_package::manifest::revision(build)
                 && build.starts_with(commit)
-                && first(hosts, |host| {
-                    let pin = t.file(sdk::INDEX).ok_or("no sdk.json pin")?;
-                    Index::read(&host.read_pinned(&t.tag, pin)?, build).map_err(|e| e.to_string())
+                && t.file(sdk::INDEX).is_some_and(|pin| {
+                    first(hosts, |host| {
+                        Index::read(&host.read_pinned(&t.tag, pin)?, build)
+                            .map_err(|e| e.to_string())
+                    })
+                    .is_ok_and(|index| match index.build.nightly.as_deref() {
+                        Some(declared) => declared == name,
+                        // Older SDKs omit the label. The two entries can still pin the exact same index.
+                        None => nightly_pin == Some(pin),
+                    })
                 })
-                .is_ok_and(|index| index.build.nightly.as_deref() == Some(name))
         })
         .map(|(_, build)| build)
         .collect();
