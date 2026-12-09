@@ -2,10 +2,7 @@
 //! the side that ran it knows the connection's encryption key (the same exchange as the game's
 //! lan/conn.rs, without a connection to the account service's other endpoints).
 
-use super::wire::{
-    Connection, KeyExchange, KeySide, OPTION_ENCRYPTION, login, offline_uuid, public_key_from_der,
-    random_bytes, translated_json,
-};
+use super::wire::{Connection, KeyExchange, login, offline_uuid, translated_json};
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -65,37 +62,9 @@ pub fn profile(
             properties: Vec::new(),
         }));
     };
-    let mut salt_bytes = [0u8; 8];
-    random_bytes(&mut salt_bytes).map_err(e)?;
-    let salt = i64::from_be_bytes(salt_bytes);
-    c.send(
-        &login::Clientbound::Key(login::Key {
-            salt,
-            server_id: "server".into(),
-            public_key: keys.public_der.clone(),
-            should_authenticate: true,
-        })
-        .encode(),
-    )
-    .map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    let (client_key_der, signature) = match login::Serverbound::decode(id, &payload).map_err(e)? {
-        login::Serverbound::Key(k) => (k.client_key, k.signature),
-        _ => return Err("Unexpected packet during login".into()),
-    };
-    let client_key = public_key_from_der(&client_key_der).map_err(|_| "Protocol error")?;
-    let shared = keys.key.agree(&client_key).map_err(|_| "Protocol error")?;
-    let (session, integrity) = super::wire::verify_client_key(
-        &shared,
-        salt,
-        "server",
-        &keys.public_der,
-        name,
-        &client_key_der,
-        signature,
-    )
-    .map_err(|_| "Protocol error")?;
-    let digest = session.authentication_digest();
+    let session = super::wire::login_server::key_exchange(c, &keys.key, &keys.public_der, name)
+        .map_err(|_| "Protocol error")?;
+    let digest = session.keys.authentication_digest();
     // Vanilla verifies the signature and runs `hasJoinedServer` before sending
     // `ApplyOptions`: a refused login goes out unencrypted.
     let profile = match has_joined(name, &digest) {
@@ -113,24 +82,7 @@ pub fn profile(
             )));
         }
     };
-    c.send(
-        &login::Clientbound::ApplyOptions(login::ApplyOptions {
-            options: OPTION_ENCRYPTION,
-        })
-        .encode(),
-    )
-    .map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    match login::Serverbound::decode(id, &payload).map_err(e)? {
-        login::Serverbound::OptionsApplied(_) => {}
-        _ => return Err("Unexpected packet during login".into()),
-    }
-    let (inbound, outbound) = session.stream_keys(KeySide::A);
-    let (server_to_client, client_to_server) = session.iv_pair(&integrity);
-    c.enable_encryption_keys(
-        (&inbound, &client_to_server),
-        (&outbound, &server_to_client),
-    );
+    super::wire::login_server::apply_encryption(c, &session).map_err(e)?;
     Ok(Ok(profile))
 }
 

@@ -180,6 +180,12 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
         let (id, payload) = c.recv()?;
         seen.lock().unwrap().config.push((id, payload));
         if id == ids::configuration::serverbound::FINISH_CONFIGURATION {
+            // A second LoginAcknowledged reads as FinishConfiguration here: the
+            // client's brand and information must come first.
+            assert!(
+                seen.lock().unwrap().config.len() > 1,
+                "FinishConfiguration arrived before any configuration packet"
+            );
             break;
         }
     }

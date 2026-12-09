@@ -19,8 +19,8 @@ use horizon_protocol::{
     buf::Codec,
     connection::{ConnReader, Connection, Counters},
     crypto::{
-        KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, Side,
-        generate_secret, offline_uuid, public_key_from_der, server_hash,
+        KeyExchange, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, Side, generate_secret,
+        offline_uuid, public_key_from_der, server_hash,
     },
     packets::{Empty, configuration as cfg, handshake, login, play},
     registry::Dynamic,
@@ -1086,36 +1086,20 @@ fn apply_connection_options(
     response: &[u8],
     lang: &Language,
 ) -> Result<(), Reason> {
-    let threshold = || {
-        pending_compression.ok_or_else(|| {
-            Reason::plain("Protocol error: compression was enabled without a threshold")
-        })
-    };
-    let encryption = if options & OPTION_ENCRYPTION != 0 {
-        Some(pending_keys.take().ok_or_else(|| {
-            Reason::plain("Protocol error: encryption was enabled before the key exchange")
-        })?)
+    let keys = if options & OPTION_ENCRYPTION != 0 {
+        pending_keys.take()
     } else {
         None
     };
-    if options & OPTION_COMPRESSION != 0 {
-        c.set_compression_inbound(threshold()?);
-    }
-    if let Some((keys, digest)) = &encryption {
-        let (inbound, _) = keys.stream_keys(Side::B);
-        let (server_to_client, _) = keys.iv_pair(digest);
-        c.enable_inbound_encryption(&inbound, &server_to_client);
-    }
-    c.send(response).map_err(|e| connection_lost(e, lang))?;
-    if options & OPTION_COMPRESSION != 0 {
-        c.set_compression_outbound(threshold()?);
-    }
-    if let Some((keys, digest)) = &encryption {
-        let (_, outbound) = keys.stream_keys(Side::B);
-        let (_, client_to_server) = keys.iv_pair(digest);
-        c.enable_outbound_encryption(&outbound, &client_to_server);
-    }
-    Ok(())
+    horizon_protocol::login_server::apply_connection_options(
+        c,
+        options,
+        *pending_compression,
+        keys.as_ref().map(|(keys, digest)| (keys, digest)),
+        Side::B,
+        response,
+    )
+    .map_err(|e| connection_lost(e, lang))
 }
 
 fn connection_lost(e: horizon_protocol::Error, lang: &Language) -> Reason {

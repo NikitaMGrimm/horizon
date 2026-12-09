@@ -20,10 +20,7 @@ use crate::text::Text;
 use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnWriter, Connection, Counters},
-    crypto::{
-        OPTION_COMPRESSION, OPTION_ENCRYPTION, Side as KeySide, offline_uuid, public_key_from_der,
-        uuid_string,
-    },
+    crypto::{OPTION_COMPRESSION, offline_uuid, uuid_string},
     packets::{
         Empty,
         configuration::{self as cfg, ClientInformation, KnownPack},
@@ -1088,42 +1085,11 @@ fn authenticate(
     user: &str,
 ) -> Result<Result<(u128, Vec<login::Property>), String>, String> {
     let e = |e: horizon_protocol::Error| e.to_string();
-    let mut salt_bytes = [0u8; 8];
-    horizon_protocol::crypto::random_bytes(&mut salt_bytes).map_err(e)?;
-    let salt = i64::from_be_bytes(salt_bytes);
-    c.send(
-        &login::Clientbound::Key(login::Key {
-            salt,
-            server_id: "server".into(),
-            public_key: online.public_der.clone(),
-            should_authenticate: true,
-        })
-        .encode(),
-    )
-    .map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    let (client_key_der, signature) = match login::Serverbound::decode(id, &payload).map_err(e)? {
-        login::Serverbound::Key(k) => (k.client_key, k.signature),
-        _ => return Err("Unexpected packet during login".into()),
-    };
-    let protocol_error = || "Protocol error".to_owned();
-    let client_key = public_key_from_der(&client_key_der).map_err(|_| protocol_error())?;
-    let shared_secret = online
-        .key
-        .agree(&client_key)
-        .map_err(|_| protocol_error())?;
-    let (keys, integrity) = horizon_protocol::crypto::verify_client_key(
-        &shared_secret,
-        salt,
-        "server",
-        &online.public_der,
-        name,
-        &client_key_der,
-        signature,
-    )
-    .map_err(|_| protocol_error())?;
+    let session =
+        horizon_protocol::login_server::key_exchange(c, &online.key, &online.public_der, name)
+            .map_err(|_| "Protocol error".to_owned())?;
     // ServerboundKeyPacket: the client proved it derived the same session keys.
-    let digest = keys.authentication_digest();
+    let digest = session.keys.authentication_digest();
     let thread = format!(
         "User Authenticator #{}",
         AUTHENTICATORS.fetch_add(1, Ordering::Relaxed) + 1
@@ -1174,24 +1140,7 @@ fn authenticate(
         }
     };
     // The encryption switch is acknowledged before either side uses it.
-    c.send(
-        &login::Clientbound::ApplyOptions(login::ApplyOptions {
-            options: OPTION_ENCRYPTION,
-        })
-        .encode(),
-    )
-    .map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    match login::Serverbound::decode(id, &payload).map_err(e)? {
-        login::Serverbound::OptionsApplied(_) => {}
-        _ => return Err("Unexpected packet during login".into()),
-    }
-    let (inbound, outbound) = keys.stream_keys(KeySide::A);
-    let (server_to_client, client_to_server) = keys.iv_pair(&integrity);
-    c.enable_encryption_keys(
-        (&inbound, &client_to_server),
-        (&outbound, &server_to_client),
-    );
+    horizon_protocol::login_server::apply_encryption(c, &session).map_err(e)?;
     Ok(Ok((profile.uuid, profile.properties)))
 }
 
