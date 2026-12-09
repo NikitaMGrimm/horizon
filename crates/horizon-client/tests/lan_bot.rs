@@ -1109,6 +1109,7 @@ fn guests_see_each_other_and_the_world_entities() {
         spectator: false,
         watching: false,
         hidden: None,
+        tracking_range: None,
     };
     let first = thread::spawn(move || {
         let mut bot = connect(port, "Alex", false)?;
@@ -2145,7 +2146,9 @@ fn a_26_2_client_joins_only_a_server_that_accepts_older_clients() {
                     | cb::ENTITY_POSITION_SYNC
                     | cb::ANIMATE
                     // Its tag displays are 26.2's bare tag ids.
-                    | cb::RECIPE_BOOK_ADD => continue,
+                    | cb::RECIPE_BOOK_ADD
+                    // Its display icons are 26.2 items.
+                    | cb::UPDATE_ADVANCEMENTS => continue,
                     _ => {}
                 }
             }
@@ -2261,6 +2264,7 @@ fn a_26_2_clients_walk_dig_swing_and_teleport_confirmations_read_as_26_3s() {
                         | cb::ENTITY_POSITION_SYNC
                         | cb::ANIMATE
                         | cb::RECIPE_BOOK_ADD
+                        | cb::UPDATE_ADVANCEMENTS
                 ) {
                     continue;
                 }
