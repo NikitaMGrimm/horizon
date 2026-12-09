@@ -4,11 +4,8 @@ pub use horizon_platform::protocol::{
     Error, PROTOCOL_VERSION,
     buf::{Reader, Writer, write_varint},
     connection::{Closer, ConnReader, ConnWriter, Connection},
-    crypto::{
-        KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Side as KeySide, offline_uuid,
-        public_key_from_der, random_bytes, verify_client_key,
-    },
-    ids,
+    crypto::{KeyExchange, OPTION_COMPRESSION, offline_uuid},
+    ids, login_server,
     packets::{Empty, handshake, login, status},
 };
 

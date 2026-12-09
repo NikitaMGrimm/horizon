@@ -13,94 +13,70 @@ use crate::{
     buf::{Reader, Writer},
 };
 
-pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
-    if !ids::reading_older() {
-        return Ok(None);
-    }
-    let quirks = ids::quirks();
-    let mut w = Writer::new();
-    match kind {
-        component::CONSUMABLE if !quirks.components_before_1_21_2 => {
-            consumable(r, &mut w, true)?;
-        }
-        component::EQUIPPABLE if !quirks.components_before_1_21_6 => {
-            equippable(r, &mut w, true)?;
-        }
+/// The component's layout bridge, or `None` for a component it leaves alone.
+/// `up` reads an older server into the pinned layout; otherwise the pinned
+/// layout is written down to an older client.
+fn bridge(kind: i32, r: &mut Reader, w: &mut Writer, up: bool) -> Option<Result<()>> {
+    let quirks = if up {
+        ids::quirks()
+    } else {
+        ids::quirks_written()
+    };
+    Some(match kind {
+        component::CONSUMABLE if !quirks.components_before_1_21_2 => consumable(r, w, up),
+        component::EQUIPPABLE if !quirks.components_before_1_21_6 => equippable(r, w, up),
         component::INSTRUMENT
             if !quirks.either_holders_and_tag_resistance && !quirks.components_before_1_21_5 =>
         {
-            instrument(r, &mut w, true)?;
+            instrument(r, w, up)
         }
         component::JUKEBOX_PLAYABLE
             if !quirks.either_holders_and_tag_resistance && !quirks.components_before_1_21_5 =>
         {
-            jukebox(r, &mut w, true)?;
+            jukebox(r, w, up)
         }
-        component::BREAK_SOUND => sound(r, &mut w)?,
-        component::REPAIRABLE => item_set(r, &mut w)?,
-        component::MOB_VISIBILITY => {
-            entity_set(r, &mut w)?;
+        component::BREAK_SOUND => sound(r, w),
+        component::REPAIRABLE => item_set(r, w),
+        component::MOB_VISIBILITY => entity_set(r, w).and_then(|()| {
             w.f32(r.f32()?);
-        }
-        component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => typed_data(kind, r, &mut w)?,
-        component::BEES => bees(r, &mut w)?,
-        component::DEATH_PROTECTION => effects(r, &mut w)?,
-        component::PIERCING_WEAPON => piercing(r, &mut w)?,
-        component::KINETIC_WEAPON => kinetic(r, &mut w)?,
-        component::BLOCKS_ATTACKS => blocks_attacks(r, &mut w)?,
-        component::TOOL if !quirks.components_before_1_21_5 => tool(r, &mut w)?,
+            Ok(())
+        }),
+        component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => typed_data(kind, r, w),
+        component::BEES => bees(r, w),
+        component::DEATH_PROTECTION => effects(r, w),
+        component::PIERCING_WEAPON => piercing(r, w),
+        component::KINETIC_WEAPON => kinetic(r, w),
+        component::BLOCKS_ATTACKS => blocks_attacks(r, w),
+        component::TOOL if !quirks.components_before_1_21_5 => tool(r, w),
         component::CAN_PLACE_ON | component::CAN_BREAK if !quirks.components_before_1_21_5 => {
-            block_predicates(r, &mut w)?;
+            block_predicates(r, w)
         }
-        _ => return Ok(None),
+        _ => return None,
+    })
+}
+
+pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
+    if !ids::reading_older() {
+        return Ok(None);
     }
-    Ok(Some(w.data))
+    let mut w = Writer::new();
+    match bridge(kind, r, &mut w, true) {
+        Some(result) => {
+            result?;
+            Ok(Some(w.data))
+        }
+        None => Ok(None),
+    }
 }
 
 pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     if !matches!(ids::active(), Some((_, ids::Way::Down))) {
         return None;
     }
-    let quirks = ids::quirks_written();
     let mut r = Reader::new(bytes);
     let mut w = Writer::new();
-    let result = match kind {
-        component::CONSUMABLE if !quirks.components_before_1_21_2 => {
-            consumable(&mut r, &mut w, false)
-        }
-        component::EQUIPPABLE if !quirks.components_before_1_21_6 => {
-            equippable(&mut r, &mut w, false)
-        }
-        component::INSTRUMENT
-            if !quirks.either_holders_and_tag_resistance && !quirks.components_before_1_21_5 =>
-        {
-            instrument(&mut r, &mut w, false)
-        }
-        component::JUKEBOX_PLAYABLE
-            if !quirks.either_holders_and_tag_resistance && !quirks.components_before_1_21_5 =>
-        {
-            jukebox(&mut r, &mut w, false)
-        }
-        component::BREAK_SOUND => sound(&mut r, &mut w),
-        component::REPAIRABLE => item_set(&mut r, &mut w),
-        component::MOB_VISIBILITY => {
-            entity_set(&mut r, &mut w).ok()?;
-            w.f32(r.f32().ok()?);
-            Ok(())
-        }
-        component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => typed_data(kind, &mut r, &mut w),
-        component::BEES => bees(&mut r, &mut w),
-        component::DEATH_PROTECTION => effects(&mut r, &mut w),
-        component::PIERCING_WEAPON => piercing(&mut r, &mut w),
-        component::KINETIC_WEAPON => kinetic(&mut r, &mut w),
-        component::BLOCKS_ATTACKS => blocks_attacks(&mut r, &mut w),
-        component::TOOL if !quirks.components_before_1_21_5 => tool(&mut r, &mut w),
-        component::CAN_PLACE_ON | component::CAN_BREAK if !quirks.components_before_1_21_5 => {
-            block_predicates(&mut r, &mut w)
-        }
-        _ => return None,
-    };
-    result.ok().filter(|_| r.remaining() == 0).map(|_| w.data)
+    bridge(kind, &mut r, &mut w, false)?.ok()?;
+    (r.remaining() == 0).then_some(w.data)
 }
 
 fn consumable(r: &mut Reader, w: &mut Writer, up: bool) -> Result<()> {
