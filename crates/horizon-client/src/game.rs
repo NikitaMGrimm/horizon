@@ -4982,10 +4982,12 @@ impl Game<'_> {
         self.input_hud_begin();
         batch.reset(size, self.settings.gui_scale_inputs());
         batch.glint_colour = self.pvp_glint_texel();
-        // GlobalSettingsUniform's GameTime, for a resource pack's text shader.
-        batch.game_time = ((self.world.game_time.rem_euclid(24000)) as f32
-            + self.clock.fraction() as f32)
-            / 24000.0;
+        // GlobalSettingsUniform's GameTime for a resource pack's GUI and text shaders, as the
+        // world's: a negative game time stays negative (GameUI's screens read their state in it).
+        batch.game_time = horizon_client::gfx::shader_game_time(
+            self.world.game_time,
+            self.clock.fraction() as f32,
+        );
         let (w, h) = (batch.width, batch.height);
         // DialogScreen keeps its previous screen for closing, but only the
         // active screen is rendered by Gui.extractRenderState.
@@ -9317,7 +9319,10 @@ impl Game<'_> {
             pack: pack_inputs,
             border,
             game_time: self.world.game_time as f32,
-            shader_game_time: ((self.world.game_time % 24000) as f32 + alpha as f32) / 24000.0,
+            shader_game_time: horizon_client::gfx::shader_game_time(
+                self.world.game_time,
+                alpha as f32,
+            ),
             crumbling_sprite: frame_geometry::crumbling_sprite(&self.gui.atlas.sprites),
             end_portal_sprites: ["environment/end_sky", "entity/end_portal/end_portal"].map(|n| {
                 self.gui
@@ -9351,7 +9356,10 @@ impl Game<'_> {
                         (camera.y.floor() - camera.y) as f32,
                         (camera.z.floor() - camera.z) as f32,
                     ],
-                    game_time: ((self.world.game_time % 24000) as f32 + alpha as f32) / 24000.0,
+                    game_time: horizon_client::gfx::shader_game_time(
+                        self.world.game_time,
+                        alpha as f32,
+                    ),
                     ..Default::default()
                 },
             },

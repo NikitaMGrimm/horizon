@@ -1318,6 +1318,14 @@ impl ShrinkGate {
         left == COMPACT_BUDGET && self.0.is_none_or(|at| now >= at)
     }
 }
+/// `GlobalSettingsUniform`'s GameTime, as a core shader reads it in the world and in the
+/// GUI alike: `(gameTime % 24000 + partialTick) / 24000`, with Java's `%`, which keeps the
+/// sign. A server that sets a negative game time hands the pack's shaders a negative value;
+/// GUI packs (GameUI's Hexo shaders) encode their screen state in it, so it must not be
+/// made positive.
+pub fn shader_game_time(game_time: i64, partial: f32) -> f32 {
+    ((game_time % 24000) as f32 + partial) / 24000.0
+}
 pub struct Frame<'a> {
     pub camera: DVec3,
     pub yaw: f32,
@@ -1467,7 +1475,8 @@ pub struct Frame<'a> {
     /// The world border wall, when near enough to be drawn.
     pub border: Option<BorderDraw>,
     pub game_time: f32,
-    /// `GlobalSettingsUniform` GameTime: (game time % 24000 + partial tick) / 24000.
+    /// `GlobalSettingsUniform` GameTime: (game time % 24000 + partial tick) / 24000
+    /// ([`shader_game_time`]).
     pub shader_game_time: f32,
     /// Atlas rects (u0, v0, width, height) of end_sky.png and end_portal.png
     /// (`rendertype_end_portal`'s Sampler0 and Sampler1).
@@ -17862,5 +17871,32 @@ mod block_entity_mark_tests {
         }
         std::fs::write(std::env::temp_dir().join("hz-measure-frustum.txt"), &report).unwrap();
         println!("{report}");
+    }
+}
+
+#[cfg(test)]
+mod shader_game_time_tests {
+    use super::shader_game_time;
+
+    /// Java's `%` keeps the sign: a positive game time wraps to a day, a negative one stays
+    /// negative, partial tick included.
+    #[test]
+    fn game_time_keeps_its_sign_as_javas_remainder_does() {
+        assert_eq!(shader_game_time(30_000, 0.5), 6_000.5 / 24_000.0);
+        assert_eq!(shader_game_time(0, 0.0), 0.0);
+        assert_eq!(shader_game_time(-750, 0.0), -750.0 / 24_000.0);
+        assert_eq!(shader_game_time(-24_001, 0.0), -1.0 / 24_000.0);
+    }
+
+    /// A GUI pack that reads its screen state from a negative GameTime (GameUI's Hexo shaders:
+    /// `floor(-GameTime * 24000 / 375)`) reads what the server set: game time -6100 is state 16,
+    /// whose flag 8 hides the container's background.
+    #[test]
+    fn a_gui_pack_reads_the_state_a_negative_game_time_carries() {
+        let game_time = shader_game_time(-6_100, 0.0);
+        assert!(game_time < 0.0);
+        let state = (-game_time * 24_000.0 / 375.0).floor() as i32;
+        assert_eq!(state, 16);
+        assert_ne!((state >> 1) & 8, 0);
     }
 }
