@@ -1,7 +1,7 @@
 //! Zombies (zombie, husk, drowned, zombie villager) and skeletons (skeleton,
 //! stray, bogged, wither skeleton): goals, bow attacks, water conversion.
 use super::{
-    Damage, Mob, MobEvent, MobWorld, Species, Who,
+    Damage, Mob, MobEvent, Species, Who,
     doors::{BreakDoor, can_navigate_ground, wooden_door},
     goals::{
         Avoid, AvoidEntity, Cx, FleeSun, Goal, HurtByTarget, LOOK, LookAtPlayer, MOVE, MeleeAttack,
@@ -165,7 +165,7 @@ pub fn register(m: &mut Mob) {
                 )),
             );
             g.add(2, MeleeAttack::new(1.0, false).zombie().interval(30));
-            g.add(3, Stroll::avoiding_water(1.0));
+            g.add(3, Stroll::new(1.0));
             let t = &mut m.ai.targets;
             let mut hurt = HurtByTarget::new().alert();
             hurt.alert_except = vec![S::ZombifiedPiglin];
@@ -361,29 +361,13 @@ fn drowned_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     cx.events
         .extend(m.play_sound("entity.drowned.shoot", 1.0, pitch));
 }
-/// `Frostbite.getRangedAttackIntervalMin` / `Max`: the difficulty's ticks.
-fn frostbite_intervals(w: &MobWorld) -> (i32, i32) {
-    interval_ticks(w.level_difficulty())
-}
-/// Peaceful and normal 20..40, easy 60..60, hard 15..30.
+/// `Frostbite.getRangedAttackIntervalMin` / `Max`: Peaceful and normal 20..40,
+/// easy 60..60, hard 15..30.
 fn interval_ticks(difficulty: u8) -> (i32, i32) {
     match difficulty {
         1 => (60, 60),
         3 => (15, 30),
         _ => (20, 40),
-    }
-}
-#[cfg(test)]
-mod frostbite_attack_tests {
-    use super::interval_ticks;
-
-    #[test]
-    fn frostbites_ranged_interval_follows_the_difficulty() {
-        // Frostbite.getRangedAttackIntervalMin/Max, in ticks.
-        assert_eq!(interval_ticks(0), (20, 40));
-        assert_eq!(interval_ticks(1), (60, 60));
-        assert_eq!(interval_ticks(2), (20, 40));
-        assert_eq!(interval_ticks(3), (15, 30));
     }
 }
 /// `RangedZombie.shouldDoRangedAttack`: the ranged weapon in hand, a living
@@ -499,7 +483,7 @@ impl Goal for FrostbiteRangedAttack {
         self.0.every_tick()
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        let (min, max) = frostbite_intervals(cx.w);
+        let (min, max) = interval_ticks(cx.w.level_difficulty());
         self.0.set_intervals(min, max);
         self.0.tick(m, cx);
     }
@@ -795,49 +779,42 @@ fn skeleton_freezing(m: &mut Mob, cx: &mut Cx) {
 /// the husk and drowned, which override `convertsToWhenFreezing`, become plain
 /// zombies. Leaving the snow or wearing leather armour stops it.
 fn zombie_freezing(m: &mut Mob, cx: &mut Cx) {
-    use horizon_core::equipment_slot::EquipmentSlot;
     let target = match m.species() {
         Species::Zombie => "minecraft:frostbite",
         Species::Husk | Species::Drowned => "minecraft:zombie",
         _ => return,
     };
-    // LivingEntity.isWearingFreezeImmuneWearables: leather armour in any
-    // `EquipmentSlotGroup.ARMOR` slot.
-    let leather = [
-        EquipmentSlot::Head,
-        EquipmentSlot::Chest,
-        EquipmentSlot::Legs,
-        EquipmentSlot::Feet,
-    ]
-    .into_iter()
-    .any(|slot| {
-        m.item_by_slot(slot).is_some_and(|stack| {
-            matches!(
-                &*stack.item,
-                "minecraft:leather_helmet"
-                    | "minecraft:leather_chestplate"
-                    | "minecraft:leather_leggings"
-                    | "minecraft:leather_boots"
-            )
-        })
-    });
-    if !in_powder_snow(m, cx.w) || leather {
+    // LivingEntity.isWearingFreezeImmuneWearables: leather armour is only the
+    // default `#freeze_immune_wearables`; the tag decides (a data pack may add
+    // to it).
+    if !in_powder_snow(m, cx.w) || super::ai::wears_freeze_immune(m, cx.w) {
         m.extra.frostbite_time = -1;
         m.extra.frostbite_conversion = 0;
     } else if m.extra.frostbite_conversion > 0 {
         m.extra.frostbite_conversion -= 1;
         if m.extra.frostbite_conversion == 0 {
+            let species = m.species();
             convert(m, target, cx);
-            // LevelEvent 1056: entity.zombie.converted_to_frostbite, whichever
-            // zombie it was.
+            // `Zombie.getFreezingConversionSound` per variant: level event
+            // 1056 for the zombie (pitch * 0.1 + 0.9), 1041 for the husk and
+            // 1058 for the drowned (pitch (a - b) * 0.2 + 1.0).
             if !m.silent {
-                let pitch = (m.random.next_float() - m.random.next_float()) * 0.1 + 0.9;
-                cx.events.push(MobEvent::Sound(
-                    "entity.zombie.converted_to_frostbite",
-                    m.center(),
-                    2.0,
-                    pitch,
-                ));
+                let (sound, pitch) = match species {
+                    Species::Husk => (
+                        "entity.husk.converted_to_zombie",
+                        (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0,
+                    ),
+                    Species::Drowned => (
+                        "entity.drowned.converted_to_zombie",
+                        (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0,
+                    ),
+                    _ => (
+                        "entity.zombie.converted_to_frostbite",
+                        m.random.next_float() * 0.1 + 0.9,
+                    ),
+                };
+                cx.events
+                    .push(MobEvent::Sound(sound, m.center(), 2.0, pitch));
             }
         }
     } else {

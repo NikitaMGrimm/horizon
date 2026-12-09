@@ -204,17 +204,18 @@ impl CommandTree {
             for rule in registry.available_rules(minecart_improvements) {
                 let value = match rule.default {
                     crate::gamerules::Value::Bool(_) => {
-                        serde_json::json!({"type": "argument", "parser": "brigadier:bool", "executable": true})
+                        serde_json::json!({"type": "argument", "argument": {"type": "minecraft:bool"}, "executable": true})
                     }
                     crate::gamerules::Value::Int(_) => {
-                        let mut bounds = serde_json::Map::new();
+                        let mut argument = serde_json::Map::new();
+                        argument.insert("type".into(), "minecraft:integer".into());
                         if rule.min != i32::MIN {
-                            bounds.insert("min".into(), rule.min.into());
+                            argument.insert("min".into(), rule.min.into());
                         }
                         if rule.max != i32::MAX {
-                            bounds.insert("max".into(), rule.max.into());
+                            argument.insert("max".into(), rule.max.into());
                         }
-                        serde_json::json!({"type": "argument", "parser": "brigadier:integer", "properties": bounds, "executable": true})
+                        serde_json::json!({"type": "argument", "argument": argument, "executable": true})
                     }
                 };
                 for name in
@@ -356,20 +357,10 @@ fn fill(
             children: Vec::new(),
             redirect: redirect(child),
             parser: argument.then(|| {
-                // 26.4's report nests the parser and its properties under
-                // `argument`; older reports used flat `parser`/`properties`.
-                let report = child.get("argument").unwrap_or(child);
+                let report = &child["argument"];
                 (
-                    report["type"]
-                        .as_str()
-                        .or_else(|| child["parser"].as_str())
-                        .unwrap_or_default()
-                        .to_owned(),
-                    if report == child {
-                        child["properties"].clone()
-                    } else {
-                        report.clone()
-                    },
+                    report["type"].as_str().unwrap_or_default().to_owned(),
+                    report.clone(),
                 )
             }),
             suggestions: if argument {
@@ -427,7 +418,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
         w.u8(u8::from(p.get("min").is_some()) | u8::from(p.get("max").is_some()) << 1);
     };
     match parser {
-        "brigadier:integer" | "minecraft:integer" => {
+        "minecraft:integer" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_i64() {
@@ -435,7 +426,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:long" | "minecraft:long" => {
+        "minecraft:long" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_i64() {
@@ -443,7 +434,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:float" | "minecraft:float" => {
+        "minecraft:float" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_f64() {
@@ -451,7 +442,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:double" | "minecraft:double" => {
+        "minecraft:double" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_f64() {
@@ -459,21 +450,12 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:string" => w.varint(match p["type"].as_str() {
-            Some("phrase") => 1,
-            Some("greedy") => 2,
-            _ => 0,
-        }),
         "minecraft:entity" => {
-            let single =
-                u8::from(p["single_result"].as_bool().unwrap_or(false) || p["amount"] == "single");
-            let players =
-                u8::from(p["players_only"].as_bool().unwrap_or(false) || p["type"] == "players");
+            let single = u8::from(p["single_result"].as_bool().unwrap_or(false));
+            let players = u8::from(p["players_only"].as_bool().unwrap_or(false));
             w.u8(single | players << 1);
         }
-        "minecraft:score_holder" => w.u8(u8::from(
-            p["multiple"].as_bool().unwrap_or(false) || p["amount"] == "multiple",
-        )),
+        "minecraft:score_holder" => w.u8(u8::from(p["multiple"].as_bool().unwrap_or(false))),
         "minecraft:time" => {
             flags(&mut w);
             for key in ["min", "max"] {
@@ -537,13 +519,14 @@ mod tests {
     fn integer_bounds_and_entity_flags() {
         let p: Value = serde_json::from_str(r#"{"min": 1, "max": 1000}"#).unwrap();
         assert_eq!(
-            properties("brigadier:integer", &p),
+            properties("minecraft:integer", &p),
             vec![3, 0, 0, 0, 1, 0, 0, 3, 0xE8]
         );
-        let p: Value = serde_json::from_str(r#"{"amount": "single", "type": "players"}"#).unwrap();
+        let p: Value =
+            serde_json::from_str(r#"{"single_result": true, "players_only": true}"#).unwrap();
         assert_eq!(properties("minecraft:entity", &p), vec![3]);
-        let p: Value = serde_json::from_str(r#"{"type": "greedy"}"#).unwrap();
-        assert_eq!(properties("brigadier:string", &p), vec![2]);
+        // The split string types carry no network properties.
+        assert_eq!(properties("minecraft:word", &Value::Null), Vec::<u8>::new());
     }
 
     /// A mod's root of a vanilla name (`mod_api::Command::replace_vanilla`)
@@ -553,7 +536,7 @@ mod tests {
     fn a_mods_root_replaces_vanillas_of_its_name() {
         let report: Value = serde_json::from_str(
             r#"{"type":"root","children":{
-                "me":{"type":"literal","children":{"action":{"type":"argument","parser":"minecraft:message","executable":true}}},
+                "me":{"type":"literal","children":{"action":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}}},
                 "stop":{"type":"literal","executable":true}}}"#,
         )
         .unwrap();
@@ -612,9 +595,9 @@ mod tests {
     fn levels_filter_and_redirects_resolve() {
         let report: Value = serde_json::from_str(
             r#"{"type":"root","children":{
-                "say":{"type":"literal","children":{"message":{"type":"argument","parser":"minecraft:message","executable":true}},
+                "say":{"type":"literal","children":{"message":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}},
                        "permissions":{"type":"minecraft:require","permission":{"type":"minecraft:command_level","level":"gamemasters"}}},
-                "me":{"type":"literal","children":{"action":{"type":"argument","parser":"minecraft:message","executable":true}}},
+                "me":{"type":"literal","children":{"action":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}}},
                 "stop":{"type":"literal","executable":true},
                 "tell":{"type":"literal","redirect":["me"]}}}"#,
         )
@@ -781,7 +764,7 @@ mod tests {
     #[test]
     fn server_mods_commands_follow_vanillas() {
         let report: Value = serde_json::from_str(
-            r#"{"type":"root","children":{"me":{"type":"literal","children":{"action":{"type":"argument","parser":"minecraft:message","executable":true}}}}}"#,
+            r#"{"type":"root","children":{"me":{"type":"literal","children":{"action":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}}}}}"#,
         )
         .unwrap();
         let mods: Value = serde_json::from_str(

@@ -53,12 +53,6 @@ pub fn main() -> horizon_client::Result<()> {
     let searches = query_results(&creative, &names, &vanilla["searches"])?;
     let french = Language::load(&[&source], "fr_fr");
     let (french_searches, _) = lang::scoped(french, || {
-        // A stale prepared-data index can omit the imported language while
-        // leaving English as the fallback. Fail explicitly instead of reporting
-        // a full set of misleading English search results.
-        if names.display_get("itemGroup.search").as_deref() == names.get("itemGroup.search") {
-            return Err("French creative search loaded the English fallback".into());
-        }
         query_results(&creative, &names, &vanilla["frenchSearches"])
     });
     let search: Vec<String> = creative

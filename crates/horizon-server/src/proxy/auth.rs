@@ -100,12 +100,29 @@ pub fn profile(
             name,
             key_der: &client_key_der,
         },
-    )
-    .map_err(|_| "Protocol error")?;
-    let integrity = session.integrity_digest().map_err(|_| "Protocol error")?;
+    );
+    let integrity = session.integrity_digest();
     if integrity != signature {
         return Err("Protocol error".into());
     }
+    let digest = session.authentication_digest();
+    // Vanilla verifies the signature and runs `hasJoinedServer` before sending
+    // `ApplyOptions`: a refused login goes out unencrypted.
+    let profile = match has_joined(name, &digest) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return Ok(Err(translated_json(
+                "multiplayer.disconnect.unverified_username",
+                "Failed to verify username!",
+            )));
+        }
+        Err(_) => {
+            return Ok(Err(translated_json(
+                "multiplayer.disconnect.authservers_down",
+                "Authentication servers are down. Please try again later, sorry!",
+            )));
+        }
+    };
     c.send(
         &login::Clientbound::ApplyOptions(login::ApplyOptions {
             options: OPTION_ENCRYPTION,
@@ -124,20 +141,7 @@ pub fn profile(
         (&inbound, &client_to_server),
         (&outbound, &server_to_client),
     );
-    let digest = session
-        .authentication_digest()
-        .map_err(|_| "Protocol error")?;
-    Ok(match has_joined(name, &digest) {
-        Ok(Some(p)) => Ok(p),
-        Ok(None) => Err(translated_json(
-            "multiplayer.disconnect.unverified_username",
-            "Failed to verify username!",
-        )),
-        Err(_) => Err(translated_json(
-            "multiplayer.disconnect.authservers_down",
-            "Authentication servers are down. Please try again later, sorry!",
-        )),
-    })
+    Ok(Ok(profile))
 }
 
 fn agent() -> ureq::Agent {

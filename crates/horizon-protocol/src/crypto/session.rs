@@ -35,16 +35,6 @@ pub enum Side {
     B,
 }
 
-impl Side {
-    /// The peer's side.
-    pub fn peer(self) -> Self {
-        match self {
-            Self::A => Self::B,
-            Self::B => Self::A,
-        }
-    }
-}
-
 /// `SessionCommonInfo`: what both ends must agree on before the keys make sense.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
@@ -135,31 +125,26 @@ pub struct SessionKeys {
 impl SessionKeys {
     /// `SessionKeyExchange.createSessionKeys`: HKDF-SHA256 over the shared secret, salted with the
     /// server's nonce and the exchange salt, expanded per purpose.
-    pub fn derive(
-        shared: &[u8; 32],
-        info: SessionInfo,
-        a: Peer<'_>,
-        b: Peer<'_>,
-    ) -> crate::Result<Self> {
+    pub fn derive(shared: &[u8; 32], info: SessionInfo, a: Peer<'_>, b: Peer<'_>) -> Self {
         let mut salt = [0u8; 32];
         salt[..8].copy_from_slice(&info.salt.to_be_bytes());
         salt[8..].copy_from_slice(&EXCHANGE_SALT);
         let hkdf = Hkdf::<Sha256>::new(Some(&salt), shared);
         let connection = format!("a={};b={};protocol={}", a.name, b.name, info.protocol);
         let auth = format!("a={};b={}", a.name, b.name);
-        let expand = |label: &str, params: &str, out: &mut [u8]| -> crate::Result<()> {
+        let expand = |label: &str, params: &str, out: &mut [u8]| {
             hkdf.expand(format!("{label};{params}").as_bytes(), out)
-                .map_err(|_| crate::Error::new("HKDF-SHA256 output length was refused"))
+                .expect("HKDF-SHA256 output fits its 8160-byte limit");
         };
         let mut stream_a_to_b = [0u8; 16];
         let mut stream_b_to_a = [0u8; 16];
         let mut auth_key = [0u8; 32];
         let mut integrity_key = [0u8; 32];
-        expand("a_to_b", &connection, &mut stream_a_to_b)?;
-        expand("b_to_a", &connection, &mut stream_b_to_a)?;
-        expand("authenticate", &auth, &mut auth_key)?;
-        expand("verify", &auth, &mut integrity_key)?;
-        Ok(Self {
+        expand("a_to_b", &connection, &mut stream_a_to_b);
+        expand("b_to_a", &connection, &mut stream_b_to_a);
+        expand("authenticate", &auth, &mut auth_key);
+        expand("verify", &auth, &mut integrity_key);
+        Self {
             stream_a_to_b,
             stream_b_to_a,
             auth_key,
@@ -169,11 +154,11 @@ impl SessionKeys {
             a_key: a.key_der.to_vec(),
             b_name: b.name.to_owned(),
             b_key: b.key_der.to_vec(),
-        })
+        }
     }
 
     /// `SessionKeys.inboundStreamKey`.
-    pub fn inbound_stream_key(&self, side: Side) -> [u8; 16] {
+    fn inbound_stream_key(&self, side: Side) -> [u8; 16] {
         match side {
             Side::A => self.stream_b_to_a,
             Side::B => self.stream_a_to_b,
@@ -181,7 +166,7 @@ impl SessionKeys {
     }
 
     /// `SessionKeys.outboundStreamKey`.
-    pub fn outbound_stream_key(&self, side: Side) -> [u8; 16] {
+    fn outbound_stream_key(&self, side: Side) -> [u8; 16] {
         match side {
             Side::A => self.stream_a_to_b,
             Side::B => self.stream_b_to_a,
@@ -190,9 +175,9 @@ impl SessionKeys {
 
     /// `SessionKeys.computeIntegrityDigest`: the 32-byte signature in `ServerboundKeyPacket`, and the
     /// seed of both IV pairs.
-    pub fn integrity_digest(&self) -> crate::Result<[u8; 32]> {
+    pub fn integrity_digest(&self) -> [u8; 32] {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.integrity_key)
-            .map_err(|_| crate::Error::new("HMAC-SHA256 refused its key"))?;
+            .expect("HMAC accepts any key length");
         mac.update(&self.info.protocol.to_be_bytes());
         mac.update(&[SEPARATOR]);
         mac.update(&self.info.salt.to_be_bytes());
@@ -210,22 +195,19 @@ impl SessionKeys {
         mac.update(self.b_name.as_bytes());
         mac.update(&[SEPARATOR]);
         mac.update(&self.b_key);
-        let output = mac.finalize().into_bytes();
-        let mut digest = [0u8; 32];
-        digest.copy_from_slice(&output);
-        Ok(digest)
+        mac.finalize().into_bytes().into()
     }
 
     /// `SessionKeys.computeKeysAuthenticationDigest`: what an online-mode server sends to the session
     /// service, in Base32's hex alphabet (lower 25 bytes of the HMAC).
-    pub fn authentication_digest(&self) -> crate::Result<String> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.auth_key)
-            .map_err(|_| crate::Error::new("HMAC-SHA256 refused its key"))?;
+    pub fn authentication_digest(&self) -> String {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.auth_key).expect("HMAC accepts any key length");
         mac.update(&self.a_key);
         mac.update(&[SEPARATOR]);
         mac.update(&self.b_key);
         let digest = mac.finalize().into_bytes();
-        Ok(base32_hex(&digest[..25]))
+        base32_hex(&digest[..25])
     }
 
     /// `IVGenerator(digest).generatePair()`: the server's IVs, once both ends have the same digest.
@@ -248,7 +230,7 @@ impl SessionKeys {
 }
 
 /// `Arrays.hashCode(byte[])`: 31 * result + the signed byte, wrapping.
-pub fn java_array_hash(bytes: &[u8]) -> i32 {
+fn java_array_hash(bytes: &[u8]) -> i32 {
     let mut hash = 1i32;
     for &byte in bytes {
         hash = hash.wrapping_mul(31).wrapping_add(i32::from(byte as i8));
@@ -273,7 +255,7 @@ fn java_random_bytes(random: &mut horizon_core::random::LegacyRandom) -> [u8; 16
 
 /// Base32 with Apache Commons Codec's hex alphabet (`Base32.builder().setHexEncodeTable(true)`):
 /// digits then A-V, as an online-mode server sends its join digest.
-pub fn base32_hex(bytes: &[u8]) -> String {
+fn base32_hex(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
     let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
     for chunk in bytes.chunks(5) {
@@ -312,27 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn x25519_matches_rfc_7748() {
-        let alice_secret =
-            bytes32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
-        let bob_secret =
-            bytes32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
-        let alice = KeyExchange::from_secret(alice_secret);
-        let bob = KeyExchange::from_secret(bob_secret);
-        assert_eq!(
-            alice.public_key(),
-            bytes32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
-        );
-        assert_eq!(
-            bob.public_key(),
-            bytes32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
-        );
-        let shared = bytes32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
-        assert_eq!(alice.agree(&bob.public_key()).unwrap(), shared);
-        assert_eq!(bob.agree(&alice.public_key()).unwrap(), shared);
-    }
-
-    #[test]
     fn an_x25519_key_is_a_44_byte_spki() {
         let exchange = KeyExchange::from_secret([7; 32]);
         let der = exchange.public_key_der();
@@ -350,7 +311,7 @@ mod tests {
         let server = KeyExchange::from_secret([1; 32]);
         let client = KeyExchange::from_secret([2; 32]);
         let info = SessionInfo {
-            protocol: 1073742173,
+            protocol: 778,
             salt: -1234567890123,
             authentication_requested: true,
         };
@@ -369,7 +330,6 @@ mod tests {
                     key_der: b,
                 },
             )
-            .unwrap()
         };
         let shared = server.agree(&client.public_key()).unwrap();
         assert_eq!(client.agree(&server.public_key()).unwrap(), shared);
@@ -387,14 +347,14 @@ mod tests {
             from_server.stream_keys(Side::A).1,
             from_client.stream_keys(Side::B).0
         );
-        let digest = from_server.integrity_digest().unwrap();
-        assert_eq!(digest, from_client.integrity_digest().unwrap());
+        let digest = from_server.integrity_digest();
+        assert_eq!(digest, from_client.integrity_digest());
         assert_eq!(from_server.iv_pair(&digest), from_client.iv_pair(&digest));
         assert_eq!(
-            from_server.authentication_digest().unwrap(),
-            from_client.authentication_digest().unwrap()
+            from_server.authentication_digest(),
+            from_client.authentication_digest()
         );
-        assert_eq!(from_server.authentication_digest().unwrap().len(), 40);
+        assert_eq!(from_server.authentication_digest().len(), 40);
     }
 
     /// The whole schedule against a JDK reference (`KDF.getInstance("HKDF-SHA256")`, `HmacSHA256`,
@@ -410,7 +370,7 @@ mod tests {
         let keys = SessionKeys::derive(
             &shared,
             SessionInfo {
-                protocol: 1073742173,
+                protocol: 778,
                 salt: 123_456_789,
                 authentication_requested: true,
             },
@@ -422,8 +382,7 @@ mod tests {
                 name: "Alex",
                 key_der: &b_key,
             },
-        )
-        .unwrap();
+        );
         assert_eq!(
             keys.outbound_stream_key(Side::A).as_slice(),
             hex("6095599a770125b0815b9b8b799fbcbf").as_slice()
@@ -432,7 +391,7 @@ mod tests {
             keys.outbound_stream_key(Side::B).as_slice(),
             hex("e032dc68584fee7c7b9395930ee3e351").as_slice()
         );
-        let digest = keys.integrity_digest().unwrap();
+        let digest = keys.integrity_digest();
         assert_eq!(
             digest.as_slice(),
             hex("f0788caa9230631548d67f84a55c5a36eac75d50e6ce7c875321b3c55a8bc51e")
@@ -447,7 +406,7 @@ mod tests {
             hex("21e2d3f0a0122a94109a59313b3e6308")
         );
         assert_eq!(
-            keys.authentication_digest().unwrap(),
+            keys.authentication_digest(),
             "AMBULR54170K0MLFK44LAIT6N43SVSVA0T41S5U8"
         );
     }

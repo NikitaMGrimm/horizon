@@ -208,7 +208,10 @@ fn jukebox(r: &mut Reader, w: &mut Writer, up: bool) -> Result<()> {
     Ok(())
 }
 
-fn item_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
+/// One holder set on the wire: a tag name, or ids. `map` rewrites each id;
+/// a negative result drops the entry (`HolderSet` on both sides keeps only
+/// what the other registry knows).
+fn holder_set(r: &mut Reader, w: &mut Writer, map: impl Fn(i32) -> i32) -> Result<()> {
     match r.varint()? {
         0 => {
             w.varint(0);
@@ -222,7 +225,7 @@ fn item_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
             }
             let mut kept = Vec::with_capacity(count);
             for _ in 0..count {
-                let id = ids::item(r.varint()?);
+                let id = map(r.varint()?);
                 if id >= 0 {
                     kept.push(id);
                 }
@@ -234,6 +237,10 @@ fn item_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn item_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
+    holder_set(r, w, ids::item)
 }
 
 fn typed_data(kind: i32, r: &mut Reader, w: &mut Writer) -> Result<()> {
@@ -340,24 +347,7 @@ fn blocks_attacks(r: &mut Reader, w: &mut Writer) -> Result<()> {
 
 fn damage_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
     // Damage type ids are unchanged between 26.3 and 26.4.
-    match r.varint()? {
-        0 => {
-            w.varint(0);
-            w.string(&r.string(32767)?);
-        }
-        n => {
-            let count =
-                usize::try_from(n - 1).map_err(|_| Error::new("negative holder set size"))?;
-            if count > r.remaining() {
-                return Err(Error::new("holder set past the end"));
-            }
-            w.varint(n);
-            for _ in 0..count {
-                w.varint(r.varint()?);
-            }
-        }
-    }
-    Ok(())
+    holder_set(r, w, |id| id)
 }
 
 fn optional_sound(r: &mut Reader, w: &mut Writer) -> Result<()> {
@@ -395,35 +385,11 @@ fn tool(r: &mut Reader, w: &mut Writer) -> Result<()> {
 }
 
 fn block_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
-    match r.varint()? {
-        0 => {
-            w.varint(0);
-            w.string(&r.string(32767)?);
-        }
-        n => {
-            let count =
-                usize::try_from(n - 1).map_err(|_| Error::new("negative holder set size"))?;
-            if count > r.remaining() {
-                return Err(Error::new("holder set past the end"));
-            }
-            let mut kept = Vec::with_capacity(count);
-            for _ in 0..count {
-                let id = match ids::active() {
-                    Some((ids, ids::Way::Up)) => ids.block.up(r.varint()?).unwrap_or(-1),
-                    Some((ids, ids::Way::Down)) => ids.block.down(r.varint()?).unwrap_or(-1),
-                    None => r.varint()?,
-                };
-                if id >= 0 {
-                    kept.push(id);
-                }
-            }
-            w.varint(kept.len() as i32 + 1);
-            for id in kept {
-                w.varint(id);
-            }
-        }
-    }
-    Ok(())
+    holder_set(r, w, |id| match ids::active() {
+        Some((ids, ids::Way::Up)) => ids.block.up(id).unwrap_or(-1),
+        Some((ids, ids::Way::Down)) => ids.block.down(id).unwrap_or(-1),
+        None => id,
+    })
 }
 
 fn block_predicates(r: &mut Reader, w: &mut Writer) -> Result<()> {
@@ -568,31 +534,7 @@ fn sound(r: &mut Reader, w: &mut Writer) -> Result<()> {
 }
 
 fn entity_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
-    match r.varint()? {
-        0 => {
-            w.varint(0);
-            w.string(&r.string(32767)?);
-        }
-        n => {
-            let count =
-                usize::try_from(n - 1).map_err(|_| Error::new("negative holder set size"))?;
-            if count > r.remaining() {
-                return Err(Error::new("holder set past the end"));
-            }
-            let mut kept = Vec::with_capacity(count);
-            for _ in 0..count {
-                let id = ids::entity_type(r.varint()?);
-                if id >= 0 {
-                    kept.push(id);
-                }
-            }
-            w.varint(kept.len() as i32 + 1);
-            for id in kept {
-                w.varint(id);
-            }
-        }
-    }
-    Ok(())
+    holder_set(r, w, ids::entity_type)
 }
 
 fn consume_effect(r: &mut Reader, w: &mut Writer) -> Result<()> {

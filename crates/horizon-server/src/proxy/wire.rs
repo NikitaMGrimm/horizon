@@ -6,7 +6,7 @@ pub use horizon_platform::protocol::{
     connection::{Closer, ConnReader, ConnWriter, Connection},
     crypto::{
         KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys,
-        Side as KeySide, offline_uuid, public_key_from_der, random_bytes, uuid_string,
+        Side as KeySide, offline_uuid, public_key_from_der, random_bytes,
     },
     ids,
     packets::{Empty, handshake, login, status},
