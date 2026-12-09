@@ -57,7 +57,7 @@ impl Drop for Nested {
     }
 }
 
-/// minecraft:data_component_type registry ids (26.4-pre-1).
+/// minecraft:data_component_type registry ids (26.4).
 pub mod component {
     pub const CUSTOM_DATA: i32 = 0;
     pub const MAX_STACK_SIZE: i32 = 1;
@@ -1036,7 +1036,7 @@ enum Older {
     Rewritten(Vec<u8>),
 }
 
-/// `minecraft:brick` (26.4-pre-1): an older pot's undecorated side.
+/// `minecraft:brick` (26.4): an older pot's undecorated side.
 const BRICK: i32 = 1166;
 
 /// Reads the start of a component `kind` (a pinned id) whose layout changed since the version of the
@@ -2313,7 +2313,7 @@ mod tests {
 
     #[test]
     fn direct_trim_decodes_complete_official_inventory_stack_payload() {
-        // Slot portion of a vanilla 26.4-pre-1 ClientboundContainerSetSlotPacket.
+        // Slot portion of a vanilla 26.4 ClientboundContainerSetSlotPacket.
         let hex = "01d4080200000a0300046b6565700000011c003b000e6d696e6563726166743a676f6c6408000f496e6c696e65206d6174657269616c000f6d696e6563726166743a636f61737408000e496e6c696e65207061747465726e00";
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)

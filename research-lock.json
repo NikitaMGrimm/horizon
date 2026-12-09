@@ -1,9 +1,9 @@
 {
   "minecraft": {
-    "version": "26.4-pre-1",
-    "manifest_sha1": "b7d892d55548ef421d5f9b846a27462eff4ae749",
-    "client_sha1": "c69283141138a0b29dc40866f88e5766bf3dcc59",
-    "server_sha1": "7ade6b7bb19a6ffbc3185c9227ab1871bf17e00e",
+    "version": "26.4",
+    "manifest_sha1": "f28593f100192e4ff35c66734d29aad86fc7afd8",
+    "client_sha1": "4c2bf9e253762186ec9d85a4583ace96caa2a82e",
+    "server_sha1": "61082a6d523bb729ae1e775a0c3c74bdee576c27",
     "java_major": 25
   },
   "vineflower": {

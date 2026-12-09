@@ -517,10 +517,13 @@ impl BlockStateProvider {
                     .ok_or(StateProviderError::InvalidState)?
                 {
                     let value = values.sample(random)?;
+                    // `RandomizedIntStateProvider.getState`: a value outside what
+                    // the property supports is logged and leaves the state
+                    // unmodified (MC-313484), not a failed generation.
                     Some(
                         properties
                             .set_integer(state, property, value)
-                            .ok_or(StateProviderError::InvalidPropertyValue)?,
+                            .unwrap_or(state),
                     )
                 } else {
                     Some(state)

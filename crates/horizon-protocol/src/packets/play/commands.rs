@@ -1,4 +1,4 @@
-//! The command tree (`ClientboundCommandsPacket`): its nodes, the 26.4 Pre-Release 1
+//! The command tree (`ClientboundCommandsPacket`): its nodes, the 26.4
 //! argument types and their parser properties.
 use crate::{
     Result,
@@ -21,7 +21,7 @@ pub struct CommandNode {
     /// Custom suggestion provider (`minecraft:ask_server`).
     pub suggestions: Option<String>,
 }
-/// The `minecraft:command_argument_type` registry of 26.4 Pre-Release 1 in id order
+/// The `minecraft:command_argument_type` registry of 26.4 in id order
 /// (`SerializableArgumentTypes.bootstrap`).
 pub const ARGUMENT_TYPES: &[&str] = &[
     "minecraft:angle",
@@ -90,7 +90,7 @@ pub const ARGUMENT_TYPES: &[&str] = &[
 ];
 
 /// The properties of an argument parser (`SerializableArgument.Type.streamCodec`) as
-/// one of the 26.4 Pre-Release 1 parsers decoded from the network.
+/// one of the 26.4 parsers decoded from the network.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArgumentProperties {
     None,

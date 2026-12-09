@@ -11,9 +11,15 @@ use horizon_core::{geometry::Direction, position::BlockPos, random::RandomSource
 
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     fn speleothem_tag(&self, state: BlockStateId) -> bool {
-        self.b
-            .tag("minecraft:speleothems")
-            .is_some_and(|tag| self.b.in_set(state, tag))
+        // `SpeleothemBlock.isSpeleothemWithDirection`/`isTip` also require
+        // `getBlock() instanceof SpeleothemBlock`: a data pack may put another
+        // block in `#minecraft:speleothems`, and reading a speleothem property
+        // off it is what MC-313449 crashed on.
+        self.b.instance_of(state, Class::Speleothem)
+            && self
+                .b
+                .tag("minecraft:speleothems")
+                .is_some_and(|tag| self.b.in_set(state, tag))
     }
     fn speleothem_with(&self, state: BlockStateId, direction: Direction) -> bool {
         self.speleothem_tag(state)

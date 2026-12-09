@@ -1268,8 +1268,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let p = b.props;
         let base = tip.opposite();
         let is_with = |state: BlockStateId, direction: Direction| {
-            b.tag("minecraft:speleothems")
-                .is_some_and(|tag| b.in_set(state, tag))
+            b.instance_of(state, Class::Speleothem)
+                && b.tag("minecraft:speleothems")
+                    .is_some_and(|tag| b.in_set(state, tag))
                 && b.table.dir(state, p.vertical_direction) == Some(direction)
         };
         let front = self.rel_state(pos, tip);

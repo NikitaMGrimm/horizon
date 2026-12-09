@@ -1,11 +1,11 @@
-//! Component layout and nested-registry changes between 26.3 and 26.4-pre-1.
+//! Component layout and nested-registry changes between 26.3 and 26.4.
 //! `consumable.sound`, `equippable` sounds and `tooltip_display.split_lines`
 //! gained optional/defaulted fields, and item, entity, block and sound ids moved.
 //! Values are normalised to the pinned layout while an older server is read,
 //! and back while an older client is written. The layouts follow
 //! `DataComponents`, `Consumable.STREAM_CODEC`, `Equippable.STREAM_CODEC`,
 //! `TooltipDisplay.STREAM_CODEC`, `TypedEntityData.streamCodec` and
-//! `ByteBufCodecs.holderSet` in vanilla 26.4-pre-1.
+//! `ByteBufCodecs.holderSet` in vanilla 26.4.
 use super::{Component, Nested, component};
 use crate::{
     Error, Result,
