@@ -643,9 +643,9 @@ const ALLOW_THP: libmimalloc_sys::mi_option_t = 43;
 /// each new class otherwise pays for the whole page: after a render distance cycle (#19332) the
 /// committed memory no thread has touched was 622 MB in the arenas with eager commit and 133 MB
 /// with this, and the process's own committed bytes at the same resident set fell by about 500 MB.
-/// What it costs is a page fault per block first touched; filling the view to render distance 128
-/// took 123 s against 122 s with eager commit on this machine, and a frame's own cost in a world
-/// already loaded is not measured.
+/// What it costs is a page fault per block first touched; on the game's flight benchmark at
+/// render distance 128, median frame time was unchanged (15.29 against 15.44 ms with eager
+/// commit), and filling the view took 123 s against 122 s on this machine.
 ///
 /// On Linux it also turns transparent huge pages off for the process.
 /// mimalloc asks for them on its arenas (`MADV_HUGEPAGE`, so `madvise` systems
@@ -744,19 +744,41 @@ struct Answer {
 
 static ANSWERS: std::sync::Mutex<Vec<Answer>> = std::sync::Mutex::new(Vec::new());
 
-thread_local! {
-    /// The ask this thread last answered, for [`release_if_asked`]: `None` until its first call, as
-    /// an ask nobody saw is not this thread's.
-    static ASK_ANSWERED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+/// A thread's own view of [`ANSWERS`]: the ask it last answered, and the id it registered under,
+/// kept here because `std::thread::current` may no longer be usable in a thread-local destructor.
+struct AnswerWatched {
+    answered: Option<u64>,
+    thread: Option<std::thread::ThreadId>,
 }
 
-fn record_answer(thread: std::thread::ThreadId, name: &str, ask: u64) {
+impl Drop for AnswerWatched {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread {
+            ANSWERS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|entry| entry.thread != thread);
+        }
+    }
+}
+
+thread_local! {
+    /// The ask this thread last answered, for [`release_if_asked`]: `None` until its first call, as
+    /// an ask nobody saw is not this thread's. When the thread exits, its destructor forgets the
+    /// entry in [`ANSWERS`] so [`release_summary`] does not list exited workers as silent.
+    static ASK_ANSWERED: std::cell::RefCell<AnswerWatched> =
+        const { std::cell::RefCell::new(AnswerWatched { answered: None, thread: None }) };
+}
+
+fn record_answer(ask: u64) {
+    let current = std::thread::current();
+    let thread = current.id();
     let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
     match answers.iter_mut().find(|entry| entry.thread == thread) {
         Some(entry) => entry.answered = ask,
         None => answers.push(Answer {
             thread,
-            name: name.to_owned(),
+            name: current.name().unwrap_or("unnamed").to_owned(),
             answered: ask,
         }),
     }
@@ -770,23 +792,30 @@ fn record_answer(thread: std::thread::ThreadId, name: &str, ask: u64) {
 /// The first call registers the thread for [`release_summary`] and answers nothing: an ask made
 /// before the thread looked is not its own.
 pub fn release_if_asked() -> bool {
-    let ask = release_seen();
-    let thread = std::thread::current();
-    let (id, name) = (thread.id(), thread.name().unwrap_or("unnamed").to_owned());
-    let asked = ASK_ANSWERED.with(|answered| match answered.get() {
-        Some(seen) if seen == ask => false,
-        Some(_) => {
-            answered.set(Some(ask));
-            true
-        }
-        None => {
-            answered.set(Some(ask));
-            record_answer(id, &name, ask);
-            false
+    answer_ask(release_seen())
+}
+
+/// [`release_if_asked`] for the ask `ask` (the value [`release_seen`] returned): the thread answers
+/// it unless it answered it already, or it is the thread's first look.
+fn answer_ask(ask: u64) -> bool {
+    let asked = ASK_ANSWERED.with(|watched| {
+        let mut watched = watched.borrow_mut();
+        match watched.answered {
+            Some(seen) if seen == ask => false,
+            Some(_) => {
+                watched.answered = Some(ask);
+                true
+            }
+            None => {
+                watched.answered = Some(ask);
+                watched.thread = Some(std::thread::current().id());
+                record_answer(ask);
+                false
+            }
         }
     });
     if asked {
-        record_answer(id, &name, ask);
+        record_answer(ask);
         release_free_memory();
     }
     asked
@@ -988,28 +1017,60 @@ pub fn keep_stdio_from_children() {
 
 #[cfg(test)]
 mod tests {
-    /// A thread answers an ask once, and only when it looks: the first call registers it and answers
-    /// nothing, and an ask it already answered is not answered again. A thread that never calls it is
-    /// exactly the one whose heap keeps the peak's free pages.
+    /// A thread answers an ask once, and only when it looks: the first look registers it and answers
+    /// nothing, and an ask it already answered is not answered again. Asks are passed in, not read
+    /// from the process-wide counter, which other tests in this binary bump. A thread that exits is
+    /// forgotten by `release_summary` instead of being listed as silent.
     #[test]
     fn a_release_ask_is_answered_once_and_only_by_a_thread_that_looks() {
-        use std::sync::atomic::Ordering;
+        let id = std::thread::current().id();
+        let registered = || {
+            super::ANSWERS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|entry| entry.thread == id)
+                .map(|entry| entry.answered)
+        };
         assert!(
-            !super::release_if_asked(),
-            "the first call registers the thread, it does not answer an ask made before it looked"
+            !super::answer_ask(100),
+            "the first look registers the thread, it does not answer an ask made before it looked"
+        );
+        assert_eq!(registered(), Some(100));
+        assert!(
+            !super::answer_ask(100),
+            "no ask since the one it registered at"
         );
         assert!(
-            !super::release_if_asked(),
-            "no ask since the one it answered: nothing to give back"
-        );
-        super::RELEASE_ASKED.fetch_add(1, Ordering::SeqCst);
-        assert!(
-            super::release_if_asked(),
+            super::answer_ask(101),
             "an ask since it last looked is answered"
         );
-        assert!(!super::release_if_asked(), "and answered once");
+        assert_eq!(registered(), Some(101));
+        assert!(!super::answer_ask(101), "and answered once");
+        assert!(super::answer_ask(102));
+        assert_eq!(registered(), Some(102));
+    }
+
+    /// A worker that exits drops out of the summary's watchers and its silence: it answered ask 0,
+    /// and the asks have since moved on by several, so without the exit it would be listed silent.
+    #[test]
+    fn an_exited_thread_is_forgotten_by_the_release_summary() {
+        std::thread::Builder::new()
+            .name("test-exited-watcher".into())
+            .spawn(|| {
+                assert!(!super::answer_ask(0), "the first look registers at ask 0");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        // Asks only grow (other tests may add more): at least five since the exited thread's.
+        super::RELEASE_ASKED.fetch_add(5, std::sync::atomic::Ordering::SeqCst);
         let summary = super::release_summary();
         assert!(summary.contains("watchers"), "{summary}");
+        assert!(
+            !summary.contains("test-exited-watcher"),
+            "an exited thread is forgotten and not reported as silent: {summary}"
+        );
     }
 
     /// Without `HORIZON_WORKER_THREADS`, the count is the machine's.

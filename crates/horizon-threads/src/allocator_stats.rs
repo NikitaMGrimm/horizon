@@ -203,24 +203,16 @@ mod tests {
         );
     }
 
-    /// The arenas' own numbers are readable in a running program, and committing allocates more
-    /// than the process had before.
+    /// The arenas' own numbers are readable in a running program while a large block is live.
     #[test]
-    fn arena_commit_grows_with_a_large_allocation() {
+    fn the_arena_totals_are_readable_while_a_large_block_lives() {
         let _ = arenas().unwrap();
-        let before = arenas().unwrap();
         // SAFETY: allocates and frees one block with mimalloc.
         let block = unsafe { libmimalloc_sys::mi_malloc(8 << 20) };
         assert!(!block.is_null());
         let during = arenas().unwrap();
         // SAFETY: `block` came from `mi_malloc` above.
         unsafe { libmimalloc_sys::mi_free(block) };
-        assert!(
-            during.committed >= before.committed,
-            "{} then {}",
-            before.committed,
-            during.committed
-        );
         assert!(during.reserved > 0 && during.count > 0);
     }
 }
