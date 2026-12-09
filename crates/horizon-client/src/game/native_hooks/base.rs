@@ -808,7 +808,8 @@ impl Game<'_> {
         self.fire_health_hud(inputs, wi, hi, draws);
     }
     /// Raw mouse button input on any screen, before dispatch; cancel skips dispatch and Post.
-    /// Button/modifiers use the same GLFW encoding as screen hooks. Synthetic clicks skip it.
+    /// Button/modifiers use the same GLFW encoding as screen hooks. Synthetic clicks skip it,
+    /// except a gamepad's over a mod's own screen.
     pub(in crate::game) fn native_mouse_button_pre(
         &mut self,
         button: i32,
@@ -1261,7 +1262,8 @@ impl Game<'_> {
     /// `screen.id` from the title state machine). It does not fire on the
     /// connect and loading screens, nor for server dialogs or prompts.
     /// The active book or sign editor receives it, including clicks routed
-    /// there from the controller or keyboard focus.
+    /// there from the controller or keyboard focus. A gamepad's click also
+    /// fires it over a mod's own screen; a keyboard-focus click there does not.
     pub(in crate::game) fn native_screen_mouse_button_pressed_pre(
         &self,
         screen: &ScreenView<'_>,
@@ -1325,7 +1327,8 @@ impl Game<'_> {
     /// `menu`; the title's own). It
     /// does not fire on the connect and loading screens or server dialogs and
     /// prompts. The active book or sign editor receives it, including wheels
-    /// routed there from a controller.
+    /// routed there from a controller. A gamepad's wheel also fires it over a
+    /// mod's own screen; one the keyboard's focus sends there does not.
     pub(in crate::game) fn native_screen_mouse_scrolled_pre(
         &self,
         screen: &ScreenView<'_>,
@@ -4699,9 +4702,9 @@ impl Game<'_> {
     /// a single-player game (as the inventory doesn't). True when it is open:
     /// false while another screen is (or another mod's), over the title
     /// screen, a book, a sign editor, a dialog or a prompt, while the world
-    /// loads, and anywhere but the window's own client (the server thread, a
-    /// dedicated server). A gamepad can close it (B, Start) but not click on
-    /// it: its clicks don't reach the mouse hooks.
+    /// loads, and anywhere but the window's own client (the server thread, a dedicated server). A
+    /// gamepad's clicks, wheel and drags reach the mouse hooks as the mouse's do, B and Start ask
+    /// the Escape hook first, and the on-screen keyboard types into a focused `widget_text_field`.
     pub(in crate::game) fn mod_screen_open(&mut self, mod_id: &str) -> bool {
         // What `screen_hooks_open` would refuse over the world: the mod's
         // screen would be up with no hook to draw or click it.
@@ -4731,6 +4734,35 @@ impl Game<'_> {
         self.native_mod_screen
             .as_deref()
             .filter(|_| self.screen == Screen::Mod)
+    }
+    /// Grabs (`grab`) or frees the pointer over mod `mod_id`'s own screen,
+    /// as the world grabs it: hidden and held, its motion read with
+    /// `mod_screen_mouse_motion` instead of turning the player. True when the
+    /// pointer is grabbed after the call: false when releasing, when `mod_id`'s
+    /// screen is not open, or when the window cannot grab it now (unfocused);
+    /// the wish is kept, so the pointer is grabbed when the focus returns. Any
+    /// change of screen ends the grab, and closing the screen to the world
+    /// grabs the pointer for the world as before.
+    pub(in crate::game) fn mod_screen_grab_pointer(&mut self, mod_id: &str, grab: bool) -> bool {
+        if self.mod_screen() != Some(mod_id) {
+            return false;
+        }
+        self.native_screen_pointer.grab = grab;
+        if grab != self.captured {
+            self.capture(grab);
+        }
+        if grab && !self.captured {
+            // Refused: the window keeps the wish for its focus.
+            self.regrab_on_refocus = true;
+        }
+        grab && self.captured
+    }
+    /// The motion of the grabbed pointer over mod `mod_id`'s own screen since
+    /// it opened, summed, in the raw device units the world's mouse look turns
+    /// by; it doesn't change while the pointer is free (read `cursor` then).
+    /// None when `mod_id`'s screen is not open.
+    pub(in crate::game) fn mod_screen_mouse_motion(&self, mod_id: &str) -> Option<[f64; 2]> {
+        (self.mod_screen() == Some(mod_id)).then(|| self.native_screen_pointer.motion())
     }
     /// Active Options page name (`"key_binds"`, `"controls"`, `"main"`, ...) when
     /// `Screen::Options` is open, or `None` otherwise.
@@ -4984,24 +5016,26 @@ fn options_page_name(screen: Screen, page: horizon_client::options_ui::Page) -> 
         return None;
     }
     use horizon_client::options_ui::Page;
-    Some(match page {
-        Page::Main => "main",
-        Page::Video => "video",
-        Page::Sound => "sound",
-        Page::Controls => "controls",
-        Page::KeyBinds => "key_binds",
-        Page::Mouse => "mouse",
-        Page::Chat => "chat",
-        Page::Accessibility => "accessibility",
-        Page::Language => "language",
-        Page::Font => "font",
-        Page::Packs => "packs",
-        Page::Mods => "mods",
-        Page::Graphics => "graphics",
-        Page::ShaderPacks => "shader_packs",
-        _ => "other",
-    }
-    .to_owned())
+    Some(
+        match page {
+            Page::Main => "main",
+            Page::Video => "video",
+            Page::Sound => "sound",
+            Page::Controls => "controls",
+            Page::KeyBinds => "key_binds",
+            Page::Mouse => "mouse",
+            Page::Chat => "chat",
+            Page::Accessibility => "accessibility",
+            Page::Language => "language",
+            Page::Font => "font",
+            Page::Packs => "packs",
+            Page::Mods => "mods",
+            Page::Graphics => "graphics",
+            Page::ShaderPacks => "shader_packs",
+            _ => "other",
+        }
+        .to_owned(),
+    )
 }
 
 #[cfg(test)]

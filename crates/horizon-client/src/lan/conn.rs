@@ -16,6 +16,7 @@ use super::{
     io_pool::{self, Session as _},
 };
 use crate::raw_payloads::{Side, Transport};
+use crate::text::Text;
 use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnWriter, Connection, Counters},
@@ -53,6 +54,13 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// sockets would otherwise take for 30 s each. Configuration and play keep [`READ_TIMEOUT`] (a
 /// resource pack downloads in configuration).
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the configuration steps a client completes by itself (answering the known packs,
+/// the content check, finishing) may wait on it in all. Vanilla has no such limit, but its
+/// players in configuration hold no place in the player list; here an admitted login holds one
+/// from `try_admit` on, and each packet renews [`READ_TIMEOUT`], so a client that only answered
+/// pings or sent stray packets would hold it for good. The steps that wait on the player (the
+/// code of conduct, the resource pack prompt) and the server's own work don't count.
+const CONFIGURATION_LIMIT: Duration = Duration::from_secs(120);
 /// Vanilla's server-side disconnect during login is a JSON component.
 fn login_disconnect(c: &mut Connection, reason: &horizon_core::nbt::Tag) {
     let json = component_json(reason);
@@ -315,6 +323,8 @@ pub struct PlayerSender {
     /// The host and port the client typed in its handshake ([`typed_address`]), None for a
     /// connection that sent none.
     pub connect: Option<(Arc<str>, u16)>,
+    /// The older release the client is on, `None` for 26.3 (`Connection::older_client`).
+    pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
 }
 #[derive(Clone)]
 enum To {
@@ -390,6 +400,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     #[cfg(test)]
@@ -431,6 +442,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         };
         (sender, move || inspect.queued_contents())
     }
@@ -451,6 +463,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     /// The bytes received from and sent to the client on the wire so far.
@@ -597,10 +610,29 @@ impl PlayerSender {
             return;
         }
         let mut held = self.held();
+        // Each body is projected and held, their charges are reserved as one sum, then they are counted: the
+        // same bodies in the same order and the same budget as one body at a time.
+        let start = held.len();
+        let mut cost = 0usize;
         for body in bodies {
             let Some(body) = cauldron_wire::project(body.into(), self.hidden_cauldron_kind) else {
                 continue;
             };
+            cost = cost.saturating_add(io_pool::charge(body.retained()));
+            held.push(body);
+        }
+        if self.reserve_body(cost) {
+            if super::packet_counts::counting() {
+                for body in &held[start..] {
+                    self.packet_counts.add_body(body);
+                }
+            }
+            return;
+        }
+        // A sum the budget does not take: reserve body by body, so the connection closes at the same body and
+        // keeps the ones before it.
+        let bodies: Vec<Body> = held.drain(start..).collect();
+        for body in bodies {
             if !self.reserve_body(io_pool::charge(body.retained())) {
                 self.close();
                 return;
@@ -790,6 +822,9 @@ pub(super) fn serve(
 ) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
     // LegacyQueryHandler, ahead of the frame decoder while status is on.
+    // A socket that sends nothing would otherwise hold the peek, and its thread and place, for
+    // good: the login's own timeout is set before it.
+    let _ = stream.set_read_timeout(Some(LOGIN_TIMEOUT));
     let mut first = [0u8; 1];
     if shared.enable_status() && stream.peek(&mut first).is_ok_and(|n| n == 1) && first[0] == 0xFE {
         return serve_legacy(stream, &shared);
@@ -848,7 +883,8 @@ fn serve_connection(
             let host = typed_address(&intention, c.is_memory())
                 .map(|(host, _)| host.to_string())
                 .unwrap_or_default();
-            serve_status(&mut c, &shared, intention.protocol, &host)
+            let address = (!c.is_memory()).then_some(address.ip());
+            serve_status(&mut c, &shared, intention.protocol, address, &host)
         }
         handshake::TRANSFER if !shared.accepts_transfers() => {
             login_disconnect(
@@ -893,7 +929,7 @@ fn serve_connection(
                 return Ok(());
             }
             let typed = typed_address(&intention, c.is_memory());
-            serve_login(c, address, typed, &shared, counted)
+            serve_login(c, address, intention.protocol, typed, &shared, counted)
         }
         other => Err(format!("unknown intent {other}")),
     }
@@ -926,6 +962,7 @@ fn serve_status(
     c: &mut Connection,
     shared: &Shared,
     protocol: i32,
+    address: Option<std::net::IpAddr>,
     virtual_host: &str,
 ) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
@@ -943,7 +980,7 @@ fn serve_status(
                     None => PROTOCOL_VERSION,
                 };
                 // The mods may change the answer, or cancel it: the connection then closes.
-                let Some(json) = shared.status_for(protocol, shown, virtual_host) else {
+                let Some(json) = shared.status_for(protocol, shown, address, virtual_host) else {
                     return Ok(());
                 };
                 c.send(
@@ -1196,6 +1233,57 @@ pub fn native_player_login_profile(
     crate::native_client_hooks::player_login_profile(player, name, properties);
 }
 
+/// A socket the listener accepted, before anything is read from it (`connection_accepted`).
+/// Runs on the listener's thread, so the callback it reaches has no host.
+#[inline(never)]
+pub fn native_connection_accepted(address: &str, cancel: &mut bool) {
+    crate::native_client_hooks::connection_accepted(address, cancel);
+}
+
+/// Whether a mod turns away the socket just accepted from `ip`. One atomic load, and nothing
+/// allocated, when none listens.
+pub(super) fn refused_on_accept(ip: std::net::IpAddr) -> bool {
+    if !mod_api::__private::listened(mod_api::HookId::ConnectionAccepted) {
+        return false;
+    }
+    let mut cancel = false;
+    native_connection_accepted(&ip.to_string(), &mut cancel);
+    cancel
+}
+
+/// A client's Login Start (`player_login_start`), before encryption and the Mojang lookup. Runs
+/// on the connection thread, so the callback it reaches has no host.
+#[inline(never)]
+pub fn native_player_login_start(
+    address: &str,
+    name: &str,
+    protocol: i32,
+    host: &str,
+    cancel: &mut bool,
+    reason: &mut Option<Text>,
+) {
+    crate::native_client_hooks::player_login_start(address, name, protocol, host, cancel, reason);
+}
+
+/// The disconnect reason, when a mod refuses the login that sent this Login Start.
+fn refused_at_login_start(
+    address: Option<std::net::IpAddr>,
+    name: &str,
+    protocol: i32,
+    host: &str,
+) -> Option<horizon_core::nbt::Tag> {
+    if !mod_api::__private::listened(mod_api::HookId::PlayerLoginStart) {
+        return None;
+    }
+    let address = address.map(|ip| ip.to_string()).unwrap_or_default();
+    let (mut cancel, mut reason) = (false, None);
+    native_player_login_start(&address, name, protocol, host, &mut cancel, &mut reason);
+    cancel.then(|| match reason {
+        Some(text) => crate::lan::data::component_nbt(&text.component()),
+        None => translatable("multiplayer.disconnect.generic", &[]),
+    })
+}
+
 /// Holds an admitted login's uuid until the login reaches play. Dropping it while armed releases
 /// the uuid, including while a panic unwinds.
 struct Admission<'a> {
@@ -1230,6 +1318,7 @@ impl Drop for Admission<'_> {
 fn serve_login(
     mut c: Connection,
     address: std::net::SocketAddr,
+    protocol: i32,
     typed: Option<(Arc<str>, u16)>,
     shared: &Arc<Shared>,
     counted: Option<super::Counted>,
@@ -1252,6 +1341,16 @@ fn serve_login(
                 ],
             ),
         );
+        return Ok(());
+    }
+    // `player_login_start`: the mods refuse a login before it costs a Mojang lookup.
+    if let Some(reason) = refused_at_login_start(
+        (!c.is_memory()).then_some(address.ip()),
+        &hello.name,
+        protocol,
+        typed.as_ref().map_or("", |(host, _)| host),
+    ) {
+        login_disconnect(&mut c, &reason);
         return Ok(());
     }
     let (mut name, mut address) = (hello.name.clone(), address);
@@ -1351,6 +1450,8 @@ fn serve_login(
         lost(shared, &user, &text);
         return Ok(());
     }
+    // A player's place now: a full server no longer closes this connection to make room.
+    shared.admitted();
     // Holds the admitted uuid until the login reaches play. A panic in a mod listener or in a
     // later login step drops it, which releases the uuid.
     let mut admitted = Admission::new(shared.as_ref(), uuid);
@@ -1575,9 +1676,11 @@ fn login_and_configure(
         }),
     )?;
     let mut info = ClientInformation::new(10);
-    let mut brand = String::from("vanilla");
+    // Empty until the client names itself, as `PlayerRef::client_brand` says.
+    let mut brand = String::new();
+    let mut automatic = CONFIGURATION_LIMIT;
     let known_pack = loop {
-        let (id, payload) = c.recv().map_err(e)?;
+        let (id, payload) = recv_within(c, &mut automatic)?;
         let Some(packet) = receive_configuration(
             c,
             id,
@@ -1742,7 +1845,7 @@ fn login_and_configure(
         send(c, cfg::Clientbound::Ping(cfg::Ping { id: 0 }))?;
         let mut content_match = false;
         loop {
-            let (id, payload) = c.recv().map_err(e)?;
+            let (id, payload) = recv_within(c, &mut automatic)?;
             let Some(packet) = receive_configuration(
                 c,
                 id,
@@ -1841,7 +1944,7 @@ fn login_and_configure(
     }
     send(c, cfg::Clientbound::FinishConfiguration(Empty))?;
     loop {
-        let (id, payload) = c.recv().map_err(e)?;
+        let (id, payload) = recv_within(c, &mut automatic)?;
         let Some(packet) = receive_configuration(
             c,
             id,
@@ -1881,6 +1984,30 @@ fn login_and_configure(
         brand,
         datapack_offer,
     }))
+}
+
+/// The next packet of a configuration step the client completes by itself, its wait taken from
+/// `left`, what is left of [`CONFIGURATION_LIMIT`]: the read waits no longer than that. The
+/// integrated server's own player, over memory, has no limit.
+fn recv_within(c: &mut ConfigIo<'_>, left: &mut Duration) -> Result<(i32, Vec<u8>), String> {
+    let e = |e: horizon_protocol::Error| e.to_string();
+    if c.is_memory() {
+        return c.recv().map_err(e);
+    }
+    if left.is_zero() {
+        return Err("configuration took too long".into());
+    }
+    let shortened = *left < READ_TIMEOUT;
+    if shortened {
+        c.reader.set_read_timeout(Some(*left)).map_err(e)?;
+    }
+    let start = Instant::now();
+    let packet = c.recv();
+    *left = left.saturating_sub(start.elapsed());
+    if shortened {
+        c.reader.set_read_timeout(Some(READ_TIMEOUT)).map_err(e)?;
+    }
+    packet.map_err(e)
 }
 
 fn send_payload_control(
@@ -2262,7 +2389,6 @@ fn play(
         shared.release(parts.uuid);
         return;
     };
-    shared.entered_play();
     let pending = Arc::new(AtomicUsize::new(0));
     let outbox = match io_pool::Outbox::new(pending.clone(), !c.is_memory()) {
         Ok(outbox) => outbox,
@@ -2294,6 +2420,7 @@ fn play(
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
         packet_counts: packet_counts.clone(),
         connect: typed,
+        older_client: c.older_client(),
     };
     let required_pack = shared
         .config
@@ -3080,6 +3207,92 @@ mod tests {
         );
     }
 
+    /// A mod hears a Login Start's address, name, protocol and host, and its refusal reaches
+    /// the client with its reason as the very first packet: an online server has asked for no
+    /// encryption, and so for no Mojang lookup.
+    #[test]
+    fn a_refused_login_start_disconnects_before_encryption() {
+        use mod_api::{Flow, Hooks, ModEntry, PlayerLoginStartEvent};
+
+        crate::native_client_hooks::test_hooks::install();
+
+        type Seen = Arc<std::sync::Mutex<Vec<(String, String, i32, String)>>>;
+        struct Gate(Seen);
+        #[mod_api::__subscriptions]
+        impl Hooks for Gate {
+            fn player_login_start(&self, event: &mut PlayerLoginStartEvent<'_>) -> Flow {
+                self.0.lock().unwrap().push((
+                    event.address.to_owned(),
+                    event.name.to_owned(),
+                    event.protocol,
+                    event.host.to_owned(),
+                ));
+                *event.reason = Some(mod_api::Text::literal("No bots"));
+                Flow::Cancel
+            }
+        }
+
+        let lan = crate::lan::Lan::start_with(
+            Arc::new(SyncData::empty()),
+            crate::lan::NetConfig {
+                listen: false,
+                online: Some(Arc::new(crate::lan::OnlineMode::generate(false).unwrap())),
+                ..crate::lan::NetConfig::loopback(0, "Mods".into(), 8)
+            },
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let seen = Seen::default();
+        let mods: mod_platform::Mods =
+            vec![ModEntry::new("gate", Box::new(Gate(seen.clone())))].into();
+        let reply = mod_platform::testing::with_mods(mods, || {
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            let shared = lan.shared.clone();
+            let serve = mod_platform::testing::inherit_mods(move |server: &std::net::TcpStream| {
+                let c = Connection::from_stream(server.try_clone().unwrap()).unwrap();
+                let _ = super::serve_connection(c, peer, shared, None);
+            });
+            let worker =
+                horizon_guest_stack::spawn("mod-gate".into(), move || serve(&server)).unwrap();
+            let mut c = Connection::from_stream(client).unwrap();
+            c.send(
+                &handshake::Serverbound::Intention(handshake::Intention {
+                    protocol: PROTOCOL_VERSION,
+                    host: "play.example\0proxy".into(),
+                    port: 25565,
+                    intent: handshake::LOGIN,
+                })
+                .encode(),
+            )
+            .unwrap();
+            c.send(
+                &login::Serverbound::Hello(login::ServerHello {
+                    name: "Bot_1".into(),
+                    uuid: 0,
+                })
+                .encode(),
+            )
+            .unwrap();
+            let (id, payload) = c.recv().unwrap();
+            worker.join().unwrap();
+            login::Clientbound::decode(id, &payload).unwrap()
+        });
+        match reply {
+            login::Clientbound::Disconnect(d) => assert_eq!(d.reason_json, "\"No bots\""),
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                "127.0.0.1".to_owned(),
+                "Bot_1".to_owned(),
+                PROTOCOL_VERSION,
+                "play.example".to_owned()
+            )]
+        );
+    }
+
     /// arismoko/horizon#3209: a client may announce its channels while the server waits on a configuration
     /// task (here the code of conduct). With no typed declaration the wait reads packets
     /// itself; the list must still be kept.
@@ -3115,6 +3328,35 @@ mod tests {
             .unwrap();
         let announced = io.channels.announced.as_ref().map(|list| list.list());
         assert_eq!(announced, Some(vec!["voicechat:secret".to_owned()]));
+    }
+
+    /// A client that keeps sending packets but never finishes a configuration step it completes
+    /// by itself runs out of the steps' allowance, however often it sends.
+    #[test]
+    fn a_trickle_of_packets_does_not_stretch_the_configuration_steps() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut client = Connection::from_stream(TcpStream::connect(address).unwrap()).unwrap();
+            let pong = cfg::Serverbound::Pong(cfg::Ping { id: 1 }).encode();
+            while client.send(&pong).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut server = Connection::from_stream(stream).unwrap();
+        server.reader.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        let (events, _receiver) = super::super::event_channel_with_capacity(1 << 20);
+        let mut io = ConfigIo::new(&mut server, Transport::empty(), events).unwrap();
+        let mut left = Duration::from_millis(300);
+        let start = Instant::now();
+        let mut read = 0;
+        while recv_within(&mut io, &mut left).is_ok() {
+            read += 1;
+            assert!(start.elapsed() < Duration::from_secs(5), "never ran out");
+        }
+        assert!(read > 1, "the packets were read: {read}");
+        assert!(left.is_zero());
     }
 
     #[test]
@@ -3618,6 +3860,54 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// `PlayerRef::client_brand` documents an empty brand for a client that sent none, which a
+    /// mod needs to tell it from a vanilla one.
+    #[test]
+    fn a_client_that_sends_no_brand_joins_with_none() {
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::lan(0, "Owner - World".into(), 8)
+        };
+        let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+        let mut c = Connection::local(lan.connect_local().unwrap());
+        c.reader
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        login_profile(&mut c, "Owner");
+        c.send(&login::Serverbound::LoginAcknowledged(horizon_protocol::packets::Empty).encode())
+            .unwrap();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::SelectKnownPacks(p) => {
+                    c.send(&cfg::Serverbound::SelectKnownPacks(p).encode())
+                        .unwrap();
+                }
+                cfg::Clientbound::FinishConfiguration(_) => break,
+                _ => {}
+            }
+        }
+        c.send(&cfg::Serverbound::FinishConfiguration(horizon_protocol::packets::Empty).encode())
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let brand = loop {
+            let joined = lan
+                .poll()
+                .into_iter()
+                .find_map(|receipt| match receipt.into_parts() {
+                    (crate::lan::NetEvent::Joined(joined), _) => Some(joined.brand),
+                    _ => None,
+                });
+            if let Some(brand) = joined {
+                break brand;
+            }
+            assert!(std::time::Instant::now() < deadline, "no join");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(brand, "");
     }
 
     #[test]
@@ -4441,6 +4731,7 @@ mod outgoing_budget_tests {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     #[test]
@@ -4576,6 +4867,52 @@ mod outgoing_budget_tests {
         s.send(Vec::with_capacity(io_pool::MAX_PENDING));
         assert!(!outbox(&s).alive());
         assert_eq!(outbox(&s).queued(), 0);
+    }
+    /// A held `send_many` holds the same bodies (a shared one still the one shared copy), in the same order and at
+    /// the same charge, with the sum reserved at once.
+    #[test]
+    fn a_held_send_many_holds_the_same_bodies_at_the_same_charge_in_bulk() {
+        let shared = Body::shared(vec![7, 1, 2]);
+        let s = sender(Framing::Network(None));
+        let _hold = Holding::start();
+        s.send_many([
+            Body::from(vec![1u8, 2]),
+            shared.clone(),
+            Body::from(Vec::<u8>::with_capacity(64)),
+        ]);
+        s.send_many([shared.clone()]);
+        s.send_many(Vec::<Body>::new());
+        let held = s.held_bodies();
+        assert_eq!(held.len(), 4);
+        assert_eq!(
+            s.pending.load(Ordering::Relaxed),
+            io_pool::charge(2) + io_pool::charge(3) + io_pool::charge(64) + io_pool::charge(3)
+        );
+        assert!(outbox(&s).alive());
+        let (Body::Shared(original), Body::Shared(kept)) = (&shared, &held[3]) else {
+            panic!("the shared body stays shared");
+        };
+        assert!(Arc::ptr_eq(original, kept), "the one shared copy");
+    }
+    /// Past the budget a held `send_many` closes the connection at the same body as body by body: the bodies
+    /// before it stay held and charged, the rest are dropped.
+    #[test]
+    fn a_held_send_many_past_the_budget_closes_at_the_same_body_in_bulk() {
+        let s = sender(Framing::Network(None));
+        // Room for two of the bodies below, not three.
+        s.pending.store(
+            io_pool::MAX_PENDING - 2 * io_pool::charge(100) - 1,
+            Ordering::Relaxed,
+        );
+        let _hold = Holding::start();
+        s.send_many((0..5u8).map(|i| {
+            let mut body = Vec::with_capacity(100);
+            body.push(i);
+            body
+        }));
+        assert_eq!(s.held_bodies(), [vec![0u8], vec![1]]);
+        assert_eq!(s.pending.load(Ordering::Relaxed), io_pool::MAX_PENDING - 1);
+        assert!(!outbox(&s).alive(), "past the budget the connection closes");
     }
 }
 

@@ -53,7 +53,8 @@ impl Game<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.server_items = self.server_items(&registries);
+        let items = self.server_items(&registries);
+        self.set_server_items(items);
         if let Some(r) = self.remote.as_mut() {
             r.enchantments = enchantments;
             let bits = ceil_log2(biomes.len());
@@ -129,6 +130,12 @@ impl Game<'_> {
         r.position_sender = Default::default();
         r.predictions.clear();
         self.set_mode_id(spawn.game_type);
+        // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
+        // previousGameType.orElse(null))` takes the server's previous mode as it is,
+        // not the one the client happened to leave.
+        self.previous_mode = spawn
+            .previous_game_type
+            .map(crate::game::game_mode::mode_from_id);
         self.dim = Dim::from_id(&spawn.dimension);
         self.audio.set_world(&spawn.dimension);
         // ClientPacketListener.handleLogin / handleRespawn: the server's

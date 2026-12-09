@@ -912,7 +912,8 @@ pub trait LevelsBackendMut {
     /// spawn pass on, as `set_spawn_limits` does for all of them, with the same keeping and
     /// refusals. `MobCategory::Misc` has no limit: false, with nothing set.
     #[access(WorldOnly)]
-    fn level_set_spawn_limit(&mut self, level: LevelRef, category: MobCategory, limit: u32) -> bool;
+    fn level_set_spawn_limit(&mut self, level: LevelRef, category: MobCategory, limit: u32)
+    -> bool;
     /// Sets how many ticks pass between one category's natural spawn passes (Paper's
     /// `World#setTicksPerSpawns`), from the next pass on: 1 is every tick, as monsters have it,
     /// and vanilla gives creatures 400. Kept and refused as `set_spawn_limits`. False, with
@@ -1343,6 +1344,23 @@ pub trait LevelsBackendMut {
     #[access(WorldOnly)]
     fn chunk_resend(&mut self, chunk: ChunkRef) -> Result<(), ChunkRefusal>;
     /// Side: server.
+    /// Generate the terrain of each loaded chunk of `chunks` again from the level's own generator
+    /// and seed, as a fresh world would (noise, surface, carvers, structures, then the features,
+    /// which may spill into the eight chunks around), and put it in place of what stands there:
+    /// blocks, biomes and block entities are the new ones, light is queued to be worked out again,
+    /// and the chunk goes whole to its watchers at the end of the tick. Entities and players stay.
+    /// The ring around each chunk is generated for the features but not written. Returns how many
+    /// chunks were replaced. Refusals are whole, checked before any chunk changes, and named by
+    /// `RegenRefusal`: `Stale`, `Client`, `NotInPlace`, `NotLoaded` (a chunk is not loaded),
+    /// `NoGenerator` (the level has no generator of the engine's own) and `TooManyChunks` (over 64
+    /// a call; the generation runs on the server thread).
+    #[access(WorldOnly)]
+    fn level_regenerate_chunks(
+        &mut self,
+        level: LevelRef,
+        chunks: &[[i32; 2]],
+    ) -> Result<u32, RegenRefusal>;
+    /// Side: server.
     /// Plays sound event `sound` at `at` for the players in this level
     /// within range (16 blocks, times the volume above 1), as
     /// `ServerLevel.playSound(null, ...)` does, under `source`'s volume
@@ -1704,6 +1722,43 @@ pub trait LevelsBackendMut {
         pos: [i32; 3],
         feature: &str,
     ) -> Result<bool, FeatureRefusal>;
+    /// Side: server.
+    /// Place the registry structure `structure` (`minecraft:village_plains`, `minecraft:shipwreck`)
+    /// with its start in the chunk of `pos`, as `/place structure` does (`Structure.generate` for
+    /// that chunk, then `StructureStart.placeInChunk` for every chunk of the start's box with the
+    /// level's random): its pieces, their block entities and loot, and the entities they carry.
+    /// `Ok(true)` when it placed, `Ok(false)` when the structure found no start there, a chunk of
+    /// its box is not loaded, `pos` is locked by a carrier transfer, or a piece failed to place.
+    /// Each refusal queues nothing and is named by `StructureRefusal`: `Stale`, `Client`,
+    /// `NotInPlace` and `UnknownStructure`. The changed blocks go out as the level's own writes do.
+    #[access(WorldOnly)]
+    fn level_generate_structure(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        structure: &str,
+    ) -> Result<bool, StructureRefusal>;
+    /// Side: server.
+    /// Use `item` on the block at `pos` from `face` as a survival player standing beside that
+    /// face would, with no player of the caller's: the engine runs the path a player's right
+    /// click takes (`ServerGamePacketListenerImpl.handleUseItemOn`: reach, protection and the
+    /// border, the block's use, then the item's `useOn`, with the mods' hooks) for a
+    /// connectionless actor that exists for this call only, so every item does what it does in
+    /// a hand (bucket, flint and steel, hoe, shovel, axe, bone meal, spawn eggs, mod items).
+    /// `item` is a value: nothing is taken from anywhere, and what the use costs is the mod's to
+    /// decide. `Success` when the click was consumed, `Pass` when nothing took the item, `Fail`
+    /// when the click was refused (an unloaded or locked position, out of reach, protected) or
+    /// started an effect an actor cannot take part in (a menu, sleep, a ride). Each refusal acts
+    /// on nothing and is named by `UseRefusal`: `Stale`, `Client`, `NotInPlace` and
+    /// `UnknownItem`.
+    #[access(WorldOnly)]
+    fn level_use_item_on_block(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        item: ItemStack,
+        face: Direction,
+    ) -> Result<InteractionResult, UseRefusal>;
     /// Side: both.
     /// Apply bone meal to the block at `pos` as a dispenser does (`BoneMealItem.growCrop`, then
     /// `growWaterPlant`), with no player and no item: the mods' `bonemeal` hook first, level event

@@ -9,6 +9,8 @@
 //! server thread's), never on a client's.
 #[path = "native_server/argument_kinds.rs"]
 mod argument_kinds;
+#[path = "native_server/command_reply.rs"]
+mod command_reply;
 #[path = "native_server/registered_commands.rs"]
 mod registered_commands;
 #[cfg(test)]
@@ -525,27 +527,24 @@ impl Game<'_> {
         {
             return false;
         }
-        let Some(mut host) = self.lan.take() else {
-            return false;
-        };
-        let index = host.hub.guests.iter().position(|g| {
-            g.is_fake()
-                && g.uuid == player.fields().uuid
-                && g.entity_id as u32 == player.fields().entity.id()
-                && host
-                    .hub
-                    .holder_guest(g.uuid, &g.dimension)
-                    .is_some_and(|owner| owner.conn == g.conn)
-        });
-        let removed = if let Some(index) = index {
+        self.with_lan_lifted(|game, host| {
+            let index = host.hub.guests.iter().position(|g| {
+                g.is_fake()
+                    && g.uuid == player.fields().uuid
+                    && g.entity_id as u32 == player.fields().entity.id()
+                    && host
+                        .hub
+                        .holder_guest(g.uuid, &g.dimension)
+                        .is_some_and(|owner| owner.conn == g.conn)
+            });
+            let Some(index) = index else {
+                return false;
+            };
             let guest = host.hub.guests.remove(index);
-            self.cleanup_fake_player(&mut host, &guest);
+            game.cleanup_fake_player(host, &guest);
             true
-        } else {
-            false
-        };
-        self.lan = Some(host);
-        removed
+        })
+        .unwrap_or(false)
     }
 
     /// A fake player acts as a player does, through the game's own path for the action
@@ -745,20 +744,18 @@ impl Game<'_> {
 
     /// Drop the fake players belonging to a level as it closes.
     pub(super) fn remove_level_fake_players(&mut self, dimension: &str) {
-        let Some(mut host) = self.lan.take() else {
-            return;
-        };
-        let mut i = 0;
-        while i < host.hub.guests.len() {
-            let g = &host.hub.guests[i];
-            if g.is_fake() && g.dimension == dimension {
-                let guest = host.hub.guests.remove(i);
-                self.cleanup_fake_player(&mut host, &guest);
-            } else {
-                i += 1;
+        self.with_lan_lifted(|game, host| {
+            let mut i = 0;
+            while i < host.hub.guests.len() {
+                let g = &host.hub.guests[i];
+                if g.is_fake() && g.dimension == dimension {
+                    let guest = host.hub.guests.remove(i);
+                    game.cleanup_fake_player(host, &guest);
+                } else {
+                    i += 1;
+                }
             }
-        }
-        self.lan = Some(host);
+        });
     }
 
     /// Whether a live player handle names a connectionless actor.
@@ -1307,7 +1304,7 @@ impl Game<'_> {
 
     /// Validate identity without requiring a live body: sending to an online
     /// displaced player still works, as it did through the UUID send path.
-    fn message_player_uuid(&self, player: PlayerRef) -> Option<u128> {
+    pub(super) fn message_player_uuid(&self, player: PlayerRef) -> Option<u128> {
         (self.native_acting_player() == Some(player) || self.online_player_record(player).is_some())
             .then_some(player.uuid())
     }
@@ -1882,7 +1879,10 @@ impl Game<'_> {
         };
         self.native_command_filter = filter;
         self.command_source = outer;
-        (result.unwrap_or_else(|panic| std::panic::resume_unwind(panic)), lines)
+        (
+            result.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            lines,
+        )
     }
     /// The open world's folder (`world/`, beside its `level.dat`): a server
     /// mod keeps its data in a folder of its own there, so the world's
@@ -2316,7 +2316,8 @@ impl Game<'_> {
     /// `ServerHost::mod_command_raw`: the leaf text of the mod command whose
     /// `run_mod_command` listeners are running, None outside them.
     pub(super) fn mod_command_raw(&self) -> Option<String> {
-        mod_api::content::crash::current_native_call().filter(|call| call.hook == "run_mod_command")?;
+        mod_api::content::crash::current_native_call()
+            .filter(|call| call.hook == "run_mod_command")?;
         self.exec.native_command_raw.clone()
     }
 
@@ -4061,7 +4062,11 @@ mod tests {
 
         let opened = Arc::new(AtomicBool::new(false));
         mod_platform::testing::with_mods(
-            vec![mod_api::ModEntry::new("menus", Box::new(Menus(opened.clone())))].into(),
+            vec![mod_api::ModEntry::new(
+                "menus",
+                Box::new(Menus(opened.clone())),
+            )]
+            .into(),
             || {
                 super::super::native_guest_turn_tests::with_guests(|game| {
                     game.build_registries();
@@ -4090,7 +4095,9 @@ mod tests {
                 _: &mut dyn mod_api::ServerHost,
                 event: &mut mod_api::RegisterCommandsEvent<'_>,
             ) {
-                event.commands.push(mod_api::Command::new("scoped <message:text>"));
+                event
+                    .commands
+                    .push(mod_api::Command::new("scoped <message:text>"));
             }
 
             fn run_mod_command(
@@ -4126,7 +4133,11 @@ mod tests {
         }
 
         mod_platform::testing::with_mods(
-            vec![mod_api::ModEntry::new("scoped_commands", Box::new(Commands))].into(),
+            vec![mod_api::ModEntry::new(
+                "scoped_commands",
+                Box::new(Commands),
+            )]
+            .into(),
             || {
                 super::super::native_guest_turn_tests::with_guests(|game| {
                     game.build_registries();
@@ -4140,7 +4151,8 @@ mod tests {
                         parameters: Vec::new(),
                     };
                     assert_eq!(
-                        game.run_function(&function, None, game.server_source()).unwrap(),
+                        game.run_function(&function, None, game.server_source())
+                            .unwrap(),
                         Outcome::Value(1)
                     );
                     assert!(game.exec.functions.is_empty());
@@ -4774,7 +4786,10 @@ mod tests {
         let (t, levels, problems) = tree(&[mod_api::Command::new("cu callItemClear")]);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(levels.keys().collect::<Vec<_>>(), ["cu"]);
-        assert_eq!(t["children"]["cu"]["children"]["callItemClear"]["type"], "literal");
+        assert_eq!(
+            t["children"]["cu"]["children"]["callItemClear"]["type"],
+            "literal"
+        );
         let arguments = command_arguments();
         let mut dispatcher = Dispatcher::new();
         register_dispatcher(&mut dispatcher, &t, "native_mod_command", &arguments);
