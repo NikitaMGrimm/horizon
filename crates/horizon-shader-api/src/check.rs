@@ -147,6 +147,16 @@ impl CheckedStage {
         })
     }
 
+    /// Whether the entity stage reads the shared atlas's LabPBR maps (`entity_normal_map`,
+    /// `entity_specular_map`): its pack's files name one (`stages::names_entity_maps`), so the
+    /// frame's group binds them.
+    pub fn entity_maps(&self) -> bool {
+        self.module
+            .global_variables
+            .iter()
+            .any(|(_, g)| g.name.as_deref() == Some("horizon_entity_normals"))
+    }
+
     /// Whether the stage's input has its light-source fields (`inputs::light_source`): its
     /// pack's files name one (`stages::names_light_source`), so the renderer's constructor of
     /// it passes them.

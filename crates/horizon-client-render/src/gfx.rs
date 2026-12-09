@@ -7845,6 +7845,7 @@ impl Renderer {
                 .pbr_maps
                 .as_ref()
                 .and_then(|arrays| arrays.first().cloned()),
+            entity_maps: self.shared_material_maps.clone(),
             looks_layout: self.looks_layout.clone(),
         };
         let snapshot = self.native_build_snapshot();
@@ -8025,6 +8026,7 @@ impl Renderer {
             retained_entities: &self.static_entity_pipeline.get_bind_group_layout(1),
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
             pbr: self.pbr_maps.as_ref().and_then(|arrays| arrays.first()),
+            entity_maps: self.shared_material_maps.each_ref().map(Option::as_ref),
             looks: self.looks_layout.as_ref().filter(|_| terrain_looks),
         };
         let metadata = native_pack::Metadata::of(&report);

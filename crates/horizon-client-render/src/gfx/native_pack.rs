@@ -414,6 +414,11 @@ impl NativePack {
             terrain.pbr,
             terrain.linear,
         );
+        // The shared atlas's LabPBR maps, for an entity stage that names `entity_normal_map` or
+        // `entity_specular_map`: only then does every stage's layout bind them.
+        if (report.stages.iter()).any(|s| s.kind == StageKind::Entity && s.entity_maps()) {
+            frame.set_entity_maps(device, queue, terrain.entity_maps);
+        }
         let sun_path_rotation = report
             .sky
             .as_ref()
@@ -1278,6 +1283,109 @@ file = \"material.wgsl\"
         assert_eq!(drawn(""), (false, 0..12));
     }
 
+    /// An entity stage that reads the shared atlas's LabPBR maps builds, the material stage
+    /// beside it too (every stage's layout binds the two maps), with the maps and without.
+    #[test]
+    fn a_pack_whose_entities_read_the_atlas_maps_builds() {
+        use horizon_shader_api::{MANIFEST, Pack, check};
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let (globals, empty) = terrain_layouts(&device);
+        let report = || {
+            let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
+                            [sky]\nfile = \"sky.wgsl\"\n[material]\nfile = \"material.wgsl\"\n\
+                            [entity]\nfile = \"entity.wgsl\"\n";
+            let files = [
+                (MANIFEST, manifest),
+                (
+                    "sky.wgsl",
+                    "fn sky(input: SkyInput) -> vec4<f32> { return input.color; }\n",
+                ),
+                (
+                    "material.wgsl",
+                    "fn material(input: MaterialInput) -> Surface { return Surface(input.albedo); }\n",
+                ),
+                (
+                    "entity.wgsl",
+                    "fn entity(input: EntityInput) -> Surface {\n    \
+                     let n = entity_normal_map(input.uv);\n    \
+                     return Surface(vec4<f32>(input.albedo.rgb * n.b, entity_specular_map(input.uv).a));\n}\n",
+                ),
+            ]
+            .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
+            .into();
+            check(&Pack::from_files(files).unwrap()).unwrap()
+        };
+        let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries,
+            })
+        };
+        let entities = layout(&super::super::native_entity::entity_entries());
+        let retained = layout(&[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }]);
+        // A 16x16 atlas whose one texture has a normal map, as `set_shared_material_maps` uploads.
+        let built = crate::paged_maps::build(
+            (16, 16),
+            &[crate::paged_maps::SpriteMaps {
+                rect: [0, 0, 16, 16],
+                maps: [Some(vec![200; 16 * 16 * 4]), None],
+            }],
+            2048,
+        );
+        let map = built[0].as_ref().unwrap();
+        let normals = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: map.width,
+                    height: map.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &map.pixels,
+        );
+        for maps in [[None, None], [Some(&normals), None]] {
+            let report = report();
+            assert!(report.stages.iter().any(|s| s.entity_maps()));
+            let shape = TerrainShape {
+                entities: &entities,
+                retained_entities: &retained,
+                entity_maps: maps,
+                ..terrain_shape(&globals, &empty)
+            };
+            let built = NativePack::new(&device, &queue, &shape, report, &[], Default::default());
+            let pack = built.expect("the pack builds").0;
+            assert!(pack.terrain_layers().is_some() && pack.entity_layers().is_some());
+        }
+    }
+
     /// A pack with a sky stage and the manifest's `stages` after it.
     fn pack(stages: &str) -> horizon_shader_api::Report {
         use horizon_shader_api::{MANIFEST, Pack, check};
@@ -1384,6 +1492,7 @@ file = \"material.wgsl\"
             retained_entities: empty,
             weather_groups: [empty, empty],
             pbr: None,
+            entity_maps: [None, None],
             looks: None,
         }
     }
@@ -1438,6 +1547,7 @@ file = \"material.wgsl\"
         });
         let shape = TerrainShape {
             pbr: Some(&pbr),
+            entity_maps: [None, None],
             looks: Some(&looks),
             entities: &entities,
             ..terrain_shape(&globals, &empty)
@@ -1893,6 +2003,7 @@ file = \"material.wgsl\"
             retained_entities: &retained,
             weather_groups: [&empty, &empty],
             pbr: None,
+            entity_maps: [None, None],
             looks: None,
         };
         let build = |entity: &str| {

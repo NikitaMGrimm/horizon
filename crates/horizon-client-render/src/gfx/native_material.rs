@@ -386,6 +386,9 @@ pub struct TerrainShape<'a> {
     pub weather_groups: [&'a wgpu::BindGroupLayout; 2],
     /// The resource packs' LabPBR maps (normals, specular), when they ship any.
     pub pbr: Option<&'a [wgpu::Texture; 2]>,
+    /// The shared atlas's LabPBR paged maps (normals, specular; `paged_maps.rs`), which an entity
+    /// stage that names `entity_normal_map` or `entity_specular_map` reads; none without them.
+    pub entity_maps: [Option<&'a wgpu::Texture>; 2],
     /// The arenas' quad looks' group (`looks`), while sections carry them (`looks::wanted`).
     pub looks: Option<&'a wgpu::BindGroupLayout>,
 }

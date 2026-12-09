@@ -616,6 +616,18 @@ fn the_entity_stage_is_checked_like_the_material_s() {
     );
 }
 
+/// `entity_normal_map` and `entity_specular_map` are there for a pack whose files name one, which
+/// the renderer then binds (`entity_maps`), and only then: elsewhere they are unknown names.
+#[test]
+fn an_entity_stage_has_the_atlas_maps_where_it_names_them() {
+    let reads = "fn entity(input: EntityInput) -> Surface {\n    \
+                 let n = entity_normal_map(input.uv);\n    \
+                 return Surface(input.albedo * entity_specular_map(input.uv).r * n.b);\n}\n";
+    assert!(entity_pack(reads).unwrap().stages[0].entity_maps());
+    let plain = "fn entity(input: EntityInput) -> Surface { return Surface(input.albedo); }\n";
+    assert!(!entity_pack(plain).unwrap().stages[0].entity_maps());
+}
+
 /// A pack with `[ray_tracing]` whose post pass is `post`.
 fn traced(post: &str) -> Result<horizon_shader_api::Report, Vec<Problem>> {
     post_pack(post, TONEMAP, "[ray_tracing]\n")
