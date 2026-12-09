@@ -21,8 +21,8 @@ use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnWriter, Connection, Counters},
     crypto::{
-        OPTION_COMPRESSION, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, Side as KeySide,
-        offline_uuid, public_key_from_der, uuid_string,
+        OPTION_COMPRESSION, OPTION_ENCRYPTION, Side as KeySide, offline_uuid, public_key_from_der,
+        uuid_string,
     },
     packets::{
         Empty,
@@ -1112,28 +1112,17 @@ fn authenticate(
         .key
         .agree(&client_key)
         .map_err(|_| protocol_error())?;
-    let keys = SessionKeys::derive(
+    let (keys, integrity) = horizon_protocol::crypto::verify_client_key(
         &shared_secret,
-        SessionInfo {
-            protocol: PROTOCOL_VERSION,
-            salt,
-            authentication_requested: true,
-        },
-        Peer {
-            name: "server",
-            key_der: &online.public_der,
-        },
-        Peer {
-            name,
-            key_der: &client_key_der,
-        },
-    );
-    // ServerboundKeyPacket: the client proves it derived the same session keys.
-    let integrity = keys.integrity_digest();
-    if integrity != signature {
-        log::warn!("Signature mismatch, potential tampering detected!");
-        return Err(protocol_error());
-    }
+        salt,
+        "server",
+        &online.public_der,
+        name,
+        &client_key_der,
+        signature,
+    )
+    .map_err(|_| protocol_error())?;
+    // ServerboundKeyPacket: the client proved it derived the same session keys.
     let digest = keys.authentication_digest();
     let thread = format!(
         "User Authenticator #{}",

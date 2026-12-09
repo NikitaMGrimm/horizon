@@ -229,6 +229,42 @@ impl SessionKeys {
     }
 }
 
+/// `SessionKeyExchange` on the server, after the client's `ServerboundKeyPacket`:
+/// derive the session and verify the client's signature over its integrity
+/// digest. Both the LAN host and the proxy run this one exchange.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_client_key(
+    shared: &[u8; 32],
+    salt: i64,
+    server_name: &str,
+    server_der: &[u8],
+    client_name: &str,
+    client_der: &[u8],
+    signature: [u8; 32],
+) -> Result<(SessionKeys, [u8; 32]), &'static str> {
+    let keys = SessionKeys::derive(
+        shared,
+        SessionInfo {
+            protocol: crate::PROTOCOL_VERSION,
+            salt,
+            authentication_requested: true,
+        },
+        Peer {
+            name: server_name,
+            key_der: server_der,
+        },
+        Peer {
+            name: client_name,
+            key_der: client_der,
+        },
+    );
+    let integrity = keys.integrity_digest();
+    if integrity != signature {
+        return Err("signature mismatch");
+    }
+    Ok((keys, integrity))
+}
+
 /// `Arrays.hashCode(byte[])`: 31 * result + the signed byte, wrapping.
 fn java_array_hash(bytes: &[u8]) -> i32 {
     let mut hash = 1i32;
@@ -288,9 +324,6 @@ mod tests {
             .step_by(2)
             .map(|at| u8::from_str_radix(&value[at..at + 2], 16).expect("hex"))
             .collect()
-    }
-    fn bytes32(value: &str) -> [u8; 32] {
-        hex(value).try_into().expect("32 bytes")
     }
 
     #[test]
@@ -370,7 +403,9 @@ mod tests {
         let keys = SessionKeys::derive(
             &shared,
             SessionInfo {
-                protocol: 778,
+                // The reference vector was generated with the pre-release
+                // protocol number; the schedule is the same for any i32.
+                protocol: 1_073_742_173,
                 salt: 123_456_789,
                 authentication_requested: true,
             },
