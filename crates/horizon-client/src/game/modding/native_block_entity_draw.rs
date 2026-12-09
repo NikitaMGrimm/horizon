@@ -349,6 +349,49 @@ pub(super) fn place_turning(
     }
 }
 
+/// `v` moved by `pose`: its position, and its normal turned (and made unit
+/// again, as a scaled pose would stretch it) when it has one.
+fn posed_vertex(mut v: Vertex, pose: Mat4) -> Vertex {
+    v.pos = pose.transform_point3(Vec3::from_array(v.pos)).to_array();
+    if v.normal[3] != 0 {
+        let n = Vec3::new(
+            f32::from(v.normal[0]),
+            f32::from(v.normal[1]),
+            f32::from(v.normal[2]),
+        );
+        let n = pose.transform_vector3(n).normalize_or_zero() * 127.0;
+        v.normal = [
+            n.x.round() as i8,
+            n.y.round() as i8,
+            n.z.round() as i8,
+            v.normal[3],
+        ];
+    }
+    v
+}
+
+thread_local! {
+    /// Whether a block entity is being drawn inside another frame now
+    /// (`native_draw_block_entity`).
+    static NESTED_BLOCK_ENTITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The one block entity drawn inside another frame: while it lives, another
+/// such draw is refused, so a block entity that draws itself ends.
+struct NestedBlockEntity;
+
+impl NestedBlockEntity {
+    fn enter() -> Option<Self> {
+        (!NESTED_BLOCK_ENTITY.replace(true)).then_some(Self)
+    }
+}
+
+impl Drop for NestedBlockEntity {
+    fn drop(&mut self) {
+        NESTED_BLOCK_ENTITY.set(false);
+    }
+}
+
 #[allow(dead_code)]
 impl BlockEntityDraw {
     /// A frame drawn from `pose` (relative to the camera), lit by `light` and
@@ -559,6 +602,31 @@ impl BlockEntityDraw {
     }
     pub(super) fn pose(&self) -> Mat4 {
         self.poses.last().copied().unwrap_or(Mat4::IDENTITY)
+    }
+    /// A frame for a block entity drawn inside this one
+    /// (`native_draw_block_entity`): this frame's clocks, light and block, at
+    /// the block's corner with no pose, CPU vertices only.
+    fn nested(&self) -> Self {
+        Self::posed(
+            self.partial,
+            self.game_time,
+            self.light,
+            self.block,
+            Mat4::IDENTITY,
+            self.lights,
+            Vec::new(),
+        )
+        .animated(self.animation)
+    }
+    /// Adds `vertices`, drawn at the block's corner with no pose, under the
+    /// current pose: positions moved, normals turned with them.
+    fn append_posed(&mut self, vertices: &[Vertex]) {
+        let pose = self.pose();
+        let room = super::draw_boundary::MAX_DRAW_VERTICES.saturating_sub(self.vertices.len());
+        // whole quads only
+        let take = vertices.len().min(room) / 4 * 4;
+        self.vertices
+            .extend(vertices[..take].iter().map(|v| posed_vertex(*v, pose)));
     }
     pub(super) fn vertices_mut(&mut self) -> &mut Vec<Vertex> {
         &mut self.vertices
@@ -1214,6 +1282,44 @@ impl Game<'_> {
         let pose = draw.pose();
         let start = draw.vertices.len();
         self.block_model_vertices(id, 42, pose, draw.light, true, &mut draw.vertices);
+        draw.glint_from(start);
+        true
+    }
+
+    /// Draws the mod block entity `entity` of a block in state `state` under
+    /// `draw`'s pose, as the world draws it: its block's part submits a copy
+    /// of it into a frame of its own (this frame's clocks, light and block
+    /// position, no pose), whose `spin` parts are turned to now and whose
+    /// vertices are then posed into `draw`. `keep` does nothing there. False
+    /// for an unknown state, when no part drew anything, and inside such a
+    /// draw: a block entity drawing itself would never end.
+    pub(super) fn native_draw_block_entity(
+        &self,
+        draw: &mut BlockEntityDraw,
+        state: mod_api::BlockState,
+        entity: &mod_api::SceneBlockEntity,
+    ) -> bool {
+        let Ok(id) =
+            super::api_values::block_state::current().and_then(|index| index.to_engine(state))
+        else {
+            return false;
+        };
+        let Some(_nested) = NestedBlockEntity::enter() else {
+            return false;
+        };
+        let name = &*self.res.facts().get(id).name;
+        let copy = mod_api::ModBlockEntity::new(entity.id.to_string(), entity.fields.clone());
+        let mut inner = draw.nested();
+        self.native_block_entity_submit(draw.block, name, id, &copy, &mut inner);
+        let time = inner.animation();
+        let (drawn, spins) = inner.into_turning();
+        if drawn.is_empty() {
+            return false;
+        }
+        let mut turned = Vec::with_capacity(drawn.len());
+        place_turning(&drawn, &spins, time, Vec3::ZERO, &mut turned);
+        let start = draw.vertices.len();
+        draw.append_posed(&turned);
         draw.glint_from(start);
         true
     }
@@ -3127,5 +3233,42 @@ mod tests {
         kept.sweep(200);
         assert!(!kept.entries.contains_key(&gone));
         assert!(kept.get(seen, KEY, m, 200).is_some());
+    }
+
+    /// A block entity drawn inside another frame comes out under that
+    /// frame's pose, its normals turned and unit again under a scaled pose,
+    /// whole quads only; a second such draw inside it is refused until the
+    /// first ends.
+    #[test]
+    fn a_block_entity_drawn_inside_a_frame_is_posed_and_never_nests() {
+        let mut outer = draw();
+        outer.translate([0.0, 1.0, 0.0]);
+        outer.scale([0.5, 0.5, 0.5]);
+        outer.rotate_about([0.0, 1.0, 0.0], 90.0, [0.0; 3]);
+        let inner = outer.nested();
+        assert_eq!(inner.pose(), Mat4::IDENTITY);
+        let corner = Vertex {
+            pos: [1.0, 0.0, 0.0],
+            normal: [127, 0, 0, 127],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let quad = [corner; 4];
+        let mut five = quad.to_vec();
+        five.push(corner);
+        outer.append_posed(&five);
+        assert_eq!(outer.vertices.len(), 4, "a part of a quad is left out");
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        // +x turned a quarter about +y is -z, then halved, lifted a block and
+        // moved to the frame's origin (10 blocks along +x)
+        assert!(
+            close(outer.vertices[0].pos, [10.0, 1.0, -0.5]),
+            "{:?}",
+            outer.vertices[0].pos
+        );
+        assert_eq!(outer.vertices[0].normal, [0, 0, -127, 127]);
+        let first = NestedBlockEntity::enter().expect("nothing is drawn inside yet");
+        assert!(NestedBlockEntity::enter().is_none());
+        drop(first);
+        assert!(NestedBlockEntity::enter().is_some());
     }
 }
