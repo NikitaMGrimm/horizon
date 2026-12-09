@@ -839,6 +839,12 @@ impl Sprites {
     /// in reverse name order, until the rest fit; the missing texture stands in for them.
     /// Vanilla's textures are never given up. A pack that fits is left as it is.
     pub fn plan_within_capacity<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        let names: Vec<&str> = names.into_iter().collect();
+        // Past the arrays known so far, the boot renderer opening beside this load may report
+        // an adapter that binds more (#21442): wait for it rather than give textures up.
+        if self.native.len() + names.len() > max_layers().saturating_sub(LATE_LAYERS) {
+            crate::gfx::await_adapter();
+        }
         self.plan_within(names, max_layers().saturating_sub(LATE_LAYERS));
     }
     fn plan_within<'a>(&mut self, names: impl IntoIterator<Item = &'a str>, capacity: usize) {
