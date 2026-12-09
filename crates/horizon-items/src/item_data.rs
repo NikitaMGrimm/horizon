@@ -631,12 +631,17 @@ impl StackData {
 /// stack's `container` is emptied and the stacks it held come back in slot
 /// order — `ItemUtils.onContainerDestroyed` drops each where the entity lay.
 pub fn destroyed_container(stack: &mut ItemStack) -> Vec<ItemStack> {
+    // Read first: a write copies the components a clone still shares.
+    if stack
+        .extra
+        .as_deref()
+        .is_none_or(|data| data.container.is_empty())
+    {
+        return Vec::new();
+    }
     let Some(data) = stack.extra.as_mut().map(Arc::make_mut) else {
         return Vec::new();
     };
-    if data.container.is_empty() {
-        return Vec::new();
-    }
     // `set(CONTAINER, ItemContainerContents.EMPTY)`: no slot left filled.
     let mut held = std::mem::take(&mut data.container);
     stack.tidy();
