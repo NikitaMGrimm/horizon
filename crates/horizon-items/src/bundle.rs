@@ -143,7 +143,7 @@ pub(crate) fn valid_contents_weight(items: &Items, inside: &[ItemStack]) -> bool
 /// is emptied and every stack it held comes back as its own item copy, which
 /// `ItemUtils.onContainerDestroyed` drops where the entity lay.
 pub fn destroyed(stack: &mut ItemStack) -> Vec<ItemStack> {
-    let Some(data) = stack.extra.as_deref_mut() else {
+    let Some(data) = stack.extra.as_mut().map(std::sync::Arc::make_mut) else {
         return Vec::new();
     };
     if data.bundle_contents.is_empty() {
@@ -334,7 +334,7 @@ impl Contents {
 /// `BundleItem.toggleSelectedItem`: select `index`, or nothing when it is the
 /// selected one already or outside the contents.
 pub fn toggle_selected(bundle: &mut ItemStack, index: i32) {
-    let Some(data) = bundle.extra.as_deref_mut() else {
+    let Some(data) = bundle.extra.as_mut().map(std::sync::Arc::make_mut) else {
         return;
     };
     let inside = (0..data.bundle_contents.len() as i32).contains(&index);
