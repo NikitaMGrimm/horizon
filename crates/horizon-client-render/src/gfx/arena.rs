@@ -634,6 +634,10 @@ impl Arena {
     /// When the closing page is itself in system memory and no video-memory
     /// page has room (a spilled arena), another system-memory page takes the
     /// range instead, so this one can empty and go back (#19332).
+    ///
+    /// A compaction starts only when the arena is at least half free
+    /// (`sparsest_from`); this is the move a started compaction makes in a
+    /// spilled arena.
     pub fn alloc_moved(&mut self, vertices: u64) -> Option<(u32, u64)> {
         let len = Self::span(vertices).min(self.page_limit);
         let closing = self.closing;
@@ -677,12 +681,13 @@ impl Arena {
                 .filter_map(|(i, p)| Some((i, p.as_ref()?)))
         };
         let free: u64 = pages().map(|(_, p)| p.free_vertices()).sum();
-        // Enough free bytes to be worth a move; the per-page `used <= elsewhere`
-        // test below still leaves a dense arena alone. Not requiring half the
-        // arena free lets a view that just shrank (far terrain turned off, a
-        // render distance dropped) reclaim its oversized pages even while they
-        // are still under half empty (#19332).
-        if free * self.stride < min_free {
+        let capacity: u64 = pages().map(|(_, p)| p.capacity).sum();
+        // Enough free bytes to be worth a move, and the arena sparse enough that emptying one page
+        // is close to free: an arena under half free is left alone. Reclaiming a merely sparse
+        // arena after a view shrink changes steady-state compaction, so it needs its own
+        // measurement (how often pages close and are recreated in flight) before it can ride along
+        // here (#19332).
+        if free * self.stride < min_free || free * 2 < capacity {
             return None;
         }
         // Moves only go to video-memory pages when there is room (`alloc_moved`).
@@ -2079,6 +2084,44 @@ mod tests {
             arena.alloc_moved(GRAIN),
             Some((second, 0)),
             "a closing host page empties into another host page"
+        );
+    }
+
+    /// A compaction starts only when the arena is at least half free: an arena that is merely
+    /// sparse is left alone, so steady-state play does not close and copy pages for no measured
+    /// gain (#19332 review).
+    #[test]
+    fn a_mostly_full_arena_is_not_compacted() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device_with(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS) else {
+            return;
+        };
+        if !device
+            .features()
+            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        {
+            return;
+        }
+        let mut arena = Arena::new(&device, 6, GRAIN, false);
+        arena.page_limit = 2 * GRAIN;
+        // Three pages of two ranges; one range goes back, so a sixth of the arena is free.
+        let (first, _) = alloc(&mut arena, &device, &queue, 2 * GRAIN).unwrap();
+        let (second, _) = alloc(&mut arena, &device, &queue, 2 * GRAIN).unwrap();
+        let (third, _) = alloc(&mut arena, &device, &queue, 2 * GRAIN).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        arena.release(first, 0, GRAIN);
+        assert_eq!(
+            arena.sparsest_from(0),
+            None,
+            "under half free the arena is left alone"
+        );
+        // Free one more page's worth: now the arena is at least half free and compaction runs.
+        arena.release(second, 0, 2 * GRAIN);
+        arena.release(third, 0, GRAIN);
+        assert!(
+            arena.sparsest_from(0).is_some(),
+            "at least half free, a page is emptied"
         );
     }
 
