@@ -532,7 +532,10 @@ impl Game<'_> {
         // A headless server has no renderer block above: its own view settled
         // after a render-distance drop (`follow_distances`), so shrink its
         // streaming maps and collect its heap, as the window does (#19332).
-        if self.renderer.is_none() && self.release_settled_now(Instant::now()) && !self.streaming.busy() {
+        if self.renderer.is_none()
+            && self.release_settled_now(Instant::now())
+            && !self.streaming.busy()
+        {
             self.release_when_settled = false;
             self.release_last_unload = None;
             self.streaming.shrink_to_fit();
@@ -629,7 +632,11 @@ mod release_settled_tests {
     #[test]
     fn a_shrink_releases_only_after_its_unloads_go_quiet() {
         let start = Instant::now();
-        assert!(!release_settled(false, Some(start), start + Duration::from_secs(60)));
+        assert!(!release_settled(
+            false,
+            Some(start),
+            start + Duration::from_secs(60)
+        ));
         assert!(
             !release_settled(true, None, start + Duration::from_secs(60)),
             "nothing unloaded yet: nothing has been freed to give back"
@@ -638,7 +645,11 @@ mod release_settled_tests {
             !release_settled(true, Some(start), start + Duration::from_millis(2999)),
             "unloads may still be coming"
         );
-        assert!(release_settled(true, Some(start), start + Duration::from_secs(3)));
+        assert!(release_settled(
+            true,
+            Some(start),
+            start + Duration::from_secs(3)
+        ));
     }
 }
 
