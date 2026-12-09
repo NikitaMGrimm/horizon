@@ -3,8 +3,8 @@
 //! lan/conn.rs, without a connection to the account service's other endpoints).
 
 use super::wire::{
-    Connection, KeyExchange, KeySide, OPTION_ENCRYPTION, PROTOCOL_VERSION, Peer, SessionInfo,
-    SessionKeys, login, offline_uuid, public_key_from_der, random_bytes, translated_json,
+    Connection, KeyExchange, KeySide, OPTION_ENCRYPTION, login, offline_uuid, public_key_from_der,
+    random_bytes, translated_json,
 };
 use std::{
     sync::Mutex,
@@ -85,26 +85,16 @@ pub fn profile(
     };
     let client_key = public_key_from_der(&client_key_der).map_err(|_| "Protocol error")?;
     let shared = keys.key.agree(&client_key).map_err(|_| "Protocol error")?;
-    let session = SessionKeys::derive(
+    let (session, integrity) = super::wire::verify_client_key(
         &shared,
-        SessionInfo {
-            protocol: PROTOCOL_VERSION,
-            salt,
-            authentication_requested: true,
-        },
-        Peer {
-            name: "server",
-            key_der: &keys.public_der,
-        },
-        Peer {
-            name,
-            key_der: &client_key_der,
-        },
-    );
-    let integrity = session.integrity_digest();
-    if integrity != signature {
-        return Err("Protocol error".into());
-    }
+        salt,
+        "server",
+        &keys.public_der,
+        name,
+        &client_key_der,
+        signature,
+    )
+    .map_err(|_| "Protocol error")?;
     let digest = session.authentication_digest();
     // Vanilla verifies the signature and runs `hasJoinedServer` before sending
     // `ApplyOptions`: a refused login goes out unencrypted.

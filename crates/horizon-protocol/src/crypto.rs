@@ -12,7 +12,7 @@ use blocks::LANES;
 pub mod session;
 pub use session::{
     KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, Side,
-    public_key_from_der,
+    public_key_from_der, verify_client_key,
 };
 
 /// AES/CFB8 stream state for one direction of a connection.

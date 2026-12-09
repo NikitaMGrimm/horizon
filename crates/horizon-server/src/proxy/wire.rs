@@ -5,8 +5,8 @@ pub use horizon_platform::protocol::{
     buf::{Reader, Writer, write_varint},
     connection::{Closer, ConnReader, ConnWriter, Connection},
     crypto::{
-        KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys,
-        Side as KeySide, offline_uuid, public_key_from_der, random_bytes,
+        KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Side as KeySide, offline_uuid,
+        public_key_from_der, random_bytes, verify_client_key,
     },
     ids,
     packets::{Empty, handshake, login, status},

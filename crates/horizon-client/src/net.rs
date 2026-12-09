@@ -16,6 +16,7 @@ mod mod_packet_tests;
 pub(crate) mod queued_writer;
 use horizon_protocol::{
     PROTOCOL_VERSION,
+    buf::Codec,
     connection::{ConnReader, Connection, Counters},
     crypto::{
         KeyExchange, OPTION_COMPRESSION, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, Side,
@@ -1339,16 +1340,51 @@ fn run(
     let mut pending_keys: Option<(SessionKeys, [u8; 32])> = None;
     let profile = loop {
         let (id, payload) = c.recv().map_err(e)?;
+        // Disconnect, CustomQuery and CookieRequest have the same layout in
+        // every version the adapters speak: the old RSA login and the pinned
+        // one share them, so only the key, compression and finished handling
+        // differ below.
+        {
+            let mut shared = horizon_protocol::buf::Reader::new(&payload);
+            match id {
+                horizon_protocol::ids::login::clientbound::LOGIN_DISCONNECT => {
+                    let reason = shared.string(262_144).map_err(e)?;
+                    return Ok(Reason::component(&reason, lang));
+                }
+                horizon_protocol::ids::login::clientbound::CUSTOM_QUERY => {
+                    let q = login::CustomQuery::read(&mut shared).map_err(e)?;
+                    c.send(
+                        &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                            transaction: q.transaction,
+                            payload: None,
+                        })
+                        .encode(),
+                    )
+                    .map_err(e)?;
+                    continue;
+                }
+                horizon_protocol::ids::login::clientbound::COOKIE_REQUEST => {
+                    let q = login::CookieRequest::read(&mut shared).map_err(e)?;
+                    let payload = cookies.lock().unwrap().get(&q.key).cloned();
+                    c.send(
+                        &login::Serverbound::CookieResponse(login::CookieResponse {
+                            key: q.key,
+                            payload,
+                        })
+                        .encode(),
+                    )
+                    .map_err(e)?;
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if adapted.is_some() {
             // An older server's login: the pre-26.4 RSA key exchange, compression packet and
             // login finished, decoded from its own layout (the adapter only renumbers ids).
             use horizon_protocol::buf::{Codec, Reader, Writer};
             let mut r = Reader::new(&payload);
             match id {
-                horizon_protocol::ids::login::clientbound::LOGIN_DISCONNECT => {
-                    let reason = r.string(262_144).map_err(e)?;
-                    return Ok(Reason::component(&reason, lang));
-                }
                 horizon_protocol::ids::login::clientbound::KEY => {
                     status(send, &tr(lang, "connect.authorizing"));
                     let server_id = r.string(20).map_err(e)?;
@@ -1403,29 +1439,6 @@ fn run(
                         .map_err(e)?;
                     break profile;
                 }
-                horizon_protocol::ids::login::clientbound::CUSTOM_QUERY => {
-                    let q = login::CustomQuery::read(&mut r).map_err(e)?;
-                    c.send(
-                        &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
-                            transaction: q.transaction,
-                            payload: None,
-                        })
-                        .encode(),
-                    )
-                    .map_err(e)?;
-                }
-                horizon_protocol::ids::login::clientbound::COOKIE_REQUEST => {
-                    let q = login::CookieRequest::read(&mut r).map_err(e)?;
-                    let payload = cookies.lock().unwrap().get(&q.key).cloned();
-                    c.send(
-                        &login::Serverbound::CookieResponse(login::CookieResponse {
-                            key: q.key,
-                            payload,
-                        })
-                        .encode(),
-                    )
-                    .map_err(e)?;
-                }
                 _ => {}
             }
             continue;
@@ -1445,9 +1458,6 @@ fn run(
                     lang,
                 )?;
                 break p.profile;
-            }
-            login::Clientbound::Disconnect(p) => {
-                return Ok(Reason::component(&p.reason_json, lang));
             }
             // ClientboundKeyPacket: the server's X25519 key and salt. The client answers with its own
             // key and the HKDF integrity digest, then the server names the options to switch on.
@@ -1514,29 +1524,10 @@ fn run(
                 )?;
                 status(send, &tr(lang, "connect.encrypting"));
             }
-            login::Clientbound::CustomQuery(q) => {
-                c.send(
-                    &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
-                        transaction: q.transaction,
-                        payload: None,
-                    })
-                    .encode(),
-                )
-                .map_err(e)?;
-            }
-            // ClientHandshakePacketListenerImpl.handleRequestCookie: the
-            // cookies a transfer carried over (none on a plain join).
-            login::Clientbound::CookieRequest(q) => {
-                let payload = cookies.lock().unwrap().get(&q.key).cloned();
-                c.send(
-                    &login::Serverbound::CookieResponse(login::CookieResponse {
-                        key: q.key,
-                        payload,
-                    })
-                    .encode(),
-                )
-                .map_err(e)?;
-            }
+            // Handled before the old-server branch: these layouts are shared.
+            login::Clientbound::Disconnect(_)
+            | login::Clientbound::CustomQuery(_)
+            | login::Clientbound::CookieRequest(_) => {}
             login::Clientbound::Unknown(..) => {}
         }
     };
