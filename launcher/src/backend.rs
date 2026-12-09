@@ -2239,7 +2239,7 @@ pub fn java_game(
     }
     let version =
         crate::java_launch::resolve(crate::java_launch::read(&file(&start)?)?, &minecraft)?;
-    let jvm_args: Vec<String> = game.jvm_args.split_whitespace().map(String::from).collect();
+    let jvm_args = split_args(&game.jvm_args);
     fs::create_dir_all(&instance.home).map_err(|e| format!("{}: {e}", instance.home.display()))?;
     crate::java_launch::command(
         &version,
@@ -6254,6 +6254,13 @@ pub fn {f}("
         assert_eq!(
             split_args("--name 'Two Words' --world \"My World\""),
             ["--name", "Two Words", "--world", "My World"]
+        );
+        assert_eq!(
+            split_args("-javaagent:\"C:\\Program Files\\Agent\\agent.jar\" -Dfoo=\"bar baz\""),
+            [
+                "-javaagent:C:\\Program Files\\Agent\\agent.jar",
+                "-Dfoo=bar baz"
+            ]
         );
         // An empty quoted word is still a word.
         assert_eq!(split_args("--name \"\""), ["--name", ""]);

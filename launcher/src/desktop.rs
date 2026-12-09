@@ -64,10 +64,15 @@ pub fn data_home() -> Option<PathBuf> {
         .or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))
 }
 
-/// Quotes a path for an `Exec` key: inside double quotes, `"`, `` ` ``, `$` and `\` are escaped.
+/// Quotes a path for an `Exec` key: inside double quotes, `"`, `` ` ``, `$` and `\` are escaped,
+/// and `%` is doubled (`%%`) so FreeDesktop menus do not treat `%20` or similar as field codes.
 pub(crate) fn quote(path: &Path) -> String {
     let mut out = String::from("\"");
     for c in path.to_string_lossy().chars() {
+        if c == '%' {
+            out.push_str("%%");
+            continue;
+        }
         if matches!(c, '"' | '`' | '$' | '\\') {
             out.push('\\');
         }
@@ -184,6 +189,10 @@ fn entry_target(entry: &str) -> Option<String> {
                 match c {
                     '"' => break,
                     '\\' => out.extend(chars.next()),
+                    '%' if chars.as_str().starts_with('%') => {
+                        chars.next();
+                        out.push('%');
+                    }
                     c => out.push(c),
                 }
             }
@@ -263,6 +272,17 @@ mod tests {
         assert!(entry.contains("Exec=\"/home/a b/Horizon \\\"x\\\"/horizon-launcher\"\n"));
         assert!(entry.contains("TryExec=/home/a b/Horizon \"x\"/horizon-launcher\n"));
         assert!(entry.contains("Icon=horizon\n"));
+
+        let percent = launcher_entry(Path::new("/home/u/Downloads/Horizon%20Launcher.AppImage"));
+        assert!(
+            percent.contains("Exec=\"/home/u/Downloads/Horizon%%20Launcher.AppImage\"\n"),
+            "{percent}"
+        );
+        let without_try = percent.replace("TryExec=", "X-Old=");
+        assert_eq!(
+            entry_target(&without_try).as_deref(),
+            Some("/home/u/Downloads/Horizon%20Launcher.AppImage")
+        );
     }
 
     #[test]
