@@ -29,7 +29,7 @@ pub struct Advancement {
     pub x: f32,
     pub y: f32,
 }
-/// `ClientboundUpdateAdvancementsPacket.STREAM_CODEC` (26.4-pre-1): whether it replaces what the
+/// `ClientboundUpdateAdvancementsPacket.STREAM_CODEC` (26.4): whether it replaces what the
 /// client has, the advancements added and removed, the progress of each changed one (criterion, when
 /// obtained in epoch milliseconds), and whether to show toasts. `PositionedAdvancement.STREAM_CODEC`
 /// leaves the two tab coordinates after `Advancement.STREAM_CODEC`, displayed or not.

@@ -13,7 +13,7 @@ use crate::{
 
 type Read = fn(&mut Reader) -> Result<()>;
 
-/// DataComponents' registry order (26.4-pre-1) for the ids the component
+/// DataComponents' registry order (26.4) for the ids the component
 /// reader doesn't decode itself.
 pub(super) fn component(kind: i32, r: &mut Reader) -> Result<()> {
     match kind {

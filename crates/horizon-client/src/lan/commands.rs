@@ -740,7 +740,7 @@ mod tests {
     fn the_26_4_report_builds_a_decodable_command_packet() {
         use horizon_protocol::buf::{Codec, Reader, Writer};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4-pre-1");
+            .join("../../.local/horizon-client/26.4");
         if !dir.is_dir() {
             return;
         }

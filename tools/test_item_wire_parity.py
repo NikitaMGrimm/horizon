@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Item stacks on the wire: every data component, as vanilla 26.4-pre-1 encodes it.
+"""Item stacks on the wire: every data component, as vanilla 26.4 encodes it.
 
 VanillaItemWireOracle encodes stacks with ItemStack.OPTIONAL_STREAM_CODEC
 (what a server sends in inventories, recipe books and advancements): each
