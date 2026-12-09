@@ -9,11 +9,10 @@ pub trait Hooks {
     /// tab already lists (the same item and components) is not listed twice there, and an empty
     /// stack is left out. `has_permissions` is the build's `hasPermissions`: whether the operator
     /// items tab is allowed (the player can use game master blocks and the Operator Items Tab
-    /// option is on). Stacks added to `minecraft:op_blocks` are kept only with `has_permissions`.
-    /// Asked for every item tab, the operator items tab and the mods' tabs among them, not for the
-    /// search, saved toolbars or survival inventory tabs. Asked when the tabs are built: the first
-    /// time the creative inventory opens after the game's resources load, and again whenever
-    /// `has_permissions` changes. Client-side.
+    /// option is on). Asked for every item tab, the operator items tab and the mods' tabs among
+    /// them, not for the search, saved toolbars or survival inventory tabs. Asked when the tabs
+    /// are built: the first time the creative inventory opens after the game's resources load,
+    /// and again whenever `has_permissions` changes. Client-side.
     #[hook(
         side = "client",
         contract = "collect",

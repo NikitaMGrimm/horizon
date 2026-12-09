@@ -1127,14 +1127,63 @@ fn authenticate(
             name,
             key_der: &client_key_der,
         },
-    )
-    .map_err(|_| protocol_error())?;
+    );
     // ServerboundKeyPacket: the client proves it derived the same session keys.
-    let integrity = keys.integrity_digest().map_err(|_| protocol_error())?;
+    let integrity = keys.integrity_digest();
     if integrity != signature {
         log::warn!("Signature mismatch, potential tampering detected!");
         return Err(protocol_error());
     }
+    let digest = keys.authentication_digest();
+    let thread = format!(
+        "User Authenticator #{}",
+        AUTHENTICATORS.fetch_add(1, Ordering::Relaxed) + 1
+    );
+    let log = |level: &str, line: &str| {
+        if let Some(log) = &shared.config.log {
+            (log.write)(&thread, level, line);
+        }
+    };
+    let ip = online.prevent_proxy.then(|| address.ip());
+    // Vanilla verifies the signature and runs `hasJoinedServer` before sending
+    // `ApplyOptions`: a refused login goes out unencrypted.
+    let profile = match crate::auth::has_joined(name, &digest, ip) {
+        Ok(Some(profile)) => {
+            log(
+                "INFO",
+                &format!("UUID of player {name} is {}", uuid_string(profile.uuid)),
+            );
+            profile
+        }
+        Ok(None) => {
+            let text = refuse(
+                c,
+                shared,
+                &thread,
+                user,
+                &translatable("multiplayer.disconnect.unverified_username", &[]),
+            );
+            log(
+                "ERROR",
+                &format!("Username '{name}' tried to join with an invalid session"),
+            );
+            return Ok(Err(text));
+        }
+        Err(_) => {
+            let text = refuse(
+                c,
+                shared,
+                &thread,
+                user,
+                &translatable("multiplayer.disconnect.authservers_down", &[]),
+            );
+            log(
+                "ERROR",
+                "Couldn't verify username because servers are unavailable",
+            );
+            return Ok(Err(text));
+        }
+    };
     // The encryption switch is acknowledged before either side uses it.
     c.send(
         &login::Clientbound::ApplyOptions(login::ApplyOptions {
@@ -1154,54 +1203,7 @@ fn authenticate(
         (&inbound, &client_to_server),
         (&outbound, &server_to_client),
     );
-    let digest = keys.authentication_digest().map_err(|_| protocol_error())?;
-    let thread = format!(
-        "User Authenticator #{}",
-        AUTHENTICATORS.fetch_add(1, Ordering::Relaxed) + 1
-    );
-    let log = |level: &str, line: &str| {
-        if let Some(log) = &shared.config.log {
-            (log.write)(&thread, level, line);
-        }
-    };
-    let ip = online.prevent_proxy.then(|| address.ip());
-    match crate::auth::has_joined(name, &digest, ip) {
-        Ok(Some(profile)) => {
-            log(
-                "INFO",
-                &format!("UUID of player {name} is {}", uuid_string(profile.uuid)),
-            );
-            Ok(Ok((profile.uuid, profile.properties)))
-        }
-        Ok(None) => {
-            let text = refuse(
-                c,
-                shared,
-                &thread,
-                user,
-                &translatable("multiplayer.disconnect.unverified_username", &[]),
-            );
-            log(
-                "ERROR",
-                &format!("Username '{name}' tried to join with an invalid session"),
-            );
-            Ok(Err(text))
-        }
-        Err(_) => {
-            let text = refuse(
-                c,
-                shared,
-                &thread,
-                user,
-                &translatable("multiplayer.disconnect.authservers_down", &[]),
-            );
-            log(
-                "ERROR",
-                "Couldn't verify username because servers are unavailable",
-            );
-            Ok(Err(text))
-        }
-    }
+    Ok(Ok((profile.uuid, profile.properties)))
 }
 
 /// The profile property limits the login success keeps (`ExtraCodecs.GAME_PROFILE_PROPERTIES`):

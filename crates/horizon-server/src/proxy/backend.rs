@@ -31,6 +31,10 @@ pub enum Failure {
 pub struct Backend {
     pub reader: ConnReader,
     pub writer: ConnWriter,
+    /// The game's compression threshold, applied to the proxy's outbound packets
+    /// once the client acknowledges login (`acknowledge`), as the game enables its
+    /// own inbound compression only after that acknowledgement.
+    pub compression: Option<i32>,
 }
 
 /// What the proxy vouches for to the game.
@@ -88,27 +92,25 @@ pub fn login(game: SocketAddr, secret: &[u8], who: &Identity) -> Result<Backend,
             }
             login::Clientbound::SetupCompression(t) => pending_compression = Some(t.threshold),
             login::Clientbound::LoginFinished(p) => {
-                if p.options & OPTION_COMPRESSION != 0 {
-                    let threshold = pending_compression.ok_or_else(|| {
+                let compression = if p.options & OPTION_COMPRESSION != 0 {
+                    Some(pending_compression.ok_or_else(|| {
                         Failure::Protocol("compression was enabled without a threshold".into())
-                    })?;
+                    })?)
+                } else {
+                    None
+                };
+                if let Some(threshold) = compression {
                     c.set_compression_inbound(threshold);
                 }
-                c.send(
-                    &login::Serverbound::LoginAcknowledged(
-                        horizon_platform::protocol::packets::Empty,
-                    )
-                    .encode(),
-                )
-                .map_err(down)?;
-                if p.options & OPTION_COMPRESSION != 0 {
-                    let threshold = pending_compression.ok_or_else(|| {
-                        Failure::Protocol("compression was enabled without a threshold".into())
-                    })?;
-                    c.set_compression_outbound(threshold);
-                }
+                // The client's own LoginAcknowledged is forwarded by `acknowledge`
+                // when it attaches: sending one here too made the game read the
+                // second as FinishConfiguration.
                 let (reader, writer) = c.split();
-                return Ok(Backend { reader, writer });
+                return Ok(Backend {
+                    reader,
+                    writer,
+                    compression,
+                });
             }
             login::Clientbound::Disconnect(d) => return Err(Failure::Refused(d.reason_json)),
             login::Clientbound::Key(_) | login::Clientbound::ApplyOptions(_) => {
@@ -156,8 +158,16 @@ pub fn status_json(game: SocketAddr) -> Result<String, Failure> {
 }
 
 /// LoginAcknowledged: the game starts its configuration.
-pub fn acknowledge(writer: &mut ConnWriter) -> Result<(), super::wire::Error> {
-    writer.send(&login::Serverbound::LoginAcknowledged(super::wire::Empty).encode())
+/// Acknowledges the game's login, once the client that joins through it attaches.
+pub fn acknowledge(
+    writer: &mut ConnWriter,
+    compression: Option<i32>,
+) -> Result<(), super::wire::Error> {
+    writer.send(&login::Serverbound::LoginAcknowledged(super::wire::Empty).encode())?;
+    if let Some(threshold) = compression {
+        writer.threshold = usize::try_from(threshold).ok();
+    }
+    Ok(())
 }
 
 /// The login query answer: the signature over the data, then the data (version 1: address, UUID, name,

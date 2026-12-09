@@ -304,7 +304,11 @@ impl Session {
 
     /// Installs the backend only while its engine and this hold are still current.
     fn attach_game(self: &Arc<Self>, game: Backend, engine: u64, hold: u64, replay: bool) -> bool {
-        let Backend { reader, writer } = game;
+        let Backend {
+            reader,
+            writer,
+            compression,
+        } = game;
         let Ok(closer) = reader.closer() else {
             return false;
         };
@@ -342,7 +346,7 @@ impl Session {
             (st.generation, packets)
         };
         // The writer is locked before publication. Live packets arriving during replay follow it.
-        let sent = backend::acknowledge(&mut output)
+        let sent = backend::acknowledge(&mut output, compression)
             .and_then(|()| packets.iter().try_for_each(|packet| output.send(packet)));
         drop(output);
         if sent.is_err() {

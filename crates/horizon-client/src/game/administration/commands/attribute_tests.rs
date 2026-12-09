@@ -91,7 +91,7 @@ fn failed_modifier_value_get_leaves_the_attribute_store_and_its_save_alone() {
         // modifier one, and that check creates nothing either.
         let (ok, said) = say(
             game,
-            "attribute @s minecraft:follow_range modifier value get test:none",
+            "attribute @s minecraft:flying_speed modifier value get test:none",
         );
         assert!(!ok, "the lookup fails: {said}");
         assert!(
@@ -109,39 +109,5 @@ fn failed_modifier_value_get_leaves_the_attribute_store_and_its_save_alone() {
         );
         assert!(ok, "an existing modifier reads: {said}");
         assert!(said.contains("is 0.25"), "its amount: {said}");
-    });
-}
-
-/// Horizon keeps a `minecraft:flying_speed` attribute on the player (vanilla
-/// players use `Abilities.flyingSpeed` only), so `/attribute` can drive the
-/// creative and spectator flight speed. Its default is the ability's 0.05,
-/// and the flight reads the computed attribute once the command created it.
-#[test]
-#[ignore = "daily"]
-fn attribute_drives_the_players_flying_speed() {
-    with_game(|game| {
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 100.0, 4.5)).unwrap());
-        game.reset_entity_residency();
-        crate::game::native_entity_refs::tests::bind_local_player(game, 1, 1);
-        let (ok, said) = say(game, "attribute @s minecraft:flying_speed base get");
-        assert!(ok, "the player's flying speed has a base: {said}");
-        assert!(said.contains("0.05"), "the ability's default: {said}");
-        let (ok, said) = say(game, "attribute @s minecraft:flying_speed base set 1.25");
-        assert!(ok, "the base can be set: {said}");
-        let (ok, said) = say(game, "attribute @s minecraft:flying_speed get");
-        assert!(ok, "the value can be read: {said}");
-        assert!(said.contains("1.25"), "the value set: {said}");
-        assert_eq!(
-            game.player.as_ref().unwrap().flight_speed(),
-            1.25,
-            "flight follows the attribute once the command created its instance"
-        );
-        let (ok, said) = say(game, "attribute @s minecraft:flying_speed base reset");
-        assert!(ok, "the base can be reset: {said}");
-        assert_eq!(
-            game.player.as_ref().unwrap().flight_speed(),
-            0.05,
-            "a reset returns to the ability's default"
-        );
     });
 }

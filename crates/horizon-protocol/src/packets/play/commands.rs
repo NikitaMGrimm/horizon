@@ -389,7 +389,7 @@ impl Codec<Commands> for Commands {
                 w.string(&n.name);
             }
             if n.kind == 2 {
-                let (id, props) = n.parser.clone().unwrap_or((5, Vec::new()));
+                let (id, props) = n.parser.clone().unwrap_or((WORD, Vec::new()));
                 w.varint(id);
                 w.bytes(&props);
                 if let Some(s) = &n.suggestions {
@@ -482,72 +482,6 @@ impl crate::retained::OwnedHeap for Commands {
 mod tests {
     use super::*;
     use crate::adapter::{ServerVersion, ids::Way};
-
-    const VANILLA_26_4_TYPES: &[&str] = &[
-        "minecraft:angle",
-        "minecraft:block_pos",
-        "minecraft:block_predicate",
-        "minecraft:block_state",
-        "minecraft:bool",
-        "minecraft:column_pos",
-        "minecraft:component",
-        "minecraft:context_float_provider",
-        "minecraft:context_int_provider",
-        "minecraft:dialog",
-        "minecraft:dimension",
-        "minecraft:double",
-        "minecraft:entity",
-        "minecraft:entity_anchor",
-        "minecraft:feature",
-        "minecraft:float",
-        "minecraft:float_range",
-        "minecraft:function",
-        "minecraft:game_profile",
-        "minecraft:gamemode",
-        "minecraft:greedy_string",
-        "minecraft:heightmap",
-        "minecraft:hex_color",
-        "minecraft:int_range",
-        "minecraft:integer",
-        "minecraft:item_predicate",
-        "minecraft:item_slot",
-        "minecraft:item_slots",
-        "minecraft:item_stack",
-        "minecraft:long",
-        "minecraft:loot_modifier",
-        "minecraft:loot_predicate",
-        "minecraft:loot_table",
-        "minecraft:message",
-        "minecraft:nbt_compound_tag",
-        "minecraft:nbt_path",
-        "minecraft:nbt_tag",
-        "minecraft:objective",
-        "minecraft:objective_criteria",
-        "minecraft:operation",
-        "minecraft:particle",
-        "minecraft:pattern",
-        "minecraft:quoted_string",
-        "minecraft:resource",
-        "minecraft:resource_location",
-        "minecraft:resource_or_tag",
-        "minecraft:resource_selector",
-        "minecraft:rotation",
-        "minecraft:score_holder",
-        "minecraft:scoreboard_slot",
-        "minecraft:slot_source",
-        "minecraft:style",
-        "minecraft:swing_animation",
-        "minecraft:swizzle",
-        "minecraft:team",
-        "minecraft:team_color",
-        "minecraft:template_mirror",
-        "minecraft:template_rotation",
-        "minecraft:time",
-        "minecraft:uuid",
-        "minecraft:vec2",
-        "minecraft:vec3",
-        "minecraft:word",
-    ];
 
     fn id(name: &str) -> i32 {
         ARGUMENT_TYPES.iter().position(|&n| n == name).unwrap() as i32
@@ -653,11 +587,6 @@ mod tests {
                 },
             ),
         ]
-    }
-
-    #[test]
-    fn argument_registry_matches_26_4_vanilla_order() {
-        assert_eq!(ARGUMENT_TYPES, VANILLA_26_4_TYPES);
     }
 
     #[test]

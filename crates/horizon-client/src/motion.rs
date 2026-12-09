@@ -241,20 +241,9 @@ impl MotionResources {
         facts: &crate::blocks::BlockFacts,
         conditions: &horizon_world::conditions::LoadConditions,
     ) -> Result<Self> {
-        // Vanilla gives players no `minecraft:flying_speed` attribute (their
-        // flight reads `Abilities.flyingSpeed`), so `/attribute` refuses it.
-        // Horizon's player keeps one, so admins can drive the same speed with
-        // the command; its 0.05 default is the ability's.
-        let attributes = Arc::new(
-            Catalog::from_json(&horizon_world::json_file::read(
-                &root.join("attributes.json"),
-            )?)?
-            .with_entity_additions(
-                "minecraft:player",
-                &[("minecraft:flying_speed".to_owned(), Some(0.05))],
-            )
-            .map_err(|error| format!("player flying speed attribute: {error}"))?,
-        );
+        let attributes = Arc::new(Catalog::from_json(&horizon_world::json_file::read(
+            &root.join("attributes.json"),
+        )?)?);
         let file = BlockTableFile::open(&root.join("movement-properties.nbt"), assets.registry)?;
         let properties = MovementProperties::from_table(file.table("movement")?)?;
         let bundle: BTreeMap<String, String> =
@@ -804,38 +793,6 @@ impl PlayerMotion {
             .value(Some(key), ValueKind::Computed)
             .map_err(attribute_error)?)
     }
-    /// The ability's flight speed, unless `/attribute` created the player's
-    /// `minecraft:flying_speed` instance: then its computed value drives
-    /// flight. Without the instance (vanilla, and a player who never touched
-    /// the command) the ability keeps the spectator wheel's speed.
-    pub fn flight_speed(&self) -> f32 {
-        let Some(key) = self.attributes.key("minecraft:flying_speed") else {
-            return self.flying_speed;
-        };
-        if self.attributes.lookup(Some(&key)).is_none() {
-            return self.flying_speed;
-        }
-        let Ok(base) = self.attributes.value(Some(key.clone()), ValueKind::Base) else {
-            return self.flying_speed;
-        };
-        let default = self
-            .attributes
-            .catalog()
-            .default_base("minecraft:player", key.attribute())
-            .unwrap_or(base);
-        self.attributes
-            .value(Some(key), ValueKind::Computed)
-            .map_or(self.flying_speed, |speed| {
-                // An instance left at the supplier default (a reset base and
-                // no modifier) lets the spectator speed wheel keep driving
-                // the ability, as it does without the command.
-                if (base - default).abs() < f64::EPSILON && (speed - base).abs() < f64::EPSILON {
-                    self.flying_speed
-                } else {
-                    speed as f32
-                }
-            })
-    }
     /// Add (or remove) a transient attribute modifier, e.g. from equipment
     /// (`LivingEntity.collectEquipmentChanges` applying item modifiers).
     pub fn set_modifier(
@@ -1285,7 +1242,7 @@ impl MotionWorld<'_, '_, '_> {
             // Vertical flight: jump up, shift down, three times the flying speed.
             let ya = i32::from(jumping) - i32::from(self.player.shift_key_down);
             if ya != 0 {
-                self.player.velocity.y += f64::from(ya as f32 * self.player.flight_speed() * 3.0);
+                self.player.velocity.y += f64::from(ya as f32 * self.player.flying_speed * 3.0);
             }
         }
         // LocalPlayer.aiStep: a player inside a block is nudged out of it.

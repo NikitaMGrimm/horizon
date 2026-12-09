@@ -1074,6 +1074,49 @@ fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersio
 /// ("Internal Exception: ...") and the exception kept for its report
 /// (`ClientCommonPacketListenerImpl.createDisconnectionInfo`); a stream the server closed ends
 /// with `disconnect.endOfStream` (`Connection.channelInactive`).
+/// `ClientHandshakePacketListenerImpl.applyConnectionOptions`: each option bit
+/// applies inbound, then the acknowledgement goes out, then the outbound half.
+/// `ApplyOptions` and `LoginFinished` both use it.
+fn apply_connection_options(
+    c: &mut Connection,
+    options: u8,
+    pending_compression: &Option<i32>,
+    pending_keys: &mut Option<(SessionKeys, [u8; 32])>,
+    response: &[u8],
+    lang: &Language,
+) -> Result<(), Reason> {
+    let threshold = || {
+        pending_compression.ok_or_else(|| {
+            Reason::plain("Protocol error: compression was enabled without a threshold")
+        })
+    };
+    let encryption = if options & OPTION_ENCRYPTION != 0 {
+        Some(pending_keys.take().ok_or_else(|| {
+            Reason::plain("Protocol error: encryption was enabled before the key exchange")
+        })?)
+    } else {
+        None
+    };
+    if options & OPTION_COMPRESSION != 0 {
+        c.set_compression_inbound(threshold()?);
+    }
+    if let Some((keys, digest)) = &encryption {
+        let (inbound, _) = keys.stream_keys(Side::B);
+        let (server_to_client, _) = keys.iv_pair(digest);
+        c.enable_inbound_encryption(&inbound, &server_to_client);
+    }
+    c.send(response).map_err(|e| connection_lost(e, lang))?;
+    if options & OPTION_COMPRESSION != 0 {
+        c.set_compression_outbound(threshold()?);
+    }
+    if let Some((keys, digest)) = &encryption {
+        let (_, outbound) = keys.stream_keys(Side::B);
+        let (_, client_to_server) = keys.iv_pair(digest);
+        c.enable_outbound_encryption(&outbound, &client_to_server);
+    }
+    Ok(())
+}
+
 fn connection_lost(e: horizon_protocol::Error, lang: &Language) -> Reason {
     if e.is_timed_out() {
         Reason::plain(tr(lang, "disconnect.timeout"))
@@ -1298,22 +1341,15 @@ fn run(
             // packet's options, not before.
             login::Clientbound::SetupCompression(p) => pending_compression = Some(p.threshold),
             login::Clientbound::LoginFinished(p) => {
-                // handleLoginFinished: inbound options, the acknowledgement, then outbound options.
-                if p.options & OPTION_COMPRESSION != 0 {
-                    let threshold = pending_compression.ok_or_else(|| {
-                        Reason::plain("Protocol error: compression was enabled without a threshold")
-                    })?;
-                    c.set_compression_inbound(threshold);
-                }
                 reached.store(Reached::LoggedIn as u8, Ordering::Release);
-                c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
-                    .map_err(e)?;
-                if p.options & OPTION_COMPRESSION != 0 {
-                    let threshold = pending_compression.ok_or_else(|| {
-                        Reason::plain("Protocol error: compression was enabled without a threshold")
-                    })?;
-                    c.set_compression_outbound(threshold);
-                }
+                apply_connection_options(
+                    &mut c,
+                    p.options,
+                    &pending_compression,
+                    &mut pending_keys,
+                    &login::Serverbound::LoginAcknowledged(Empty).encode(),
+                    lang,
+                )?;
                 break p.profile;
             }
             login::Clientbound::Disconnect(p) => {
@@ -1343,12 +1379,11 @@ fn run(
                         name,
                         key_der: &client_der,
                     },
-                )
-                .map_err(e)?;
-                let digest = keys.integrity_digest().map_err(e)?;
+                );
+                let digest = keys.integrity_digest();
                 if hello.should_authenticate {
                     let signed_in = auth.is_some();
-                    let hash = keys.authentication_digest().map_err(e)?;
+                    let hash = keys.authentication_digest();
                     let authenticated = auth
                         .ok_or_else(|| Reason::keyed("horizon.multiplayer.not_signed_in", lang))
                         .and_then(|account| {
@@ -1375,25 +1410,14 @@ fn run(
             }
             // ClientboundApplyOptionsPacket: the server switches encryption on at a packet boundary.
             login::Clientbound::ApplyOptions(p) => {
-                if p.options & OPTION_COMPRESSION != 0 {
-                    let threshold = pending_compression.ok_or_else(|| {
-                        Reason::plain("Protocol error: compression was enabled without a threshold")
-                    })?;
-                    c.set_compression_inbound(threshold);
-                }
-                if p.options & OPTION_ENCRYPTION != 0 {
-                    let (keys, digest) = pending_keys.take().ok_or_else(|| {
-                        Reason::plain(
-                            "Protocol error: encryption was enabled before the key exchange",
-                        )
-                    })?;
-                    let (inbound, outbound) = keys.stream_keys(Side::B);
-                    let (server_to_client, client_to_server) = keys.iv_pair(&digest);
-                    c.enable_inbound_encryption(&inbound, &server_to_client);
-                    c.send(&login::Serverbound::OptionsApplied(Empty).encode())
-                        .map_err(e)?;
-                    c.enable_outbound_encryption(&outbound, &client_to_server);
-                }
+                apply_connection_options(
+                    &mut c,
+                    p.options,
+                    &pending_compression,
+                    &mut pending_keys,
+                    &login::Serverbound::OptionsApplied(Empty).encode(),
+                    lang,
+                )?;
                 status(send, &tr(lang, "connect.encrypting"));
             }
             login::Clientbound::CustomQuery(q) => {
@@ -4371,9 +4395,8 @@ mod tests {
                         name: "Tester",
                         key_der: &reply.client_key,
                     },
-                )
-                .unwrap();
-                assert_eq!(session.integrity_digest().unwrap(), reply.signature);
+                );
+                assert_eq!(session.integrity_digest(), reply.signature);
                 server
                     .send(
                         &login::Clientbound::ApplyOptions(login::ApplyOptions {
