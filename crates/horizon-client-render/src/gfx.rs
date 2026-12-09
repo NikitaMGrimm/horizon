@@ -6789,9 +6789,9 @@ impl Renderer {
         self.block_entity_membership_revisions.clear();
         self.block_entity_marks.borrow_mut().sections.clear();
         self.section_uploaded.clear();
-        // A render distance that went down (or a world closed) leaves these
-        // maps holding the peak's capacity; give it back now, the reload
-        // refills them at the new size (#19332).
+        // A world close or section reload (`all_sections_changed`) leaves these
+        // maps holding the peak view's capacity; give it back now, the reload
+        // refills them at the current size (#19332).
         self.block_entities.shrink_to_fit();
         self.block_entity_section_revisions.shrink_to_fit();
         self.block_entity_membership_revisions.shrink_to_fit();

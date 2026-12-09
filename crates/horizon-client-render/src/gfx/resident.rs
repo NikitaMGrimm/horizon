@@ -184,8 +184,8 @@ impl<T> Resident<T> {
         self.column_index.clear();
     }
     /// Gives back the capacity the lists and maps grew to but no longer use
-    /// (`clear_sections`): a render distance that went down leaves the store
-    /// holding the peak's room otherwise, counted by `heap_bytes`.
+    /// (`clear_sections`): a world close or section reload leaves the store
+    /// holding the peak view's room otherwise, counted by `heap_bytes`.
     pub fn shrink_to_fit(&mut self) {
         self.items.shrink_to_fit();
         self.bounds.shrink_to_fit();
@@ -1047,9 +1047,9 @@ mod tests {
         assert_ne!(r.removals(), two);
     }
 
-    /// A render distance that went down clears the store: `clear` alone keeps
-    /// the peak's capacity (`heap_bytes` counts it), `shrink_to_fit` gives it
-    /// back, and the store still works afterwards.
+    /// `clear_sections` empties the store: `clear` alone keeps the peak view's
+    /// capacity (`heap_bytes` counts it), `shrink_to_fit` gives it back, and
+    /// the store still works afterwards.
     #[test]
     fn clear_and_shrink_gives_back_the_peak_capacity() {
         let mut r = Resident::default();

@@ -1258,15 +1258,15 @@ impl Occlusion {
         self.changed_late.clear();
     }
     /// Gives back the capacity the columns map and lists grew to but no
-    /// longer use (`Renderer::clear_sections` after a render distance went
-    /// down or a world closed, #19332).
+    /// longer use (`Renderer::clear_sections` on a world close or a section
+    /// reload, #19332).
     pub fn shrink_to_fit(&mut self) {
         self.columns.map.shrink_to_fit();
         self.edits.shrink_to_fit();
         self.changed.shrink_to_fit();
         self.changed_late.shrink_to_fit();
         // The search buffers are sized by the box the peak view searched (`SearchScratch`):
-        // after a render distance went down they hold the old box's capacity (#19332).
+        // after the store is cleared they hold the old box's capacity (#19332).
         self.scratch.col_slots.shrink_to_fit();
         self.scratch.seeds.shrink_to_fit();
         self.scratch.queue.shrink_to_fit();

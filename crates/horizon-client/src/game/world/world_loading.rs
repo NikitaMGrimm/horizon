@@ -663,7 +663,11 @@ pub(super) fn world_data_used() {
 /// world opened meanwhile reads what it needs (#19332). A preload still
 /// reading (a world never opened) is left alone.
 pub(super) fn world_data_released() {
-    let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
+    release_preload(&mut PRELOAD.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// `world_data_released` on a given state, so a test can check it without the shared one.
+fn release_preload(preload: &mut Preload) {
     if matches!(*preload, Preload::Used) {
         *preload = Preload::Idle;
     }
@@ -1531,21 +1535,16 @@ mod tests {
     /// alone, and an already-idle preload stays idle.
     #[test]
     fn closing_a_world_makes_the_preload_idle_again() {
-        world_data_used();
-        world_data_released();
+        // Its own state, not the process's PRELOAD: other tests open worlds and set that one.
+        let mut preload = Preload::Used;
+        release_preload(&mut preload);
         assert!(
-            matches!(
-                *PRELOAD.lock().unwrap_or_else(|e| e.into_inner()),
-                Preload::Idle
-            ),
+            matches!(preload, Preload::Idle),
             "a released world's preload is idle again"
         );
-        world_data_released();
+        release_preload(&mut preload);
         assert!(
-            matches!(
-                *PRELOAD.lock().unwrap_or_else(|e| e.into_inner()),
-                Preload::Idle
-            ),
+            matches!(preload, Preload::Idle),
             "releasing an idle preload keeps it idle"
         );
     }
