@@ -87,26 +87,21 @@ pub fn login(game: SocketAddr, secret: &[u8], who: &Identity) -> Result<Backend,
             }
             login::Clientbound::SetupCompression(t) => pending_compression = Some(t.threshold),
             login::Clientbound::LoginFinished(p) => {
-                let compression = super::wire::login_server::compression_threshold(
+                // The one acknowledgement: the proxy is the game's client, so it
+                // runs the same connection-options step vanilla's client does.
+                let ack = login::Serverbound::LoginAcknowledged(
+                    horizon_platform::protocol::packets::Empty,
+                )
+                .encode();
+                super::wire::login_server::apply_connection_options(
+                    &mut c,
                     p.options,
                     pending_compression,
+                    None,
+                    horizon_platform::protocol::crypto::Side::B,
+                    &ack,
                 )
                 .map_err(|e| Failure::Protocol(e.to_string()))?;
-                if let Some(threshold) = compression {
-                    c.set_compression_inbound(threshold);
-                }
-                // The one acknowledgement: the proxy is the game's client, so it
-                // acks here, exactly as vanilla's client does.
-                c.send(
-                    &login::Serverbound::LoginAcknowledged(
-                        horizon_platform::protocol::packets::Empty,
-                    )
-                    .encode(),
-                )
-                .map_err(down)?;
-                if let Some(threshold) = compression {
-                    c.set_compression_outbound(threshold);
-                }
                 let (reader, writer) = c.split();
                 return Ok(Backend { reader, writer });
             }
