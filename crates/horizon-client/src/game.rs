@@ -1019,6 +1019,9 @@ struct Game<'a> {
     /// A render distance went down: once the view settles (`update_world`),
     /// ask every thread's heap to give back the memory the peak held (#19332).
     release_when_settled: bool,
+    /// The last update that unloaded columns while `release_when_settled` is set: the release
+    /// waits for a quiet spell after it (`update_world`, #19332).
+    release_last_unload: Option<Instant>,
     options: Options,
     player: Option<PlayerMotion>,
     spawn: Option<Vec3>,
@@ -6789,6 +6792,7 @@ impl Game<'_> {
     /// server thread let go. They are dropped here, before the heaps collect (#19332).
     pub(super) fn give_back_memory_after_world_close(&mut self) {
         self.release_when_settled = false;
+        self.release_last_unload = None;
         // Dropped before forgetting the cache, or the bundle outlives the world.
         self.end.set_locator(None);
         horizon_client::vanillagen::forget_shared_data();
@@ -11310,6 +11314,7 @@ impl<'a> Game<'a> {
             view_arrival: Default::default(),
             view_arriving: false,
             release_when_settled: false,
+            release_last_unload: None,
             options,
             player: None,
             spawn: None,

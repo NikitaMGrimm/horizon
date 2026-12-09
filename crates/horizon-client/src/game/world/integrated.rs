@@ -1402,6 +1402,8 @@ impl Game<'_> {
             // memory back as the window does (`update_world`, #19332).
             if view < old {
                 self.release_when_settled = true;
+                // Armed afresh: only the unloads this shrink causes count (`update_world`).
+                self.release_last_unload = None;
             }
         }
         let simulation = flags.simulation_distance.load(Ordering::Relaxed).max(2);

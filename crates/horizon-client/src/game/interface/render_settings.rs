@@ -206,6 +206,8 @@ impl Game<'_> {
         // again once the smaller view has settled (`update_world`, #19332).
         if render_distance_changed && self.settings.render_distance < old_radius {
             self.release_when_settled = true;
+            // Armed afresh: only the unloads this shrink causes count (`update_world`).
+            self.release_last_unload = None;
             horizon_threads::release_everywhere();
         }
         self.audio.master = self.settings.master_volume;
