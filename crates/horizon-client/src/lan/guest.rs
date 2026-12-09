@@ -122,6 +122,15 @@ pub struct SentEffect {
 
 /// ServerGamePacketListenerImpl.CLIENT_LOADED_TIMEOUT_TIME.
 pub const CLIENT_LOADED_TIMEOUT: u8 = 60;
+/// Ticks after a join or a respawn that a client on its loading screen hovers without floating
+/// (`Guest::loading_exempt_until`): enough for a slow client, too few to hover past by never
+/// saying it loaded.
+pub(super) const LOADING_GRACE: u64 = 300;
+/// Ticks after a server teleport or a respawn that a client hovers in a chunk it wasn't sent
+/// without floating (`Guest::unsent_exempt_until`): enough for the chunks of an `/rtp` to come.
+pub(super) const ARRIVAL_GRACE: u64 = 200;
+/// Ticks after a glide's landing that its moves excuse the prediction replay (`glide_landing`).
+const GLIDE_LANDING: u8 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestKind {
@@ -302,6 +311,14 @@ pub struct Guest {
     pub teleport_counter: i32,
     /// `ServerPlayer.getCamera() != this`.
     pub watching: bool,
+    /// A mod's weather for this player alone (`Player#setPlayerWeather`): the rain and thunder
+    /// levels its client is sent, in place of the level's own, until a mod clears it or the
+    /// player changes level.
+    pub weather_override: Option<(f32, f32)>,
+    /// A mod's time for this player alone (`Player#setPlayerTime`): the ticks its client's day
+    /// clock is set to and whether they are an offset to the level's clock (`true`) or a fixed
+    /// time (`false`, the clock stands still).
+    pub time_override: Option<(i64, bool)>,
     /// The hub tick the pending teleport was (re)sent on (awaitingTeleportTime).
     pub teleport_tick: u64,
     /// Where the player was when this tick's packets began (firstGoodX/Y/Z),
@@ -315,6 +332,9 @@ pub struct Guest {
     /// (`clientIsFloating`), and the ticks it has (`aboveGroundTickCount`).
     pub client_is_floating: bool,
     pub above_ground_ticks: i32,
+    /// The last accepted move hovered where the client can't fall yet (`Hub::hover_excused`): it
+    /// floats once that deadline passes, with no new move needed.
+    pub hover_excused: bool,
     /// The same for the vehicle the player drives (`clientVehicleIsFloating`,
     /// `aboveGroundVehicleTickCount`), with that vehicle's gravity
     /// (`getMaximumFlyingTicks(lastVehicle)`) and whether its last accepted
@@ -329,6 +349,9 @@ pub struct Guest {
     /// `ServerGamePacketListenerImpl.lastSupportedBlocksSend`: the connection
     /// tick the blocks under the player were last force-sent.
     pub support_blocks_sent: u64,
+    /// What it was told of the blocks under its ground claims the server didn't believe
+    /// (`Hub::send_blocks_under_claim`).
+    pub(in crate::lan) claim_blocks: super::hub::ghost_blocks::ClaimBlocks,
     /// A position move arrived since the client's last ClientTickEnd
     /// (receivedPositionThisTick): a second one is a protocol error.
     pub position_this_tick: bool,
@@ -371,6 +394,12 @@ pub struct Guest {
     /// (ServerGamePacketListenerImpl.clientLoadedTimeoutTimer): 60 at join and
     /// after a respawn, 0 once it comes.
     pub load_timeout: u8,
+    /// The hub tick until which `loading` excuses a hovering move from floating: set at a join and
+    /// a respawn, and moved by nothing else.
+    pub loading_exempt_until: u64,
+    /// The hub tick until which a hovering move into a chunk the client wasn't sent isn't floating:
+    /// set by a server teleport and a respawn, never by a move or a chunk acknowledgement.
+    pub unsent_exempt_until: u64,
     // Chunks.
     pub center: Option<(i32, i32)>,
     pub sent_chunks: crate::fast_hash::FxHashSet<(i32, i32)>,
@@ -482,6 +511,13 @@ pub struct Guest {
     /// ServerEntity.sendChanges, so the cleared flag reaches the client with the next tick's data: a landing glide
     /// lasts one more tick on its ground, and a jump then keeps the speed (the elytra hop).
     pub glide_end_unsent: bool,
+    /// Ticks left in which the prediction replay excuses the moves after a glide ended on a
+    /// landing the server saw (`glide_support`; `GLIDE_LANDING` from `end_glide`): the client
+    /// glides on until the server's flag reaches it.
+    pub glide_landing: u8,
+    /// The last accepted move of the glide claimed the ground where the server's collision finds
+    /// the player supported (`Hub::supported`): a landing, as the server sees it.
+    pub glide_support: bool,
     /// Pose last delivered to this player's own entity data, initially Standing.
     pub sent_pose: Pose,
     /// Avatar.DATA_PLAYER_MAIN_HAND last sent to this player's own entity data, RIGHT (1) first.
@@ -827,18 +863,22 @@ impl Guest {
             tp_held: false,
             teleport_counter: 0,
             watching: false,
+            weather_override: None,
+            time_override: None,
             teleport_tick: 0,
             first_good: position,
             received_moves: 0,
             known_moves: 0,
             client_is_floating: false,
             above_ground_ticks: 0,
+            hover_excused: false,
             vehicle_floating: false,
             above_ground_vehicle_ticks: 0,
             vehicle_gravity: 0.0,
             vehicle_rests: false,
             rests_on_ground: false,
             support_blocks_sent: 0,
+            claim_blocks: Default::default(),
             position_this_tick: false,
             movement_this_tick: false,
             anticheat: Default::default(),
@@ -852,6 +892,8 @@ impl Guest {
             loaded: false,
             loading: true,
             load_timeout: CLIENT_LOADED_TIMEOUT,
+            loading_exempt_until: 0,
+            unsent_exempt_until: 0,
             center: None,
             sent_chunks: Default::default(),
             far_sent_chunks: Default::default(),
@@ -906,6 +948,8 @@ impl Guest {
             sent_frozen: 0,
             sent_shared: 0,
             glide_end_unsent: false,
+            glide_landing: 0,
+            glide_support: false,
             sent_pose: Pose::Standing,
             sent_main_hand: 1,
             sent_skin: 0,
@@ -1180,6 +1224,11 @@ impl Guest {
     pub fn end_glide(&mut self) {
         self.fall_flying = false;
         self.glide_end_unsent = true;
+        self.glide_landing = if std::mem::take(&mut self.glide_support) {
+            GLIDE_LANDING
+        } else {
+            0
+        };
     }
     /// The pose this player's own data tells its client, where this sender owns it (standing,
     /// crouching, gliding): a glide's pose goes too (vanilla's updatePlayerPose), and one ended this

@@ -13,6 +13,8 @@ fn key() -> SigningKey {
     SigningKey::generate().unwrap().0
 }
 
+/// A fresh folder for one test: `name` must be unique in this file, since tests run in parallel and
+/// each call clears its folder.
 fn folder(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("dist-store-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -120,8 +122,47 @@ fn the_built_in_root_is_the_one_root_key() {
     let keys = crate::parse_keys("M552DlGPycMhcT7WEZ9xWhkUE+tAUO1KSNOx1sdQ9lU=").unwrap();
     assert_eq!(root(), Root::new(keys, 1).unwrap());
     // With nothing stored and nothing embedded, the start is the built-in root at epoch 0.
-    let roles = starting_roles(&folder("root"), &Anchor::built_in()).unwrap();
+    let bare = Anchor {
+        root: root(),
+        chain: &[],
+    };
+    let roles = starting_roles(&folder("root"), &bare).unwrap();
     assert_eq!((roles.epoch, roles.root), (0, root()));
+}
+
+/// The embedded `roles-1.json` is the published file to the byte: a line-ending conversion or an
+/// edit fails here, not in a player's client.
+#[test]
+fn the_built_in_roles_are_the_published_bytes() {
+    assert_eq!(BUILT_IN_CHAIN.len(), 1);
+    assert_eq!(
+        crate::sha256_hex(BUILT_IN_CHAIN[0]),
+        "9ea72fc797e40db8e417c37c07b2d896679d3babd90fcb21b76d47f700fe0563"
+    );
+}
+
+/// The built-in chain verifies from the built-in root, and with nothing stored a client starts
+/// from its end: epoch 1, one key per role (a list needs one of its role's keys), the root
+/// unchanged at threshold 1.
+#[test]
+fn the_built_in_chain_verifies_and_names_the_epoch_1_keys() {
+    let roles = starting_roles(&folder("chain"), &Anchor::built_in()).unwrap();
+    let key = |text| crate::parse_keys(text).unwrap();
+    assert_eq!(roles.epoch, 1);
+    assert_eq!(roles.root, root());
+    assert_eq!(
+        roles.releases,
+        key("m++JJAsVOqwwVfOArWR4yvwctB7mxJbeapvFs2ZcUfw=")
+    );
+    assert_eq!(
+        roles.registry,
+        key("3rysFA0MhuU6NaCNrlGIV/0phAkCWUnN+w03OkLxKAU=")
+    );
+    assert_eq!(
+        roles.launcher,
+        key("c8R3Lgnm6KWN7OOYhVljnO4OPzEPIk8UpoRjc5QuPwI=")
+    );
+    assert_eq!(roles.bytes, BUILT_IN_CHAIN[0]);
 }
 
 #[test]
@@ -148,6 +189,84 @@ fn a_refresh_follows_the_roles_and_stores_the_newest_list() {
     assert_eq!((later.roles.epoch, title(&later).as_str()), (2, "five"));
 }
 
+/// A list that arrived and was refused says so, and why; only when no host answered does the
+/// error say they haven't.
+#[test]
+fn a_refused_list_says_it_was_refused_and_why() {
+    let chain = Chain::new();
+    let anchor = chain.anchor(&[chain.roles(1, 5)]);
+    let refused = |hosts: &Hosts, name: &str| {
+        let done = refresh(
+            &folder(name),
+            &anchor,
+            &built_in(&[PRIMARY, SECOND]),
+            hosts.fetch(),
+        );
+        done.unwrap().snapshot.releases().unwrap_err()
+    };
+    let silent = refused(&Hosts::default(), "silent");
+    assert!(silent.contains("haven't answered"), "{silent}");
+    // One host has none (404), the other serves a list that is refused.
+    let mut hosts = Hosts::default();
+    hosts.put(
+        PRIMARY,
+        "releases.json",
+        Chain::new().releases(1, 6, "x", &[]),
+    );
+    let why = refused(&hosts, "wrong-key");
+    assert!(
+        why.contains("was refused") && why.contains("signed with another key"),
+        "{why}"
+    );
+    let body = br#"{"tags": [], "bases": []}"#;
+    let payload = dist::make_payload(Kind::Releases, 1, 6, "t", body).unwrap();
+    hosts.put(
+        PRIMARY,
+        "releases.json",
+        envelope(Kind::Releases, &payload, &[]),
+    );
+    let why = refused(&hosts, "unsigned");
+    assert!(
+        why.contains("was refused") && why.contains("signed with another key"),
+        "{why}"
+    );
+    hosts.put(PRIMARY, "releases.json", chain.releases(1, 4, "x", &[]));
+    let why = refused(&hosts, "below-floor");
+    assert!(
+        why.contains("was refused") && why.contains("older than"),
+        "{why}"
+    );
+    // Newer roles arrived; the list served is from the epoch they superseded.
+    let mut hosts = Hosts::default();
+    hosts.put(PRIMARY, "roles-2.json", chain.roles(2, 0));
+    hosts.put(PRIMARY, "releases.json", chain.releases(1, 6, "x", &[]));
+    let why = refused(&hosts, "superseded-list");
+    assert!(
+        why.contains("was refused") && why.contains("superseded"),
+        "{why}"
+    );
+    // A kept list from the epoch before: its error names the refused newer one too.
+    let dir = folder("superseded-record");
+    let mut hosts = Hosts::default();
+    hosts.put(PRIMARY, "releases.json", chain.releases(1, 6, "kept", &[]));
+    refresh(&dir, &anchor, &built_in(&[PRIMARY]), hosts.fetch()).unwrap();
+    hosts.put(PRIMARY, "roles-2.json", chain.roles(2, 0));
+    hosts.put(
+        PRIMARY,
+        "releases.json",
+        Chain::new().releases(2, 1, "x", &[]),
+    );
+    let done = refresh(&dir, &anchor, &built_in(&[PRIMARY]), hosts.fetch()).unwrap();
+    let why = done.snapshot.releases().unwrap_err();
+    assert!(
+        why.contains("epoch 1") && why.contains("was refused"),
+        "{why}"
+    );
+    // Read again without a refresh: the store knows nothing of what was refused.
+    let why = snapshot(&dir, &anchor).unwrap().releases().unwrap_err();
+    assert!(why.contains("no newer one has arrived"), "{why}");
+}
+
 #[test]
 fn the_same_seq_with_other_bytes_is_refused_and_the_record_kept() {
     let chain = Chain::new();
@@ -167,7 +286,12 @@ fn the_same_seq_with_other_bytes_is_refused_and_the_record_kept() {
     );
     let done = refresh(&dir, &anchor, &built_in(&[PRIMARY]), hosts.fetch()).unwrap();
     assert_eq!(title(&done.snapshot), "first");
-    assert_eq!(done.refused.len(), 1, "{:?}", done.refused);
+    assert_eq!(
+        done.snapshot.refused.len(),
+        1,
+        "{:?}",
+        done.snapshot.refused
+    );
     // An older seq is refused too; a newer one rises.
     hosts.put(
         PRIMARY,

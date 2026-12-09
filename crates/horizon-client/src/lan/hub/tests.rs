@@ -6,6 +6,8 @@ mod collision_exclusion_tests;
 mod effect_meta_tests;
 #[path = "far_tests.rs"]
 mod far_tests;
+mod floating_kick_tests;
+mod glide_landing_tests;
 mod glide_motion_tests;
 mod gravity_floating_tests;
 mod ground_claim_tests;
@@ -19,6 +21,7 @@ mod ordered_inbox_tests;
 mod pending_move_bound_tests;
 mod pending_move_scope_tests;
 mod pending_move_tests;
+mod player_override_respawn_tests;
 mod pong_tests;
 mod skin_outer_layer_tests;
 mod sound_tests;

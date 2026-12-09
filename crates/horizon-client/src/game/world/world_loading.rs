@@ -658,7 +658,7 @@ pub(super) fn world_data_used() {
 }
 
 /// A world closed back to the title: the bundle and loot tables were let go
-/// (`Game::release_world_memory`), so the preload is idle again and the title
+/// (`Game::give_back_memory_after_world_close`), so the preload is idle again and the title
 /// behaves as a fresh one — the world screens start a new preload, and a
 /// world opened meanwhile reads what it needs (#19332). A preload still
 /// reading (a world never opened) is left alone.

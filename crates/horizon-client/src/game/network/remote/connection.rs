@@ -914,9 +914,10 @@ impl Game<'_> {
         if transferring {
             return Ok(());
         }
-        // Back at the menu: the world's peak memory goes to the OS, and the
-        // bundle and loot tables a fresh title does not hold go too (#19332).
-        self.release_world_memory();
+        // The world is gone; a screen is next, not another world. (A transfer keeps its pages:
+        // the next connection follows at once and would only commit them again.)
+        // The peak's pages, the worldgen bundle and the loot tables go here (#19332).
+        self.give_back_memory_after_world_close();
         let saves = std::env::current_dir()?.join("saves");
         let mut title = self
             .new_title(saves.clone())

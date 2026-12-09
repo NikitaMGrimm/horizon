@@ -61,9 +61,16 @@ impl Hub {
         // step is below «moved wrongly»'s threshold, and its cancel must
         // correct the guest all the same.
         let overridden = gate.overridden();
+        // `player_move_check`: a mod may let a move the checks below refuse stand.
+        // Not asked for the single-player owner, as the speed check never is.
+        let owner = self.singleplayer_owner == Some(g.uuid);
+        let allow = |reason| {
+            !owner
+                && crate::move_gate::move_check_allowed(&self.loop_context, g.uuid, &g.name, reason)
+        };
         // A move with no exclusions pays this one check.
         if g.collision_exclusions.is_empty() {
-            return check_move(g, to, requested, movement, overridden, &mut scene);
+            return check_move(g, to, requested, movement, overridden, &allow, &mut scene);
         }
         let boxes = g.collision_exclusions.boxes();
         check_move(
@@ -72,12 +79,70 @@ impl Hub {
             requested,
             movement,
             overridden,
+            &allow,
             &mut Excluding {
                 world: &mut scene,
                 boxes,
             },
         )
     }
+
+    /// Whether guest `i`'s box at `at` rests on something: the same collision as a move's,
+    /// exclusions included, cuts a little fall from there short. Unlike [`Self::collide`]'s
+    /// `stands`, it doesn't need the move to have come down onto it: a client sends a landing
+    /// already clipped to the floor.
+    pub(super) fn supported(&self, i: usize, at: [f64; 3], ctx: &TickCtx) -> bool {
+        let g = &self.guests[i];
+        let Some(binding) = ctx.collision else {
+            return false;
+        };
+        let mut scene = SceneCollisions {
+            world: ctx.world,
+            binding,
+            subject: None,
+        };
+        if g.collision_exclusions.is_empty() {
+            return rests(g, at, &mut scene);
+        }
+        let boxes = g.collision_exclusions.boxes();
+        rests(
+            g,
+            at,
+            &mut Excluding {
+                world: &mut scene,
+                boxes,
+            },
+        )
+    }
+}
+
+/// [`Hub::supported`] against `world`'s blocks.
+fn rests<W>(g: &Guest, at: [f64; 3], world: &mut W) -> bool
+where
+    W: BlockCollisionWorld<Error = io::Error> + EntityMovementWorld<Error = io::Error>,
+{
+    let d = g.dimensions();
+    let half = f64::from(d.width) / 2.0;
+    let bounds = Aabb::new(
+        Vec3::new(at[0] - half, at[1], at[2] - half),
+        Vec3::new(at[0] + half, at[1] + f64::from(d.height), at[2] + half),
+    );
+    let fall = Vec3::new(0.0, -1.0e-5, 0.0);
+    resolve_world_movement(
+        world,
+        MovementRequest {
+            entity: EntityIdentity(0),
+            context: CollisionContext::position(at[1])
+                .with_descending(g.sneaking)
+                .with_entity_kind(EntityContextKind::Player),
+            bounds,
+            movement: fall,
+            max_step: 0.0,
+            on_ground: false,
+            candidate_budget: 1_000_000,
+        },
+    )
+    .is_ok_and(|done| done.y > fall.y)
 }
 
 /// [`Hub::collide`] against `world`'s blocks, entity boxes and border.
@@ -87,6 +152,7 @@ fn check_move<W>(
     requested: Vec3,
     movement: Vec3,
     overridden: bool,
+    allow: &dyn Fn(mod_api::MoveFail) -> bool,
     world: &mut W,
 ) -> (bool, bool, bool)
 where
@@ -139,7 +205,10 @@ where
         && done.is_some_and(|done| {
             let (dx, dz) = (requested.x - done.x, requested.z - done.z);
             dx * dx + dz * dz > 0.0625
-        });
+        })
+        // `player_move_check`: a mod may let it stand (the move gate's own decision, `overridden`,
+        // is not asked about).
+        && (overridden || !allow(mod_api::MoveFail::Wrongly));
     let fail = overridden || moved_wrongly;
     // Entity.move: verticalCollisionBelow, the player "stands on something".
     let stands = done.is_some_and(|done| movement.y < 0.0 && done.y != movement.y);
@@ -191,6 +260,10 @@ where
             .join_is_not_empty(&old_shape, ShapeOp::AND)
             .unwrap_or(true)
         {
+            // `player_move_check`: a mod may let the player into the block.
+            if !overridden && allow(mod_api::MoveFail::ClippedIntoBlock) {
+                break;
+            }
             return (fail, true, stands);
         }
     }
