@@ -17,19 +17,21 @@ pub fn apply_connection_options(
     response: &[u8],
 ) -> Result<()> {
     let compression = if options & OPTION_COMPRESSION != 0 {
-        Some(pending_compression.ok_or_else(|| {
-            crate::Error::new("compression was enabled without a threshold")
-        })?)
+        Some(
+            pending_compression
+                .ok_or_else(|| crate::Error::new("compression was enabled without a threshold"))?,
+        )
     } else {
         None
     };
-    let encryption = if options & OPTION_ENCRYPTION != 0 {
-        Some(pending_keys.ok_or_else(|| {
-            crate::Error::new("encryption was enabled before the key exchange")
-        })?)
-    } else {
-        None
-    };
+    let encryption =
+        if options & OPTION_ENCRYPTION != 0 {
+            Some(pending_keys.ok_or_else(|| {
+                crate::Error::new("encryption was enabled before the key exchange")
+            })?)
+        } else {
+            None
+        };
     if let Some(threshold) = compression {
         c.set_compression_inbound(threshold);
     }

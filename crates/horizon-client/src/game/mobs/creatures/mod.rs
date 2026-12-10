@@ -4992,6 +4992,41 @@ impl Game<'_> {
             self.player_hit(&victim, "minecraft:thrown", Some(direct), amount);
         }
     }
+    /// `ThrowableBallProjectile.onHitEntity` for the ball `kind` doing `amount`: the mob hurt (its
+    /// enchantments' post-attack effects when that is more than 0) or the vehicle shaken, or the player hit.
+    fn ball_hit(
+        &mut self,
+        p: &Projectile,
+        hit: Hit,
+        kind: &str,
+        amount: f32,
+        source: Damage,
+        aim: Option<horizon_client::mobs::Aim>,
+    ) {
+        match hit {
+            Hit::Entity {
+                who: Who::Mob(id), ..
+            } => {
+                if self.damage_projectile_with_weapon(p, id, amount, source, aim) {
+                    self.thrown_hurt_mob(p, id, kind, amount);
+                    if amount > 0.0 {
+                        self.shot_post_attack(p, Who::Mob(id), kind, "minecraft:thrown");
+                    }
+                } else if !self.mobs.iter().any(|m| m.id == id) {
+                    // VehicleEntity.hurtServer: the ball's damage.
+                    self.hurt_vehicle(p, id, amount);
+                }
+            }
+            // Player.hurtServer observes invulnerability before refusing 0 damage.
+            Hit::Entity {
+                who: Who::Player, ..
+            } => {
+                let from = [p.previous.x, p.previous.y, p.previous.z];
+                self.mob_hits_player(amount, from, "minecraft:thrown");
+            }
+            _ => {}
+        }
+    }
     /// `projectile_hit` for a projectile the guest `conn` shot, run as them;
     /// as the host's when they have left.
     fn guest_projectile_hit(&mut self, conn: u32, p: &Projectile, hit: Hit) -> Result<()> {
@@ -6002,37 +6037,9 @@ impl Game<'_> {
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
             }
-            // IceBall.onHitEntity: ceil(speed * 1.3) damage, then the same
-            // breaking burst and `entity.ice_ball.break` as any ball projectile.
+            // IceBall.getDamage: ceil(speed * 1.3), then `entity.ice_ball.break`.
             (ProjectileKind::IceBall, hit) => {
-                let amount = p.ice_ball_damage();
-                match hit {
-                    Hit::Entity {
-                        who: Who::Mob(id), ..
-                    } => {
-                        let hurt = self.damage_projectile_with_weapon(p, id, amount, source, aim);
-                        if hurt {
-                            self.thrown_hurt_mob(p, id, "minecraft:ice_ball", amount);
-                            self.shot_post_attack(
-                                p,
-                                Who::Mob(id),
-                                "minecraft:ice_ball",
-                                "minecraft:thrown",
-                            );
-                        } else if !self.mobs.iter().any(|m| m.id == id) {
-                            // VehicleEntity.hurtServer: the ball's damage.
-                            self.hurt_vehicle(p, id, amount);
-                        }
-                    }
-                    // LivingEntity.hurtServer observes invulnerability before refusing.
-                    Hit::Entity {
-                        who: Who::Player, ..
-                    } => {
-                        let from = [p.previous.x, p.previous.y, p.previous.z];
-                        self.mob_hits_player(amount, from, "minecraft:thrown");
-                    }
-                    _ => {}
-                }
+                self.ball_hit(p, hit, "minecraft:ice_ball", p.ice_ball_damage(), source, aim);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
                 // ThrowableBallProjectile.onHit after onHitEntity: the break sound.
@@ -6046,46 +6053,7 @@ impl Game<'_> {
             }
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
-                match hit {
-                    Hit::Entity {
-                        who: Who::Mob(id), ..
-                    } => {
-                        let push = [p.velocity.x, p.velocity.z];
-                        let hurt = self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
-                            m.damage_projectile(
-                                crate::game::entity::damage_level_of!(self, scoped),
-                                t.damage,
-                                source,
-                                aim,
-                                push,
-                            )
-                        });
-                        if hurt {
-                            self.player_hurt_mob(p, id);
-                        }
-                        // LivingEntity.hurtServer: PLAYER_HURT_ENTITY.
-                        if hurt
-                            && p.owner == Some(Who::Player)
-                            && let Some(m) = self.mobs.iter().find(|m| m.id == id)
-                        {
-                            let victim = self.mob_entity(m);
-                            let direct = horizon_client::advancements::EntityView {
-                                kind: t.id.into(),
-                                position: [p.position.x, p.position.y, p.position.z],
-                                ..Default::default()
-                            };
-                            self.player_hit(&victim, "minecraft:thrown", Some(direct), t.damage);
-                        }
-                    }
-                    // Player.hurtServer observes invulnerability before refusing 0 damage.
-                    Hit::Entity {
-                        who: Who::Player, ..
-                    } => {
-                        let from = [p.previous.x, p.previous.y, p.previous.z];
-                        self.mob_hits_player(t.damage, from, "minecraft:thrown");
-                    }
-                    _ => {}
-                }
+                self.ball_hit(p, hit, t.id, t.damage, source, aim);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
             }

@@ -110,10 +110,9 @@ fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
                 w.varint(1000); // Pinned item.shears.snip (999) as a sound holder.
             } else {
                 r.bool()?;
+                // Older clients have no shearing fields: drop the sound, present or not.
                 if r.bool()? {
                     skip_sound(r)?;
-                } else {
-                    direct_sound(&mut w, "minecraft:item.shears.snip");
                 }
             }
         }

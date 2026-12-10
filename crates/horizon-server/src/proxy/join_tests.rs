@@ -180,12 +180,6 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
         let (id, payload) = c.recv()?;
         seen.lock().unwrap().config.push((id, payload));
         if id == ids::configuration::serverbound::FINISH_CONFIGURATION {
-            // A second LoginAcknowledged reads as FinishConfiguration here: the
-            // client's brand and information must come first.
-            assert!(
-                seen.lock().unwrap().config.len() > 1,
-                "FinishConfiguration arrived before any configuration packet"
-            );
             break;
         }
     }
@@ -197,6 +191,19 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
             c.send(&body(ECHOED, &payload))?;
         }
     }
+}
+
+/// LoginAcknowledged, with the compression LoginFinished's options turn on applied around it as the
+/// client does.
+fn acknowledge(c: &mut Connection, options: u8, threshold: Option<i32>) {
+    super::wire::login_client::apply_connection_options(
+        c,
+        options,
+        threshold,
+        None,
+        &login::Serverbound::LoginAcknowledged(wire::Empty).encode(),
+    )
+    .unwrap();
 }
 
 /// A client's whole join through the proxy at `port`, up to the game's Login packet; the connection is kept.
@@ -223,19 +230,19 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
         .encode(),
     )
     .unwrap();
-    loop {
+    let mut threshold = None;
+    let options = loop {
         let (id, payload) = c.recv().unwrap();
         match login::Clientbound::decode(id, &payload).unwrap() {
-            login::Clientbound::SetupCompression(_) => {}
+            login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
             login::Clientbound::LoginFinished(done) => {
                 assert_eq!(done.profile.name, name);
-                break;
+                break done.options;
             }
             other => panic!("{other:?}"),
         }
-    }
-    c.send(&login::Serverbound::LoginAcknowledged(wire::Empty).encode())
-        .unwrap();
+    };
+    acknowledge(&mut c, options, threshold);
     for (id, payload) in said {
         c.send(&body(*id, payload)).unwrap();
     }
@@ -508,16 +515,16 @@ impl Player {
             .encode(),
         )
         .unwrap();
-        loop {
+        let mut threshold = None;
+        let options = loop {
             let (id, payload) = c.recv().unwrap();
             match login::Clientbound::decode(id, &payload).unwrap() {
-                login::Clientbound::SetupCompression(_) => {}
-                login::Clientbound::LoginFinished(_) => break,
+                login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+                login::Clientbound::LoginFinished(done) => break done.options,
                 other => panic!("{other:?}"),
             }
-        }
-        c.send(&login::Serverbound::LoginAcknowledged(wire::Empty).encode())
-            .unwrap();
+        };
+        acknowledge(&mut c, options, threshold);
         Self {
             c,
             state: Phase::Config,

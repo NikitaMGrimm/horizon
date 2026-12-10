@@ -163,7 +163,14 @@ fn registered_with_features(
     for kind in ["clear", "rain", "thunder"] {
         let k = d.literal(weather, kind);
         d.executes(k, "weather");
-        let dur = d.argument(k, "duration", ArgType::Time { min: 1 });
+        let dur = d.argument(
+            k,
+            "duration",
+            ArgType::Time {
+                min: 1,
+                max: i32::MAX,
+            },
+        );
         d.executes(dur, "weather");
     }
 
@@ -445,9 +452,30 @@ fn registered_with_features(
         d.executes(c, "title");
     }
     let times = d.literal(t, "times");
-    let fade_in = d.argument(times, "fadeIn", ArgType::Time { min: 0 });
-    let stay = d.argument(fade_in, "stay", ArgType::Time { min: 0 });
-    let fade_out = d.argument(stay, "fadeOut", ArgType::Time { min: 0 });
+    let fade_in = d.argument(
+        times,
+        "fadeIn",
+        ArgType::Time {
+            min: 0,
+            max: i32::MAX,
+        },
+    );
+    let stay = d.argument(
+        fade_in,
+        "stay",
+        ArgType::Time {
+            min: 0,
+            max: i32::MAX,
+        },
+    );
+    let fade_out = d.argument(
+        stay,
+        "fadeOut",
+        ArgType::Time {
+            min: 0,
+            max: i32::MAX,
+        },
+    );
     d.executes(fade_out, "title");
 
     super::tree_scoreboard::register(&mut d, root);
@@ -485,13 +513,27 @@ fn advancement(d: &mut Dispatcher, root: usize) {
 /// TimeCommand.addClockNodes.
 fn clock_nodes(d: &mut Dispatcher, node: usize) {
     let set = d.literal(node, "set");
-    let t = d.argument(set, "time", ArgType::Time { min: 0 });
+    let t = d.argument(
+        set,
+        "time",
+        ArgType::Time {
+            min: 0,
+            max: i32::MAX,
+        },
+    );
     d.executes(t, "time.set");
     let marker = d.argument(set, "timemarker", ArgType::Id("time_markers"));
     d.suggests(marker, super::Suggests::TimeMarkers);
     d.executes(marker, "time.set.marker");
     let add = d.literal(node, "add");
-    let t = d.argument(add, "time", ArgType::Time { min: i32::MIN });
+    let t = d.argument(
+        add,
+        "time",
+        ArgType::Time {
+            min: i32::MIN,
+            max: i32::MAX,
+        },
+    );
     d.executes(t, "time.add");
     let pause = d.literal(node, "pause");
     d.executes(pause, "time.pause");

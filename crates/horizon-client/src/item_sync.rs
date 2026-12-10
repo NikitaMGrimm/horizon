@@ -396,10 +396,11 @@ pub fn decode_consumable_tag(tag: &Tag) -> Option<ItemConsumable> {
     let json = crate::item_render::tag_json(tag);
     let seconds = json["consume_seconds"].as_f64().map_or(1.6, |s| s as f32);
     let animation = crate::first_person::consumable_animation(&json);
+    // 26.4's `optionalFieldOf("sound")` has no default: a consumable without one is silent.
     let sound = json["sound"]
         .as_str()
         .or_else(|| json["sound"]["sound_id"].as_str())
-        .unwrap_or("minecraft:entity.generic.eat")
+        .unwrap_or_default()
         .to_owned();
     let particles = tag
         .get("has_consume_particles")
@@ -436,16 +437,17 @@ pub fn decode_consumable_bytes_with(
     let seconds = r.f32().ok()?;
     let animation_id = r.varint().ok()?;
     let animation = use_animation(animation_id);
-    let sound_holder = r.varint().ok()?;
-    let sound = match sound_holder {
-        0 => {
+    // 26.4's sound is optional: none is no sound.
+    let sound = match r.bool().ok()?.then(|| r.varint()).transpose().ok()? {
+        None => String::new(),
+        Some(0) => {
             let s = r.string(32767).ok()?.to_owned();
             if r.bool().ok()? {
                 let _ = r.f32().ok();
             }
             s
         }
-        n => builtin
+        Some(n) => builtin
             .and_then(|b| b.get("minecraft:sound_event"))
             .and_then(|ids| ids.name(n.checked_sub(1)?))
             .map_or_else(String::new, str::to_owned),
@@ -498,9 +500,9 @@ fn namespaced(id: String) -> String {
 fn decode_equippable(bytes: &[u8]) -> Option<(Equippable, Option<AllowedEntities>)> {
     let mut r = Reader::new(bytes);
     let slot = equipment_slot_name(r.varint().ok()?)?.to_owned();
-    // SoundEvent.STREAM_CODEC (ByteBufCodecs.holder): a registry id + 1, or 0
-    // then the direct event, its id and optional fixed range.
-    if r.varint().ok()? == 0 {
+    // An optional SoundEvent.STREAM_CODEC (ByteBufCodecs.holder): a registry id + 1,
+    // or 0 then the direct event, its id and optional fixed range.
+    if r.bool().ok()? && r.varint().ok()? == 0 {
         r.string(32767).ok()?;
         if r.bool().ok()? {
             r.f32().ok()?;
@@ -1308,7 +1310,12 @@ fn consumable_tag(bytes: &[u8], builtin: &Builtin) -> Option<Tag> {
     let seconds = r.f32().ok()?;
     let animation_id = r.varint().ok()?;
     let animation = use_animation_name(animation_id);
-    let sound = sound_tag(&mut r, builtin)?;
+    // 26.4's sound is optional, and left out of the saved form when there is none.
+    let sound = if r.bool().ok()? {
+        Some(sound_tag(&mut r, builtin)?)
+    } else {
+        None
+    };
     let particles = r.bool().ok()?;
     let n = r.count(r.remaining()).ok()?;
     let mut effects = Vec::with_capacity(n.min(64));
@@ -1319,9 +1326,11 @@ fn consumable_tag(bytes: &[u8], builtin: &Builtin) -> Option<Tag> {
     let mut fields = vec![
         ("consume_seconds", Tag::Float(seconds.to_bits())),
         ("animation", Tag::String(animation.into())),
-        ("sound", sound),
-        ("has_consume_particles", Tag::Byte(i8::from(particles))),
     ];
+    if let Some(sound) = sound {
+        fields.push(("sound", sound));
+    }
+    fields.push(("has_consume_particles", Tag::Byte(i8::from(particles))));
     if !effects.is_empty() {
         fields.push(("on_consume_effects", Tag::List(effects)));
     }
@@ -1648,7 +1657,7 @@ mod tests {
         };
         // Equippable: slot 3 (chest), a sound reference, no asset, overlay or
         // allowed entities, its five flags, the shearing sound.
-        let equippable = [3, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1];
+        let equippable = [3, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1];
         let mut adds = vec![
             2,
             0,
@@ -1714,7 +1723,7 @@ mod tests {
         assert_eq!(c.seconds, 1.6);
         assert_eq!(c.ticks(), 32);
         assert_eq!(c.animation, UseAnimation::Eat);
-        assert_eq!(c.sound, "minecraft:entity.generic.eat");
+        assert_eq!(c.sound, "");
         assert!(c.particles);
 
         // /give @s stick[consumable={consume_seconds:3.0f,animation:"drink",sound:"minecraft:entity.generic.drink"}]
@@ -1757,6 +1766,7 @@ mod tests {
             let mut w = Writer::new();
             w.f32(1.6);
             w.varint(id);
+            w.bool(true);
             w.varint(0);
             w.string("minecraft:entity.generic.eat");
             w.bool(false);
@@ -1778,6 +1788,7 @@ mod tests {
             let mut w = Writer::new();
             w.f32(1.6);
             w.varint(id);
+            w.bool(true);
             w.varint(0);
             w.string("minecraft:entity.generic.eat");
             w.bool(false);
@@ -1811,6 +1822,7 @@ mod tests {
         let mut r = horizon_protocol::buf::Writer::new();
         r.f32(2.0);
         r.varint(2); // Drink
+        r.bool(true); // A sound
         r.varint(0); // Direct sound
         r.string("minecraft:custom_drink");
         r.bool(false); // No fixed sound range
@@ -1842,6 +1854,7 @@ mod tests {
         let mut r = horizon_protocol::buf::Writer::new();
         r.f32(1.6);
         r.varint(2); // Drink
+        r.bool(true); // A sound
         r.varint(1); // Registered sound holder (id 0 + 1)
         r.bool(true); // particles
         r.varint(2); // 2 effects
@@ -3226,15 +3239,15 @@ mod tests {
         assert_eq!(d.other("minecraft:tooltip_display"), None);
     }
 
-    /// A painting's `painting/variant` (a `painting_variant` holder, id 109)
+    /// A painting's `painting/variant` (a `painting_variant` holder, id 110)
     /// crosses the wire both ways: a server's creative slot gets the variant
     /// its client picked, and a client's tooltip names the server's.
     #[test]
     fn a_painting_keeps_its_variant_across_the_wire() {
         use horizon_protocol::buf::{Codec, Reader, Writer};
         use horizon_protocol::item::Slot;
-        let mut components = vec![String::new(); 110];
-        components[109] = "minecraft:painting/variant".into();
+        let mut components = vec![String::new(); 111];
+        components[110] = "minecraft:painting/variant".into();
         let items = ["minecraft:air", "minecraft:painting"];
         let builtin = Builtin {
             registries: [
@@ -3259,8 +3272,8 @@ mod tests {
             ..Default::default()
         };
         // ItemStack.OPTIONAL_STREAM_CODEC: count 1, the painting, one added
-        // component (109: the reference to kebab, its id plus one), none removed.
-        let vanilla = [1u8, 1, 1, 0, 109, 2];
+        // component (110: the reference to kebab, its id plus one), none removed.
+        let vanilla = [1u8, 1, 1, 0, 110, 2];
         let stack = Slot::read(&mut Reader::new(&vanilla)).unwrap().unwrap();
         let back = from_network(&stack, &builtin, &dynamic);
         let variant = |s: &ItemStack| {
@@ -3281,7 +3294,7 @@ mod tests {
         );
         let mut w = Writer::new();
         Slot::write(&wire, &mut w);
-        assert_eq!(w.data, [1, 1, 1, 0, 109, 1]);
+        assert_eq!(w.data, [1, 1, 1, 0, 110, 1]);
         let wire = Slot::read(&mut Reader::new(&w.data)).unwrap().unwrap();
         assert_eq!(
             variant(&from_network(&wire, &builtin, &dynamic)),
@@ -3379,15 +3392,15 @@ mod tests {
 
     /// A sign picked with its data (`SignBlockEntity.collectImplicitComponents`)
     /// keeps its text across the wire both ways: `sign_text_front` and
-    /// `sign_text_back` (ids 118 and 119, `SignText.STREAM_CODEC`) reach the
+    /// `sign_text_back` (ids 119 and 120, `SignText.STREAM_CODEC`) reach the
     /// client's stack, whose own placement puts the text on the sign (#8102).
     #[test]
     fn a_signs_text_crosses_the_wire() {
         use horizon_protocol::buf::{Reader, Writer};
         use horizon_protocol::item::Slot;
-        let mut components = vec![String::new(); 120];
-        components[118] = "minecraft:sign_text_front".into();
-        components[119] = "minecraft:sign_text_back".into();
+        let mut components = vec![String::new(); 121];
+        components[119] = "minecraft:sign_text_front".into();
+        components[120] = "minecraft:sign_text_back".into();
         let items = ["minecraft:air", "minecraft:oak_sign"];
         let builtin = Builtin {
             registries: [
@@ -3669,12 +3682,12 @@ mod tests {
         assert_eq!(equippable_slot(&helmet, &items).as_deref(), Some("head"));
         assert!(!equippable(&helmet, &items).unwrap().swappable);
 
-        // The server's patch: slot 4 (head), a registry sound, no asset id,
+        // The server's patch: slot 4 (head), a registry sound (26.4: present, then the holder), no asset id,
         // camera overlay or allowed entities, dispensable and swappable false,
         // then the fields this reader doesn't keep (damageOnHurt,
         // equipOnInteract and canBeSheared false, a registry shearing sound).
         // A patch carries the whole component, not just the prefix read here.
-        let mut bytes = vec![4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let mut bytes = vec![4, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
         let mut patch = vec![1, 0, component::EQUIPPABLE as u8, bytes.len() as u8];
         patch.append(&mut bytes);
         let mut stick = ItemStack::new("minecraft:stick", 1);
@@ -3689,6 +3702,8 @@ mod tests {
     fn equippable_value(entities: impl FnOnce(&mut Writer)) -> Vec<u8> {
         let mut w = Writer::new();
         w.varint(4);
+        // An equip sound (26.4's is optional).
+        w.bool(true);
         w.varint(1);
         w.bool(false);
         w.bool(false);
@@ -3701,6 +3716,7 @@ mod tests {
         w.bool(false);
         w.bool(false);
         w.bool(false);
+        w.bool(true);
         w.varint(1);
         w.data
     }

@@ -73,11 +73,9 @@ fn list<T>(r: &mut Reader, mut element: impl FnMut(&mut Reader) -> Option<T>) ->
     Some(out)
 }
 
-/// A `SoundEvent` holder: the codec form and, for a reference, its name (what a
-/// field default compares against).
+/// A `SoundEvent` holder in its codec form.
 pub(super) struct Sound {
     pub(super) code: HashCode,
-    name: Option<String>,
 }
 /// `SoundEvent.STREAM_CODEC`: 0 and the event itself (`DIRECT_CODEC`: `sound_id`
 /// and an optional `range`), or the registry id plus one.
@@ -91,24 +89,14 @@ pub(super) fn sound(r: &mut Reader, names: &dyn Names) -> Option<Sound> {
                     .field("sound_id", id)
                     .optional("range", range.map(HashOps::create_f32))
                     .build(),
-                name: None,
             })
         }
         id => {
             let name = names.name("minecraft:sound_event", id.wrapping_sub(1))?;
             Some(Sound {
                 code: string(&name),
-                name: Some(name),
             })
         }
-    }
-}
-/// `SoundEvent.CODEC.optionalFieldOf(name, default)`.
-fn sound_or(rec: RecordHash, name: &str, s: Sound, default: &str) -> RecordHash {
-    if s.name.as_deref() == Some(default) {
-        rec
-    } else {
-        rec.field(name, s.code)
     }
 }
 /// `ByteBufCodecs.holderSet`: 0 and a tag, or the size plus one and the ids.
@@ -377,10 +365,8 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
                 1,
                 pick(&USE_ANIMATION, animation)?,
             );
-            let rec = match snd {
-                Some(snd) => sound_or(rec, "sound", snd, "minecraft:entity.generic.eat"),
-                None => rec,
-            };
+            // 26.4's `optionalFieldOf("sound")` has no default: a sound there is always written.
+            let rec = rec.optional("sound", snd.map(|s| s.code));
             let rec = bool_or(rec, "has_consume_particles", particles, true);
             if effects.is_empty() {
                 rec
@@ -452,33 +438,19 @@ pub(super) fn code(kind: i32, r: &mut Reader, names: &dyn Names) -> Option<HashC
             ];
             let shearing = optional(r, |r| sound(r, names))?;
             let rec = RecordHash::new().field("slot", slot);
-            let rec = match equip {
-                Some(equip) => sound_or(
-                    rec,
-                    "equip_sound",
-                    equip,
-                    "minecraft:item.armor.equip_generic",
-                ),
-                None => rec,
-            }
-            .optional("asset_id", asset)
-            .optional("camera_overlay", overlay)
-            .optional("allowed_entities", entities);
+            // 26.4's sounds are optional fields without a default, written whenever present.
+            let rec = rec
+                .optional("equip_sound", equip.map(|s| s.code))
+                .optional("asset_id", asset)
+                .optional("camera_overlay", overlay)
+                .optional("allowed_entities", entities);
             let rec = bool_or(rec, "dispensable", flags[0], true);
             let rec = bool_or(rec, "swappable", flags[1], true);
             let rec = bool_or(rec, "damage_on_hurt", flags[2], true);
             let rec = bool_or(rec, "equip_on_interact", flags[3], false);
             let rec = bool_or(rec, "can_be_sheared", flags[4], false);
-            let rec = match shearing {
-                Some(shearing) => sound_or(
-                    rec,
-                    "shearing_sound",
-                    shearing,
-                    "minecraft:item.shears.snip",
-                ),
-                None => rec,
-            };
-            rec.build()
+            rec.optional("shearing_sound", shearing.map(|s| s.code))
+                .build()
         }
         // DeathProtection: deathEffects.
         36 => {

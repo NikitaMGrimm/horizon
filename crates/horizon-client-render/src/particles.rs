@@ -2809,7 +2809,8 @@ impl ParticleEngine {
                     rot_speed,
                     landed: false,
                 };
-                q.set = set;
+                // FreezingParticle.Provider picks one sprite at birth (`sprites.get(random)`) and keeps it: no
+                // set, so the age-based pick below doesn't replace it.
                 q
             }
             T::Poof | T::Snowflake | T::Spit => {

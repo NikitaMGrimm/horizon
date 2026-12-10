@@ -443,6 +443,9 @@ pub struct Ai {
     pub ai_paused: bool, // A mod paused serverAiStep (`MobRef::set_ai_paused`): mobs/ai_pause.rs.
     pub dab_turns: u32,
     pub aggressive: bool,
+    /// `RangedZombie.isRanged`: set only while its ranged goal runs (not by its melee goal, as
+    /// `aggressive` is).
+    pub ranged: bool,
     pub panicking: bool,
     pub malus: [Option<f32>; PATH_TYPES],
     /// A path computed in canUse and consumed by start.

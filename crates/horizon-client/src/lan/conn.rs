@@ -1085,11 +1085,21 @@ fn authenticate(
     user: &str,
 ) -> Result<Result<(u128, Vec<login::Property>), String>, String> {
     let e = |e: horizon_protocol::Error| e.to_string();
-    let session =
-        horizon_protocol::login_server::key_exchange(c, &online.key, &online.public_der, name)
+    let (digest, session) = match c.older_client() {
+        // A client before 26.4 still logs in with RSA, encrypted as soon as its key arrives.
+        Some(version) => (legacy_key_exchange(c, online, version)?, None),
+        None => {
+            let session = horizon_protocol::login_server::key_exchange(
+                c,
+                &online.key,
+                &online.public_der,
+                name,
+            )
             .map_err(|_| "Protocol error".to_owned())?;
-    // ServerboundKeyPacket: the client proved it derived the same session keys.
-    let digest = session.authentication_digest();
+            // ServerboundKeyPacket: the client proved it derived the same session keys.
+            (session.authentication_digest(), Some(session))
+        }
+    };
     let thread = format!(
         "User Authenticator #{}",
         AUTHENTICATORS.fetch_add(1, Ordering::Relaxed) + 1
@@ -1140,8 +1150,55 @@ fn authenticate(
         }
     };
     // The encryption switch is acknowledged before either side uses it.
-    horizon_protocol::login_server::apply_encryption(c, &session).map_err(e)?;
+    if let Some(session) = &session {
+        horizon_protocol::login_server::apply_encryption(c, session).map_err(e)?;
+    }
     Ok(Ok((profile.uuid, profile.properties)))
+}
+
+/// The login an older client (accept-older-clients) knows, ServerLoginPacketListenerImpl.handleKey before
+/// 26.4: an RSA public key and a challenge, the client's encrypted secret back, and the connection encrypted
+/// with that secret at once. The session service's server hash.
+fn legacy_key_exchange(
+    c: &mut Connection,
+    online: &super::OnlineMode,
+    version: horizon_protocol::adapter::ServerVersion,
+) -> Result<String, String> {
+    use horizon_protocol::{adapter::ServerVersion, buf::Writer, crypto::server_hash};
+    let e = |e: horizon_protocol::Error| e.to_string();
+    let protocol_error = || "Protocol error".to_owned();
+    let (key, public_der) = online.legacy_key().ok_or_else(protocol_error)?;
+    let mut challenge = [0u8; 4];
+    horizon_protocol::crypto::random_bytes(&mut challenge).map_err(e)?;
+    // ClientboundHelloPacket; 1.20.5 added whether the client authenticates.
+    let mut w = Writer::new();
+    w.varint(horizon_protocol::ids::login::clientbound::KEY);
+    w.string("");
+    w.byte_array(public_der);
+    w.byte_array(&challenge);
+    if !version.at_most(ServerVersion::V1_20_3) {
+        w.bool(true);
+    }
+    c.send(&w.data).map_err(e)?;
+    let (id, payload) = c.recv().map_err(e)?;
+    if id != horizon_protocol::ids::login::serverbound::KEY {
+        return Err("Unexpected packet during login".into());
+    }
+    // ServerboundKeyPacket: the encrypted secret, then the encrypted challenge.
+    let mut r = horizon_protocol::buf::Reader::new(&payload);
+    let (secret, answer) = (r.byte_array(256).map_err(e)?, r.byte_array(256).map_err(e)?);
+    // ServerboundKeyPacket.isChallengeValid and getSecretKey.
+    if key.decrypt(&answer).ok().as_deref() != Some(&challenge[..]) {
+        return Err(protocol_error());
+    }
+    let secret: [u8; 16] = key
+        .decrypt(&secret)
+        .ok()
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(protocol_error)?;
+    let digest = server_hash("", &secret, public_der);
+    c.enable_encryption(&secret);
+    Ok(digest)
 }
 
 /// The profile property limits the login success keeps (`ExtraCodecs.GAME_PROFILE_PROPERTIES`):
@@ -1551,6 +1608,8 @@ fn login_and_configure(
     // ServerLoginPacketListenerImpl: memory connections are not compressed.
     let threshold = shared.config.compression_threshold;
     let compress = threshold >= 0 && !c.is_memory();
+    // A client before 26.4 compresses as soon as it is told the threshold, both ways.
+    let legacy = c.older_client().is_some();
     if compress {
         // ClientboundSetupCompressionPacket: the threshold is stored now and applied with the login
         // finished packet's options.
@@ -1558,6 +1617,9 @@ fn login_and_configure(
             &login::Clientbound::SetupCompression(login::SetupCompression { threshold }).encode(),
         )
         .map_err(e)?;
+        if legacy {
+            c.set_compression(threshold);
+        }
     }
     c.send(
         &login::Clientbound::LoginFinished(login::LoginFinished {
@@ -1586,7 +1648,7 @@ fn login_and_configure(
         _ => return Err("unexpected packet during login".into()),
     }
     // The acknowledgement itself is uncompressed; from here on both directions are.
-    if compress {
+    if compress && !legacy {
         c.set_compression(threshold);
     }
     c.reader.set_read_timeout(Some(READ_TIMEOUT)).map_err(e)?;

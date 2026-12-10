@@ -198,6 +198,9 @@ pub struct OnlineMode {
     pub public_der: Vec<u8>,
     /// prevent-proxy-connections: the session service also checks the address.
     pub prevent_proxy: bool,
+    /// The RSA key pair (and its X.509 encoding) older clients (accept-older-clients) still log in with,
+    /// made when the first of them does.
+    legacy: std::sync::OnceLock<Option<(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>)>>,
 }
 
 impl OnlineMode {
@@ -209,7 +212,18 @@ impl OnlineMode {
             public_der: key.public_key_der().to_vec(),
             key,
             prevent_proxy,
+            legacy: std::sync::OnceLock::new(),
         })
+    }
+    /// The RSA key pair a client before 26.4 is sent (MinecraftServer.initializeKeyPair as it was).
+    pub fn legacy_key(&self) -> Option<&(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>)> {
+        self.legacy
+            .get_or_init(|| {
+                let key = horizon_protocol::rsa::RsaPrivateKey::generate(1024).ok()?;
+                let der = key.public_der();
+                Some((key, der))
+            })
+            .as_ref()
     }
     /// IntegratedServer.initServer (`setUsesAuthentication(true)`): a LAN or
     /// friends world authenticates its guests when the host is signed in;
@@ -244,7 +258,7 @@ pub const HORIZON_CLIENTS_ONLY_REASON: &str =
 pub const ACCEPT_OLDER_CLIENTS: &str = "horizon-accept-older-clients";
 /// What a 26.2 client is told while only its packet ids are translated (#10404).
 pub const OLDER_CLIENTS_UNFINISHED: &str =
-    "This server lets 26.2 join, but Horizon cannot translate 26.2 yet: join with 26.3";
+    "This server lets 26.2 join, but Horizon cannot translate 26.2 yet: join with 26.4";
 
 /// How the server side of the network behaves: an integrated server's LAN
 /// uses the defaults, a dedicated server takes them from server.properties.
@@ -315,7 +329,7 @@ pub struct NetConfig {
     /// Lets an older client past configuration although only its packet ids are translated yet
     /// (#10404's later parts translate the registry ids and the packets whose layout changed): for tests
     /// of the id renumbering, never in server.toml. False, such a client is told
-    /// [`OLDER_CLIENTS_UNFINISHED`] before any registry data, tag or play packet would reach it in 26.3's
+    /// [`OLDER_CLIENTS_UNFINISHED`] before any registry data, tag or play packet would reach it in 26.4's
     /// ids and layouts.
     pub older_clients_play: bool,
     /// `horizon-lod-distance` (Horizon's own server.properties key, 64): how
@@ -1601,7 +1615,7 @@ mod tests {
             lan.shared
                 .status_for(775, 775, None, "play.example.org")
                 .unwrap(),
-            r#"{"description":"Status","players":{"max":8,"online":0},"version":{"name":"26.3","protocol":775}}"#
+            r#"{"description":"Status","players":{"max":8,"online":0},"version":{"name":"26.4","protocol":775}}"#
         );
         assert!(lan.shared.take_status_asks().is_empty());
     }
@@ -1634,7 +1648,7 @@ mod tests {
         ask.reply.send(Some(parts)).unwrap();
         assert_eq!(
             asker.join().unwrap().unwrap(),
-            r#"{"description":"Hello","players":{"max":100,"online":3,"sample":[{"id":"12345678-9abc-def0-1234-56789abcdef0","name":"Alice"}]},"version":{"name":"26.3","protocol":775}}"#
+            r#"{"description":"Hello","players":{"max":100,"online":3,"sample":[{"id":"12345678-9abc-def0-1234-56789abcdef0","name":"Alice"}]},"version":{"name":"26.4","protocol":775}}"#
         );
     }
 
@@ -1646,7 +1660,7 @@ mod tests {
         parts.hide_players = true;
         assert_eq!(
             lan.shared.render_status(&parts, 775),
-            r#"{"description":"Status","version":{"name":"26.3","protocol":775}}"#
+            r#"{"description":"Status","version":{"name":"26.4","protocol":775}}"#
         );
         lan.shared.set_status_hook(true);
         let shared = lan.shared.clone();

@@ -270,15 +270,24 @@ pub fn clientbound(
             let _legacy = session.legacy_item_context();
             advancements(ids, payload, session.version.at_most(ServerVersion::V26_2))?
         }
+        // 26.3 lays both out as 26.4 does: only their registry ids are renumbered.
         (State::Play, cb::LEVEL_PARTICLES) => {
             let _legacy = session.legacy_item_context();
-            particles(ids, payload)?
+            if session.version.at_most(ServerVersion::V26_2) {
+                particles(ids, payload)?
+            } else {
+                redecode(ids, id, payload)?
+            }
         }
-        (State::Play, cb::EXPLODE) if session.version.at_most(ServerVersion::V26_2) => {
-            // 26.3 adds whether the blast's sound plays, last; 26.2 always played it.
-            let mut body = payload.to_vec();
-            body.push(1);
-            redecode(ids, id, &body)?
+        (State::Play, cb::EXPLODE) => {
+            if session.version.at_most(ServerVersion::V26_2) {
+                // 26.3 adds whether the blast's sound plays, last; 26.2 always played it.
+                let mut body = payload.to_vec();
+                body.push(1);
+                redecode(ids, id, &body)?
+            } else {
+                redecode(ids, id, payload)?
+            }
         }
         (State::Play, cb::MOVE_ENTITY_POS) if session.version.at_most(ServerVersion::V26_2) => {
             move_entity(payload, true, false)?

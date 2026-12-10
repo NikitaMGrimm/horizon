@@ -2288,6 +2288,7 @@ impl Game<'_> {
                                     return;
                                 };
                                 let new = !m.has_effect(name);
+                                let at = [m.position.x, m.position.y, m.position.z];
                                 m.add_effect_with(
                                     name,
                                     scaled(*duration),
@@ -2295,6 +2296,13 @@ impl Game<'_> {
                                     ambient.contains(id),
                                     !hidden.contains(id),
                                 );
+                                // MobEffect.onEffectAdded, as for an arrow's effects.
+                                if new
+                                    && m.has_effect(name)
+                                    && let Some(sound) = sound_on_added(name)
+                                {
+                                    self.audio.play(sound, Some(at), 1.0, 1.0);
+                                }
                                 self.mod_effect_added(name, Some(mob as i32), *amp, new);
                                 self.effect_added_detail(
                                     name,
@@ -2651,6 +2659,14 @@ impl Game<'_> {
                             let mob = self.mobs[i].id;
                             let new = !self.mobs[i].has_effect(name);
                             self.mobs[i].add_effect_from(name, splash_instance(e, d));
+                            // MobEffect.onEffectAdded, as for an arrow's effects.
+                            if new
+                                && self.mobs[i].has_effect(name)
+                                && let Some(sound) = sound_on_added(name)
+                            {
+                                let p = self.mobs[i].position;
+                                self.audio.play(sound, Some([p.x, p.y, p.z]), 1.0, 1.0);
+                            }
                             self.mod_effect_added(name, Some(mob as i32), amp, new);
                             self.effect_added_detail(
                                 name,
