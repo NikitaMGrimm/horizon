@@ -46,7 +46,7 @@ pub(super) mod tests {
     use super::super::*;
     use super::DEFAULT_PALETTE_CACHE_BYTES;
     use horizon_core::nbt::Limits;
-    use horizon_world::{WORLD_DATA_VERSION, region::RegionFile};
+    use horizon_world::{DATA_VERSION, region::RegionFile};
     use std::{fs, sync::OnceLock};
 
     pub(in crate::save) fn test_registry(names: &[&str], with_props: bool) -> BlockRegistry {
@@ -61,7 +61,7 @@ pub(super) mod tests {
             ]));
         }
         BlockRegistry::from_nbt(&Tag::compound([
-            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
+            ("DataVersion", Tag::Int(DATA_VERSION)),
             ("states", Tag::List(states)),
             (
                 "defaults",
