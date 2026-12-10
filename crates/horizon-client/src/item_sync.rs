@@ -378,7 +378,9 @@ pub fn consumable(stack: &ItemStack, items: &crate::items::Items) -> Option<Item
             && !resolved
             && let Some(mut c) = decode_consumable_bytes(bytes)
         {
-            if c.sound.is_empty() {
+            // A sound the patch names but this client cannot resolve without the
+            // synced registry; a patch without one (26.4's empty `sound`) stays silent.
+            if c.sound.is_empty() && consumable_names_a_sound(bytes) {
                 if let Some(proto) = items.get(&stack.item).and_then(|i| i.consumable.as_ref()) {
                     c.sound = proto.sound.clone();
                 } else {
@@ -423,6 +425,12 @@ pub fn decode_consumable_tag(tag: &Tag) -> Option<ItemConsumable> {
     })
 }
 
+/// Whether `Consumable.STREAM_CODEC` bytes carry a sound (26.4 made it optional).
+fn consumable_names_a_sound(bytes: &[u8]) -> bool {
+    let mut r = Reader::new(bytes);
+    r.f32().is_ok() && r.varint().is_ok() && r.bool().unwrap_or(false)
+}
+
 /// Decodes the `minecraft:consumable` component from wire bytes.
 pub fn decode_consumable_bytes(bytes: &[u8]) -> Option<ItemConsumable> {
     decode_consumable_bytes_with(bytes, None)
@@ -436,19 +444,23 @@ pub fn decode_consumable_bytes_with(
     let seconds = r.f32().ok()?;
     let animation_id = r.varint().ok()?;
     let animation = use_animation(animation_id);
-    let sound_holder = r.varint().ok()?;
-    let sound = match sound_holder {
-        0 => {
-            let s = r.string(32767).ok()?.to_owned();
-            if r.bool().ok()? {
-                let _ = r.f32().ok();
+    // 26.4: `Optional<Holder<SoundEvent>>`, absent for no sound.
+    let sound = if r.bool().ok()? {
+        match r.varint().ok()? {
+            0 => {
+                let s = r.string(32767).ok()?.to_owned();
+                if r.bool().ok()? {
+                    let _ = r.f32().ok();
+                }
+                s
             }
-            s
+            n => builtin
+                .and_then(|b| b.get("minecraft:sound_event"))
+                .and_then(|ids| ids.name(n.checked_sub(1)?))
+                .map_or_else(String::new, str::to_owned),
         }
-        n => builtin
-            .and_then(|b| b.get("minecraft:sound_event"))
-            .and_then(|ids| ids.name(n.checked_sub(1)?))
-            .map_or_else(String::new, str::to_owned),
+    } else {
+        String::new()
     };
     let particles = r.bool().unwrap_or(true);
     let default_builtin = Builtin::default();
@@ -498,9 +510,10 @@ fn namespaced(id: String) -> String {
 fn decode_equippable(bytes: &[u8]) -> Option<(Equippable, Option<AllowedEntities>)> {
     let mut r = Reader::new(bytes);
     let slot = equipment_slot_name(r.varint().ok()?)?.to_owned();
-    // SoundEvent.STREAM_CODEC (ByteBufCodecs.holder): a registry id + 1, or 0
-    // then the direct event, its id and optional fixed range.
-    if r.varint().ok()? == 0 {
+    // The optional equip sound (26.4), SoundEvent.STREAM_CODEC
+    // (ByteBufCodecs.holder): a registry id + 1, or 0 then the direct event,
+    // its id and optional fixed range.
+    if r.bool().ok()? && r.varint().ok()? == 0 {
         r.string(32767).ok()?;
         if r.bool().ok()? {
             r.f32().ok()?;
@@ -1302,13 +1315,18 @@ fn use_animation_name(id: i32) -> &'static str {
         .unwrap_or("none")
 }
 
-/// `Consumable.STREAM_CODEC` (component 45) as `Consumable.CODEC` saves it.
+/// `Consumable.STREAM_CODEC` (component 24) as `Consumable.CODEC` saves it.
 fn consumable_tag(bytes: &[u8], builtin: &Builtin) -> Option<Tag> {
     let mut r = Reader::new(bytes);
     let seconds = r.f32().ok()?;
     let animation_id = r.varint().ok()?;
     let animation = use_animation_name(animation_id);
-    let sound = sound_tag(&mut r, builtin)?;
+    // 26.4's optional sound: `Consumable.CODEC` leaves an absent one out.
+    let sound = if r.bool().ok()? {
+        Some(sound_tag(&mut r, builtin)?)
+    } else {
+        None
+    };
     let particles = r.bool().ok()?;
     let n = r.count(r.remaining()).ok()?;
     let mut effects = Vec::with_capacity(n.min(64));
@@ -1319,9 +1337,11 @@ fn consumable_tag(bytes: &[u8], builtin: &Builtin) -> Option<Tag> {
     let mut fields = vec![
         ("consume_seconds", Tag::Float(seconds.to_bits())),
         ("animation", Tag::String(animation.into())),
-        ("sound", sound),
-        ("has_consume_particles", Tag::Byte(i8::from(particles))),
     ];
+    if let Some(sound) = sound {
+        fields.push(("sound", sound));
+    }
+    fields.push(("has_consume_particles", Tag::Byte(i8::from(particles))));
     if !effects.is_empty() {
         fields.push(("on_consume_effects", Tag::List(effects)));
     }
@@ -1646,9 +1666,9 @@ mod tests {
                 crate::item_data::Wire::new(stack.clone(), Arc::from(patch.to_vec()));
             stack
         };
-        // Equippable: slot 3 (chest), a sound reference, no asset, overlay or
-        // allowed entities, its five flags, the shearing sound.
-        let equippable = [3, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1];
+        // Equippable: slot 3 (chest), a present sound reference, no asset,
+        // overlay or allowed entities, its five flags, a present shearing sound.
+        let equippable = [3, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1];
         let mut adds = vec![
             2,
             0,
@@ -1811,6 +1831,7 @@ mod tests {
         let mut r = horizon_protocol::buf::Writer::new();
         r.f32(2.0);
         r.varint(2); // Drink
+        r.bool(true); // A sound (optional since 26.4)
         r.varint(0); // Direct sound
         r.string("minecraft:custom_drink");
         r.bool(false); // No fixed sound range
@@ -3674,7 +3695,8 @@ mod tests {
         // then the fields this reader doesn't keep (damageOnHurt,
         // equipOnInteract and canBeSheared false, a registry shearing sound).
         // A patch carries the whole component, not just the prefix read here.
-        let mut bytes = vec![4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        // Both sounds are optional since 26.4, so each has its presence flag.
+        let mut bytes = vec![4, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
         let mut patch = vec![1, 0, component::EQUIPPABLE as u8, bytes.len() as u8];
         patch.append(&mut bytes);
         let mut stick = ItemStack::new("minecraft:stick", 1);
@@ -3689,6 +3711,7 @@ mod tests {
     fn equippable_value(entities: impl FnOnce(&mut Writer)) -> Vec<u8> {
         let mut w = Writer::new();
         w.varint(4);
+        w.bool(true); // the equip sound is optional since 26.4
         w.varint(1);
         w.bool(false);
         w.bool(false);
@@ -3701,6 +3724,7 @@ mod tests {
         w.bool(false);
         w.bool(false);
         w.bool(false);
+        w.bool(true);
         w.varint(1);
         w.data
     }
