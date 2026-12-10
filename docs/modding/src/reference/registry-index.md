@@ -26,7 +26,7 @@ entry leaves out.
     "categories": ["utility"], "tags": ["hud"], "screenshots": ["https://...png"],
     "versions": [{
       "version": "0.1.0", "published": "2026-10-24", "changelog": "",
-      "api": "0.2", "side": "client", "capabilities": ["registries"], "game": "26.3",
+      "api": "0.2", "side": "client", "capabilities": ["registries"], "game": "26.4",
       "file": { "name": "coords_hud-0.1.0.hmod", "url": "https://github.com/horizon-rust/horizon-mods/releases/download/...",
                 "size": 438, "sha256": "e113...", "signature": "untrusted comment: ...\n...\ntrusted comment: ...\n...\n" }
     }]
@@ -103,7 +103,7 @@ name = "Cozy"
 version = "1.0.0"
 description = "Coordinates and a calm render distance."
 authors = ["Horizon"]
-game = "26.3"
+game = "26.4"
 
 [[mods]]
 id = "coords_hud"

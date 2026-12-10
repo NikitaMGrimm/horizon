@@ -48,7 +48,7 @@ refuse the manifest. Native mods may declare top-level `internals`, an array of 
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `game` | string | not empty, the Minecraft version (`"26.3"`) |
+| `game` | string | not empty, the Minecraft version (`"26.4"`) |
 | `horizon` | string | the exact Horizon commit, 40 lowercase hex characters |
 | `mixins` | string | the exact horizon-mixins commit, 40 lowercase hex characters |
 | `module` | array of tables | optional support modules, written as `[[native.module]]` |
