@@ -544,9 +544,9 @@ fn saved_nbt_past_the_default_caps_round_trips() {
             ("deep".into(), deep),
         ])),
     };
-    let codec = ChunkCodec::new(context(), Codec::None).unwrap();
+    let codec = ChunkCodec::new(Codec::None);
     let record = encode_tag(&tag, Codec::None).unwrap();
-    let BackendChunk::Tag(decoded) = codec.decode_chunk(&record).unwrap() else {
+    let BackendChunk::Tag(decoded) = codec.decode_chunk(&record, &context()).unwrap() else {
         panic!("NBT record was returned as a full chunk");
     };
     assert_eq!(nbt_bytes(&decoded), nbt_bytes(&tag));
@@ -570,15 +570,15 @@ fn ticks_outside_the_chunk_are_dropped() {
         delay: 2,
         priority: TickPriority::Normal,
     });
-    let codec = ChunkCodec::new(context(), Codec::None).unwrap();
-    let record = codec.encode_chunk(&chunk, None).unwrap();
+    let codec = ChunkCodec::new(Codec::None);
+    let record = codec.encode_chunk(&chunk, None, &context()).unwrap();
     assert_eq!(nbt_bytes(&export(&full(&codec, &record))), expected);
 }
 
 #[test]
 fn rest_nbt_that_is_not_a_full_chunk_rejected() {
-    let codec = ChunkCodec::new(context(), Codec::None).unwrap();
-    let record = codec.encode_chunk(&empty(), None).unwrap();
+    let codec = ChunkCodec::new(Codec::None);
+    let record = codec.encode_chunk(&empty(), None, &context()).unwrap();
     let mut rest = read_tag(&record).unwrap();
     let old = nbt_bytes(&rest);
     let start = record.len() - 8 - old.len();
