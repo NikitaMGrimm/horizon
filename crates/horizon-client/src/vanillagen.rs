@@ -1440,8 +1440,14 @@ impl ChunkGenerator for VanillaTerrain {
         } = saved;
         let column = &column;
         chunk.saved_biomes = Some(SavedBiomeCells::capture(column));
+        // Datafix 5116 marks old chunks with retrogen and asks the biomes
+        // status to run again. `proto` was generated through that fresh
+        // status above, so restoring the old noise cells here would undo the
+        // requested rerun. Ordinary proto resumes still need their saved
+        // noise cells for the later stages.
+        let rerun_biomes = retrogen.is_some();
         chunk.terrain.set_below_zero_retrogen(retrogen);
-        if let Some(noise_biomes) = noise_biomes {
+        if !rerun_biomes && let Some(noise_biomes) = noise_biomes {
             let sections = noise_biomes
                 .into_iter()
                 .map(|container| {

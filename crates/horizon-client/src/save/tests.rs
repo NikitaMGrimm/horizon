@@ -1159,9 +1159,8 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
         panic!("no WORLD_SURFACE");
     };
     assert_eq!(surface[0] & 0xfff, 2065);
-    // 26.3's chunk shape under 26.3's DataVersion until 26.4's format is ported (#21350).
-    assert_eq!(number(saved.tag.get("DataVersion")), Some(5023));
-    assert!(saved.tag.get("Status").is_some() && saved.tag.get("status").is_none());
+    assert_eq!(number(saved.tag.get("DataVersion")), Some(5136));
+    assert!(saved.tag.get("status").is_some() && saved.tag.get("Status").is_none());
     assert!(
         sections
             .iter()
@@ -1938,32 +1937,26 @@ fn older_worlds_are_upgraded_on_opening() {
     super::upgrade_older_world(&dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
-/// Until 26.4's world format is ported (#21350), Horizon saves 26.3's DataVersion, opens 26.3
-/// worlds as they are and refuses a world vanilla 26.4 saved with a message instead of misreading it.
 #[test]
-fn worlds_stay_at_26_3s_data_version_and_26_4_worlds_are_refused() {
-    assert_eq!(super::WORLD_DATA_VERSION, 5023);
+fn a_5023_world_is_upgraded_to_26_4_on_opening() {
+    assert_eq!(super::WORLD_DATA_VERSION, 5136);
     let dir = tempfile::tempdir().unwrap();
-    let mut level = super::Level::default();
-    level.write(dir.path()).unwrap();
-    let data = super::read_dat(&dir.path().join("level.dat")).unwrap();
-    let data = data.get("Data").unwrap();
-    assert_eq!(super::number(data.get("DataVersion")), Some(5023));
-    assert_eq!(
-        super::number(data.get("Version").and_then(|v| v.get("Id"))),
-        Some(5023)
-    );
-    assert!(!super::needs_world_upgrade(dir.path()));
+    let level = |v: i32| {
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("DataVersion", Tag::Int(v)),
+                ("Version", Tag::compound([("Id", Tag::Int(v))])),
+            ]),
+        )])
+    };
+    super::write_dat(&dir.path().join("level.dat"), level(5023)).unwrap();
+    assert!(super::needs_world_upgrade(dir.path()));
     super::upgrade_older_world(dir.path()).unwrap();
-    let level = |v: i32| Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(v))]))]);
-    super::write_dat(&dir.path().join("level.dat"), level(5136)).unwrap();
-    let refused = super::upgrade_older_world(dir.path())
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("26.4's world format"), "{refused}");
     let after = super::read_dat(&dir.path().join("level.dat"))
         .and_then(|r| super::number(r.get("Data")?.get("DataVersion")));
-    assert_eq!(after, Some(5136));
+    assert_eq!(after, Some(i64::from(super::WORLD_DATA_VERSION)));
+    assert!(!super::needs_world_upgrade(dir.path()));
 }
 #[test]
 fn region_files_kept_open_stay_under_vanillas_cache_size() {
