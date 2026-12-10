@@ -343,8 +343,8 @@ impl JarRef {
     /// The address the exact file is downloaded from, for a file Modrinth's SHA-512 index
     /// does not carry (a CurseForge file, whose address a pack manifest states).
     ///
-    /// `https` with no port and no user info, so a manifest cannot send the player's request
-    /// to a local service; the SHA-512 still decides which bytes are kept.
+    /// `https` with no port and no user info; the SHA-512 still decides which bytes are kept,
+    /// so the address never decides what is loaded.
     pub fn with_url(mut self, url: String) -> Result<Self, String> {
         url.strip_prefix("https://")
             .map(|rest| {

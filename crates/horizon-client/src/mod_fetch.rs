@@ -3,8 +3,8 @@
 //!
 //! A jar is kept only when its bytes hash to the manifest's SHA-512, so the manifest decides what
 //! enters the cache, not where it came from. The game names no address of its own: a jar without
-//! a `url` is the launcher's to look up and fetch. A file that cannot be fetched stays missing:
-//! the caller's refusal names it, and a content mod loads without it.
+//! a `url` is the launcher's to look up and fetch. A file that cannot be fetched stays missing,
+//! so the caller's refusal names it and the content mod owning it is refused.
 
 use horizon_mod_package::manifest::MissingJar;
 use sha2::{Digest, Sha512};
@@ -21,6 +21,8 @@ const AGENT: &str = concat!(
 );
 /// The same ceiling launcher preparation and the port tools use.
 const MAX_JAR: u64 = 512 << 20;
+/// A transfer slower than this is not waited on: startup cannot block on a server that drips.
+const TRANSFER: Duration = Duration::from_secs(600);
 
 /// Download every jar of `missing` that names a `url` into the cache beside it.
 pub fn fetch_missing(store: &Path, missing: &[MissingJar]) {
@@ -52,13 +54,18 @@ pub fn fetch_missing(store: &Path, missing: &[MissingJar]) {
 }
 
 /// Fetch `url` into `dest`, keeping it only when the bytes hash to `sha512`. The file is written
-/// beside its destination and renamed once checked, so a failed fetch leaves no jar behind.
+/// to a staging file of this process's own and renamed once checked, so a failed fetch leaves no
+/// jar behind and a second game downloading the same jar cannot replace its contents.
 fn download(url: &str, sha512: &str, dest: &Path) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err(format!("{url:?} is not an https address"));
     }
     let response = agent().get(url).call().map_err(|error| error.to_string())?;
-    let part = dest.with_extension("jar.part");
+    let status = response.status();
+    if !(200..300).contains(&status) {
+        return Err(format!("{url:?} answered {status}"));
+    }
+    let part = dest.with_extension(format!("{}.part", std::process::id()));
     let stored = store(response.into_reader(), sha512, &part)
         .and_then(|()| std::fs::rename(&part, dest).map_err(|error| error.to_string()));
     if stored.is_err() {
@@ -67,14 +74,22 @@ fn download(url: &str, sha512: &str, dest: &Path) -> Result<(), String> {
     stored
 }
 
-/// Hash and write a jar stream, refusing anything larger than [`MAX_JAR`] or with another hash.
+/// Hash and write a jar stream, refusing anything larger than [`MAX_JAR`], slower than
+/// [`TRANSFER`], or with another hash.
 fn store(mut reader: impl Read, sha512: &str, part: &Path) -> Result<(), String> {
     let mut file =
         std::fs::File::create(part).map_err(|error| format!("{}: {error}", part.display()))?;
+    let started = std::time::Instant::now();
     let mut hash = Sha512::new();
     let mut size = 0u64;
     let mut buf = [0u8; 65536];
     loop {
+        if started.elapsed() > TRANSFER {
+            return Err(format!(
+                "the download took longer than {} s",
+                TRANSFER.as_secs()
+            ));
+        }
         let read = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(read) => read,
@@ -101,8 +116,12 @@ fn store(mut reader: impl Read, sha512: &str, part: &Path) -> Result<(), String>
     Ok(())
 }
 
+/// A redirect is not followed: it could lead anywhere, and the manifest names one address, so a
+/// file behind a redirect is refused rather than fetched from a host no manifest named.
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .https_only(true)
+        .redirects(0)
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
         .user_agent(AGENT)

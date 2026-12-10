@@ -76,29 +76,23 @@ fn package(root: &Path, id: &str, jars: Vec<JarRef>, native: bool) -> PathBuf {
 }
 
 #[test]
-fn a_jar_that_pins_a_url_is_fetched_from_it_without_a_lookup() {
+fn a_jar_that_pins_a_url_is_left_to_the_game() {
     let home = Scratch::new();
-    let (jar, bytes) = source(b"pinned");
-    let url = "https://edge.forgecdn.net/files/1/2/example-1.jar";
-    let pinned = jar.clone().with_url(url.into()).unwrap();
+    let (jar, _) = source(b"pinned");
+    let pinned = jar
+        .clone()
+        .with_url("https://edge.forgecdn.net/files/1/2/example-1.jar".into())
+        .unwrap();
     let jars = requirements(std::slice::from_ref(&pinned));
-    assert_eq!(jars[0].url.as_deref(), Some(url));
     prepare_with(
         &home.0,
         &jars,
         Permission::Allow,
-        |_| panic!("a pinned url needs no metadata lookup"),
-        |fetched, jar, dest| {
-            assert_eq!(fetched, url);
-            assert_eq!(jar.sha512(), pinned.sha512());
-            fs::write(dest, &bytes).map_err(|e| e.to_string())
-        },
+        |_| panic!("the launcher looks up only the jars that name no url"),
+        |_, _, _| panic!("the game fetches a pinned jar at startup"),
     )
     .unwrap();
-    assert_eq!(
-        fs::read(jar.cache_path(&home.0.join("jars"))).unwrap(),
-        bytes
-    );
+    assert!(!pinned.cache_path(&home.0.join("jars")).exists());
 }
 
 #[test]

@@ -171,17 +171,16 @@ fn prepare_with(
             missing: missing_entries(),
         });
     }
-    // A jar whose manifest pins a `url` (a CurseForge file) is fetched from it; the rest go
-    // through one Modrinth lookup.
-    let pinned: BTreeMap<String, String> = missing
-        .iter()
-        .filter_map(|requirement| Some((requirement.jar.sha512().into(), requirement.url.clone()?)))
-        .collect();
+    // A jar whose manifest names a `url` (a CurseForge file) is the game's to fetch at startup;
+    // the launcher looks up and supplies only the jars that name none.
     let missing_refs: Vec<_> = missing
         .iter()
         .filter(|requirement| requirement.url.is_none())
         .map(|requirement| &requirement.jar)
         .collect();
+    if missing_refs.is_empty() {
+        return Ok(());
+    }
     if let Permission::Ask(ask) = permission {
         if !ask(&missing_refs) {
             return Err(PrepareError::Refused {
@@ -189,17 +188,13 @@ fn prepare_with(
             });
         }
     }
-    let mut urls = if missing_refs.is_empty() {
-        BTreeMap::new()
-    } else {
-        lookup(&missing_refs).map_err(|reason| PrepareError::Lookup {
-            missing: missing_entries(),
-            reason,
-        })?
-    };
-    urls.extend(pinned);
+    let urls = lookup(&missing_refs).map_err(|reason| PrepareError::Lookup {
+        missing: missing_entries(),
+        reason,
+    })?;
     let downloads: Vec<(&str, &JarRef, PathBuf)> = missing
         .iter()
+        .filter(|requirement| requirement.url.is_none())
         .map(|requirement| {
             let jar = &requirement.jar;
             let path = jar.cache_path(&cache);
