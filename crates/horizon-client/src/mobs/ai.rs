@@ -4878,6 +4878,7 @@ mod hit_effect_tests {
         let cases = [
             ("minecraft:cave_spider", "minecraft:poison", 140),
             ("minecraft:husk", "minecraft:hunger", 140),
+            ("minecraft:frostbite", "minecraft:freezing", 60),
             ("minecraft:wither_skeleton", "minecraft:wither", 200),
         ];
         let mut carried: Vec<(&str, Option<(u32, &'static str, i32, i32)>)> = Vec::new();

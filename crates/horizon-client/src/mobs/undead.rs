@@ -156,13 +156,10 @@ pub fn register(m: &mut Mob) {
             g.add(8, RandomLookAround::default());
             g.add(
                 1,
-                FrostbiteRangedAttack(super::witch::RangedAttack::new(
-                    1.0,
-                    20,
-                    40,
-                    16.0,
-                    frostbite_throw,
-                )),
+                FrostbiteRangedAttack {
+                    base: super::witch::RangedAttack::new(1.0, 20, 40, 16.0, frostbite_throw),
+                    ranged: false,
+                },
             );
             g.add(2, MeleeAttack::new(1.0, false).zombie().interval(30));
             g.add(3, Stroll::new(1.0));
@@ -372,8 +369,9 @@ fn interval_ticks(difficulty: u8) -> (i32, i32) {
 }
 /// `RangedZombie.shouldDoRangedAttack`: the ranged weapon in hand, a living
 /// target inside the weapon's range, and either far enough for the mode's
-/// threshold or a path that ends at the target and cannot reach it.
-fn frostbite_should_ranged(m: &mut Mob, cx: &mut Cx) -> bool {
+/// threshold or a path that ends at the target and cannot reach it. `ranged` is
+/// `RangedZombie.isRanged`, which only the ranged goal sets.
+fn frostbite_should_ranged(m: &mut Mob, ranged: bool, cx: &mut Cx) -> bool {
     if !m
         .extra
         .main_hand_stack()
@@ -395,7 +393,7 @@ fn frostbite_should_ranged(m: &mut Mob, cx: &mut Cx) -> bool {
     if d2 > 16.0 * 16.0 {
         return false;
     }
-    let threshold = if m.ai.aggressive { 9.0 } else { 25.0 };
+    let threshold = if ranged { 9.0 } else { 25.0 };
     if d2 >= threshold {
         return true;
     }
@@ -414,8 +412,9 @@ fn frostbite_should_ranged(m: &mut Mob, cx: &mut Cx) -> bool {
         });
     path.is_some_and(|p| p.target == target && !p.reached)
 }
-/// Frostbite.performRangedAttack: an `IceBall` shot from the eyes, 1.6 speed,
-/// `RangedAttackMob.rangedAttackUncertainty`, then the mob's throw sound.
+/// Frostbite.performRangedAttack: an `IceBall` shot from the eyes at a third of
+/// the target's height, 1.6 speed, `RangedAttackMob.rangedAttackUncertainty`,
+/// then the mob's throw sound.
 fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let Some(t) = cx.w.target_info(who) else {
         return;
@@ -423,8 +422,11 @@ fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let start = Vec3::new(m.position.x, m.eye_y() - 0.1, m.position.z);
     let xd = t.position.x - m.position.x;
     let zd = t.position.z - m.position.z;
+    // target.getY(0.3333333333333333).
+    let aim_y =
+        t.position.y + (t.bounds.max_position().y - t.bounds.min_position().y) * 0.333_333_333_333_333_3;
     // Projectile.getTrajectoryCorrectionFactor: 0.03 gravity * 4.
-    let yd = t.position.y - start.y + (xd * xd + zd * zd).sqrt() * 0.12;
+    let yd = aim_y - start.y + (xd * xd + zd * zd).sqrt() * 0.12;
     let mut ball = crate::items::ItemStack::new("minecraft:ice_ball", 1);
     if m.extra.main_hand_id() == Some("minecraft:ice_ball")
         && let Some(g) = super::gear::gear(m)
@@ -451,13 +453,18 @@ fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     m.swing_for_attack(false);
 }
 /// `RangedZombie.RangedZombieRangedAttackGoal`: the base goal, gated on
-/// `shouldDoRangedAttack`, with the difficulty's interval suppliers.
+/// `shouldDoRangedAttack`, with the difficulty's interval suppliers. `ranged`
+/// is `RangedZombie.isRanged`: set while this goal runs, unlike `aggressive`,
+/// which the melee goal sets too.
 #[derive(Clone, Debug)]
-struct FrostbiteRangedAttack(super::witch::RangedAttack);
+struct FrostbiteRangedAttack {
+    base: super::witch::RangedAttack,
+    ranged: bool,
+}
 impl Goal for FrostbiteRangedAttack {
     goal_clone!();
     fn flags(&self) -> u8 {
-        self.0.flags()
+        self.base.flags()
     }
     fn name(&self) -> &'static str {
         "FrostbiteRangedAttackGoal"
@@ -465,27 +472,29 @@ impl Goal for FrostbiteRangedAttack {
     /// `RangedZombie.RangedZombieRangedAttackGoal.canUse`: the base goal,
     /// gated on `shouldDoRangedAttack`.
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        self.0.can_use(m, cx) && frostbite_should_ranged(m, cx)
+        self.base.can_use(m, cx) && frostbite_should_ranged(m, self.ranged, cx)
     }
     /// `RangedZombie.RangedZombieRangedAttackGoal.canContinueToUse`.
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        self.0.can_continue(m, cx) && frostbite_should_ranged(m, cx)
+        self.base.can_continue(m, cx) && frostbite_should_ranged(m, self.ranged, cx)
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        self.0.start(m, cx);
+        self.base.start(m, cx);
         m.ai.aggressive = true;
+        self.ranged = true;
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
-        self.0.stop(m, cx);
+        self.base.stop(m, cx);
         m.ai.aggressive = false;
+        self.ranged = false;
     }
     fn every_tick(&self) -> bool {
-        self.0.every_tick()
+        self.base.every_tick()
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         let (min, max) = interval_ticks(cx.w.level_difficulty());
-        self.0.set_intervals(min, max);
-        self.0.tick(m, cx);
+        self.base.set_intervals(min, max);
+        self.base.tick(m, cx);
     }
 }
 /// Drowned.DrownedTridentAttackGoal: the ranged goal while holding a trident.
