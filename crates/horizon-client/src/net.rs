@@ -19,7 +19,7 @@ use horizon_protocol::{
     buf::Codec,
     connection::{ConnReader, Connection, Counters},
     crypto::{
-        KeyExchange, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, Side, generate_secret,
+        KeyExchange, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, generate_secret,
         offline_uuid, public_key_from_der, server_hash,
     },
     packets::{Empty, configuration as cfg, handshake, login, play},
@@ -1168,33 +1168,6 @@ fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersio
 /// ("Internal Exception: ...") and the exception kept for its report
 /// (`ClientCommonPacketListenerImpl.createDisconnectionInfo`); a stream the server closed ends
 /// with `disconnect.endOfStream` (`Connection.channelInactive`).
-/// `ClientHandshakePacketListenerImpl.applyConnectionOptions`: each option bit
-/// applies inbound, then the acknowledgement goes out, then the outbound half.
-/// `ApplyOptions` and `LoginFinished` both use it.
-fn apply_connection_options(
-    c: &mut Connection,
-    options: u8,
-    pending_compression: &Option<i32>,
-    pending_keys: &mut Option<(SessionKeys, [u8; 32])>,
-    response: &[u8],
-    lang: &Language,
-) -> Result<(), Reason> {
-    let keys = if options & OPTION_ENCRYPTION != 0 {
-        pending_keys.take()
-    } else {
-        None
-    };
-    horizon_protocol::login_server::apply_connection_options(
-        c,
-        options,
-        *pending_compression,
-        keys.as_ref().map(|(keys, digest)| (keys, digest)),
-        Side::B,
-        response,
-    )
-    .map_err(|e| connection_lost(e, lang))
-}
-
 fn connection_lost(e: horizon_protocol::Error, lang: &Language) -> Reason {
     if e.is_timed_out() {
         Reason::plain(tr(lang, "disconnect.timeout"))
@@ -1321,7 +1294,7 @@ fn run(
     .map_err(e)?;
     let adapted = c.older_server();
     let mut pending_compression: Option<i32> = None;
-    let mut pending_keys: Option<(SessionKeys, [u8; 32])> = None;
+    let mut pending_keys: Option<SessionKeys> = None;
     let profile = loop {
         let (id, payload) = c.recv().map_err(e)?;
         // Disconnect, CustomQuery and CookieRequest have the same layout in
@@ -1432,14 +1405,17 @@ fn run(
             login::Clientbound::SetupCompression(p) => pending_compression = Some(p.threshold),
             login::Clientbound::LoginFinished(p) => {
                 reached.store(Reached::LoggedIn as u8, Ordering::Release);
-                apply_connection_options(
+                // The keys are installed once; a second encryption bit finds none.
+                horizon_protocol::login_client::apply_connection_options(
                     &mut c,
                     p.options,
-                    &pending_compression,
-                    &mut pending_keys,
+                    pending_compression,
+                    pending_keys
+                        .take_if(|_| p.options & OPTION_ENCRYPTION != 0)
+                        .as_ref(),
                     &login::Serverbound::LoginAcknowledged(Empty).encode(),
-                    lang,
-                )?;
+                )
+                .map_err(e)?;
                 break p.profile;
             }
             // ClientboundKeyPacket: the server's X25519 key and salt. The client answers with its own
@@ -1493,18 +1469,21 @@ fn run(
                     .encode(),
                 )
                 .map_err(e)?;
-                pending_keys = Some((keys, digest));
+                pending_keys = Some(keys);
             }
             // ClientboundApplyOptionsPacket: the server switches encryption on at a packet boundary.
             login::Clientbound::ApplyOptions(p) => {
-                apply_connection_options(
+                // The keys are installed once; a second encryption bit finds none.
+                horizon_protocol::login_client::apply_connection_options(
                     &mut c,
                     p.options,
-                    &pending_compression,
-                    &mut pending_keys,
+                    pending_compression,
+                    pending_keys
+                        .take_if(|_| p.options & OPTION_ENCRYPTION != 0)
+                        .as_ref(),
                     &login::Serverbound::OptionsApplied(Empty).encode(),
-                    lang,
-                )?;
+                )
+                .map_err(e)?;
                 status(send, &tr(lang, "connect.encrypting"));
             }
             // Handled before the old-server branch: these layouts are shared.
@@ -4659,7 +4638,7 @@ mod tests {
                     login::Serverbound::OptionsApplied(_)
                 ));
                 let (inbound, outbound) = session.stream_keys(horizon_protocol::crypto::Side::A);
-                let (server_to_client, client_to_server) = session.iv_pair(&reply.signature);
+                let (server_to_client, client_to_server) = session.iv_pair();
                 server.enable_encryption_keys(
                     (&inbound, &client_to_server),
                     (&outbound, &server_to_client),

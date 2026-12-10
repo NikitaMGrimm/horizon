@@ -64,7 +64,7 @@ pub fn profile(
     };
     let session = super::wire::login_server::key_exchange(c, &keys.key, &keys.public_der, name)
         .map_err(|_| "Protocol error")?;
-    let digest = session.keys.authentication_digest();
+    let digest = session.authentication_digest();
     // Vanilla verifies the signature and runs `hasJoinedServer` before sending
     // `ApplyOptions`: a refused login goes out unencrypted.
     let profile = match has_joined(name, &digest) {

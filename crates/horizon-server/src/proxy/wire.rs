@@ -5,7 +5,7 @@ pub use horizon_platform::protocol::{
     buf::{Reader, Writer, write_varint},
     connection::{Closer, ConnReader, ConnWriter, Connection},
     crypto::{KeyExchange, OPTION_COMPRESSION, offline_uuid},
-    ids, login_server,
+    ids, login_client, login_server,
     packets::{Empty, handshake, login, status},
 };
 

@@ -210,9 +210,9 @@ impl SessionKeys {
         base32_hex(&digest[..25])
     }
 
-    /// `IVGenerator(digest).generatePair()`: the server's IVs, once both ends have the same digest.
-    pub fn iv_pair(&self, integrity_digest: &[u8; 32]) -> ([u8; 16], [u8; 16]) {
-        let seed = java_array_hash(integrity_digest);
+    /// `IVGenerator(integrityDigest).generatePair()`: `(server to client, client to server)` IVs.
+    pub fn iv_pair(&self) -> ([u8; 16], [u8; 16]) {
+        let seed = java_array_hash(&self.integrity_digest());
         let mut random = horizon_core::random::LegacyRandom::new(i64::from(seed));
         (
             java_random_bytes(&mut random),
@@ -227,42 +227,6 @@ impl SessionKeys {
             self.outbound_stream_key(side),
         )
     }
-}
-
-/// `SessionKeyExchange` on the server, after the client's `ServerboundKeyPacket`:
-/// derive the session and verify the client's signature over its integrity
-/// digest. Both the LAN host and the proxy run this one exchange.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_client_key(
-    shared: &[u8; 32],
-    salt: i64,
-    server_name: &str,
-    server_der: &[u8],
-    client_name: &str,
-    client_der: &[u8],
-    signature: [u8; 32],
-) -> Result<(SessionKeys, [u8; 32]), &'static str> {
-    let keys = SessionKeys::derive(
-        shared,
-        SessionInfo {
-            protocol: crate::PROTOCOL_VERSION,
-            salt,
-            authentication_requested: true,
-        },
-        Peer {
-            name: server_name,
-            key_der: server_der,
-        },
-        Peer {
-            name: client_name,
-            key_der: client_der,
-        },
-    );
-    let integrity = keys.integrity_digest();
-    if integrity != signature {
-        return Err("signature mismatch");
-    }
-    Ok((keys, integrity))
 }
 
 /// `Arrays.hashCode(byte[])`: 31 * result + the signed byte, wrapping.
@@ -382,7 +346,7 @@ mod tests {
         );
         let digest = from_server.integrity_digest();
         assert_eq!(digest, from_client.integrity_digest());
-        assert_eq!(from_server.iv_pair(&digest), from_client.iv_pair(&digest));
+        assert_eq!(from_server.iv_pair(), from_client.iv_pair());
         assert_eq!(
             from_server.authentication_digest(),
             from_client.authentication_digest()
@@ -431,7 +395,7 @@ mod tests {
             digest.as_slice(),
             hex("f0788caa9230631548d67f84a55c5a36eac75d50e6ce7c875321b3c55a8bc51e")
         );
-        let (server_to_client, client_to_server) = keys.iv_pair(&digest);
+        let (server_to_client, client_to_server) = keys.iv_pair();
         assert_eq!(
             server_to_client.as_slice(),
             hex("4388173110e3cc8b127be6d42b6b3bed")
