@@ -7,7 +7,7 @@
 # signature) of this checkout's HEAD: the launcher reads its SDK from there (HORIZON_SDK_BASE), checking the signature
 # as it does a release's. A CI dry run signs its candidate SDK with a throwaway key and passes the public key in
 # HORIZON_SDK_TRUSTED_KEY, which only a launcher built with debug_assertions trusts (horizon_release_sign::sdk_keys_for);
-# a published release needs no key. With RESOURCES (a prepared `horizon-client/26.3` folder), the server starts, takes `/tick` commands
+# a published release needs no key. With RESOURCES (a prepared `horizon-client/26.4` folder), the server starts, takes `/tick` commands
 # and stops; every mixin helper prints a line starting `fnr:`.
 set -euo pipefail
 launcher=$(realpath "$1")
@@ -41,9 +41,9 @@ find "$source" -type l -delete
 printf '%s' "$revision" > "$source/.horizon-revision"
 
 base=$data/versions/ci
-mkdir -p "$base/.local/horizon-client/26.3"
+mkdir -p "$base/.local/horizon-client/26.4"
 touch "$base/.installed"
-echo '{}' > "$base/.local/horizon-client/26.3/horizon-resources.json"
+echo '{}' > "$base/.local/horizon-client/26.4/horizon-resources.json"
 version=$data/versions/native-ci
 mkdir -p "$version"
 touch "$version/.installed"

@@ -1342,7 +1342,7 @@ def build(sources, jars, jobs):
                     if not cp:
                         # Only the pinned version can call a citation stale. An unknown class is no evidence
                         # of a rename: Java's Math/Number/UUID, JOML's Matrix4f/Quaternion, authlib and
-                        # Horizon's own types (Ranges, Game, its snake_case helpers) are not vanilla 26.3
+                        # Horizon's own types (Ranges, Game, its snake_case helpers) are not vanilla
                         # classes, so citing one says nothing about whether vanilla had it. When its class
                         # is in the index but the method is not, the method is a real rename candidate.
                         continue
