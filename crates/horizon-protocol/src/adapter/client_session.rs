@@ -1489,6 +1489,11 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             b.state = state_down(ids, b.state);
             Some(())
         }
+        // A menu the client lacks (26.4's jukebox) has nothing to open: the screen is not sent.
+        play::Clientbound::OpenScreen(s) => {
+            s.menu = ids.menu.down(s.menu)?;
+            Some(())
+        }
         play::Clientbound::SectionBlocksUpdate(s) => {
             for change in &mut s.changes {
                 let state = state_down(ids, (*change >> 12) as i32);
@@ -3170,9 +3175,9 @@ mod tests {
             });
             let sent = s.clientbound(&p.encode()).unwrap().unwrap();
             let mut r = Reader::new(&sent);
-            // block_update: 9 in 26.4, 8 in 26.2.
+            // block_update: 8 in 26.2, 9 in 26.4.
             assert_eq!(r.varint().unwrap(), 8);
-            match play::Clientbound::decode(9, r.rest()).unwrap() {
+            match play::Clientbound::decode(packet_ids::play::clientbound::BLOCK_UPDATE, r.rest()).unwrap() {
                 play::Clientbound::BlockUpdate(b) => b.state,
                 other => panic!("{other:?}"),
             }
@@ -3182,7 +3187,7 @@ mod tests {
         assert_eq!(update(8), 8);
         // poplar_log axis=y (167, new in 26.3) shows as birch_log axis=y (146 in 26.4, 143 in 26.2).
         assert_eq!(update(167), 143);
-        // shelf_mushroom (11640, new in 26.3) is solid: it shows as a brown_mushroom_block (9913 in 26.4, 7766 in
+        // shelf_mushroom (11640 in 26.4, new in 26.3) is solid: it shows as a brown_mushroom_block (9913 in 26.4, 7766 in
         // 26.2), not as the brown mushroom players would fall through.
         assert_eq!(update(11640), 7766);
     }
@@ -3203,9 +3208,9 @@ mod tests {
         };
         // diamond: 1035 in 26.4, 926 in 26.2.
         assert_eq!(slot(1035), 926);
-        // poplar_planks (84, new in 26.3) shows as birch_planks (77 in 26.4, 65 in 26.2).
+        // poplar_planks (84 in 26.4, new in 26.3) shows as birch_planks (65 in both).
         assert_eq!(slot(84), 65);
-        // ocean_monument_map (1263, new in 26.3) is a filled map: filled_map (1262 in 26.4, 1133 in 26.2).
+        // ocean_monument_map (1263 in 26.4, new in 26.3) is a filled map: filled_map (1262 in 26.4, 1133 in 26.2).
         assert_eq!(slot(1263), 1133);
     }
 
@@ -3255,7 +3260,7 @@ mod tests {
             })
             .encode()
         };
-        // cushion (33, new in 26.3) has no stand-in; poplar_boat (108) sails as birch_boat (12).
+        // cushion (33, new in 26.3) has no stand-in; poplar_boat (108 in 26.4) sails as birch_boat (12).
         assert_eq!(s.clientbound(&add(33)).unwrap(), None);
         let sent = s.clientbound(&add(108)).unwrap().unwrap();
         let mut r = Reader::new(&sent);
@@ -3459,7 +3464,7 @@ mod tests {
                 let mut payload = Reader::new(r.rest());
                 crate::item::Slot::read(&mut payload).unwrap().unwrap().item
             };
-            // poplar_planks (84) is birch_planks, ocean_monument_map (1263) a filled_map
+            // poplar_planks (84 in 26.4) is birch_planks, ocean_monument_map (1263) a filled_map
             assert_eq!(slot(84), planks, "{version:?}");
             assert_eq!(slot(1263), map, "{version:?}");
             let add = |kind: i32| {
@@ -3476,7 +3481,7 @@ mod tests {
                 })
                 .encode()
             };
-            // poplar_boat (108) sails as birch_boat (12); cushion (33) has no stand-in.
+            // poplar_boat (108 in 26.4) sails as birch_boat (12); cushion (33) has no stand-in.
             let sent = s.clientbound(&add(108)).unwrap().unwrap();
             let mut r = Reader::new(&sent);
             r.varint().unwrap();

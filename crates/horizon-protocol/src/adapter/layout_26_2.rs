@@ -453,8 +453,8 @@ mod tests {
             r.nbt().unwrap();
             [(); 4].map(|_| r.varint().unwrap())
         };
-        // Cinnabar (52) is new in 26.x; the barrier is 594 pinned. 1.21.1's barrier is 443, stone is 1,
-        // the diamond (1035 pinned) 805.
+        // Pinned (26.4) cinnabar is 52, barrier 594, diamond 1035. 1.21.1's barrier is 443, stone is 1, the
+        // diamond 805.
         assert_eq!(icon(&body(52)), [1, 443, 0, 0]);
         assert_eq!(icon(&body(594)), [1, 443, 0, 0]);
         assert_eq!(icon(&body(1)), [1, 1, 0, 0]);

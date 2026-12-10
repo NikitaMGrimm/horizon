@@ -760,9 +760,9 @@ mod tests {
     #[test]
     fn llama_carpet_colors_resolve_by_item_name_for_each_legacy_registry() {
         // All sixteen names/IDs come from the vanilla 26.4 item report. The old
-        // white-carpet ID is 424 in 1.20.2 and 445 in 1.20.3, not a shared offset.
+        // white-carpet ID is424 in1.20.2 and445 in1.20.3, not a shared offset.
         for version in [ServerVersion::V1_20_2, ServerVersion::V1_20_3] {
-            for kind in [entity::LLAMA, entity::TRADER_LLAMA] {
+            for kind in [81, 140] {
                 let session = Session::new(version);
                 session.kinds.lock().unwrap().insert(42, kind);
                 for color in -1..=16 {
@@ -951,7 +951,7 @@ mod tests {
         let session = Session::new(ServerVersion::V1_20_3);
         for (kind, pairs) in [
             (
-                entity::PLAYER,
+                161,
                 vec![
                     ("2a0a0199cdcd010b0801ff", "2a0a120114263366990b0801ff"),
                     ("2a0b0800ff", "2a0a120114ff3366990b0800ff"),
@@ -965,7 +965,7 @@ mod tests {
                 ],
             ),
             (
-                entity::LLAMA,
+                81,
                 vec![
                     ("2a14010e150102ff", "2a140102ff"),
                     ("2a1401ffffffff0fff", "2aff"),
@@ -999,7 +999,7 @@ mod tests {
             );
         }
         // ItemFrame and BlockDisplay are not LivingEntity: their integer entry must stay an integer.
-        for kind in [entity::ITEM_FRAME, 15] {
+        for kind in [76, 15] {
             session.kinds.lock().unwrap().insert(42, kind);
             let mut data = play::SetEntityData {
                 id: 42,
@@ -1010,7 +1010,7 @@ mod tests {
             assert_eq!(data, expected);
         }
         session.legacy_metadata.lock().unwrap().forget(42);
-        session.kinds.lock().unwrap().insert(42, entity::PLAYER);
+        session.kinds.lock().unwrap().insert(42, 161);
         let mut data = metadata(ServerVersion::V1_20_3, "2a0b0800ff");
         entity_data(&session, &mut data);
         assert!(
@@ -1047,7 +1047,7 @@ mod tests {
             (offer.uses, offer.max_uses, offer.xp, offer.price_multiplier),
             (0, 8, 2, 0.05)
         );
-        for (kind, slot) in [(entity::HORSE, 6), (entity::PLAYER, 4)] {
+        for (kind, slot) in [(68, 6), (161, 4)] {
             session.kinds.lock().unwrap().insert(42, kind);
             let body = equipment(&session, &bytes("2a0401df080100")).unwrap();
             let p = play::SetEquipment::read(&mut Reader::new(&body)).unwrap();

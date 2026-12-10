@@ -67,9 +67,15 @@ pub fn clientbound(
     let Some(ids) = session.version.ids() else {
         return Ok(Some((id, None)));
     };
-    // An older server's login is decoded by the client in its own layout (`net.rs`): the RSA
-    // exchange, the compression packet and the login finished never reach the pinned 26.4 readers.
-    if state == State::Login {
+    // An older server's RSA encryption request and compression packet stay in its own layout: the client
+    // reads them with [`super::session::LegacyHello`] and applies the threshold at once (`net.rs`). The
+    // login finished still goes through the steps below, which end it in 26.3's layout.
+    if state == State::Login
+        && matches!(
+            id,
+            packet_ids::login::clientbound::KEY | packet_ids::login::clientbound::SETUP_COMPRESSION
+        )
+    {
         return Ok(Some((id, None)));
     }
     use packet_ids::play::clientbound as cb;
@@ -306,6 +312,17 @@ pub fn clientbound(
                 if session.version.at_most(ServerVersion::V1_21_1) {
                     v1_21_1::boats::spawn(session, ids.entity_type.down(e.kind), e);
                 }
+            }
+            strip_id(p.encode())
+        }
+        (State::Play, cb::OPEN_SCREEN) => {
+            // 26.4 put its jukebox menu at 8: every older menu from the anvil on moves up one.
+            let mut p = decode_play(ids, id, payload)?;
+            if let play::Clientbound::OpenScreen(screen) = &mut p {
+                screen.menu = ids
+                    .menu
+                    .up(screen.menu)
+                    .ok_or_else(|| crate::Error::new("unknown legacy menu type"))?;
             }
             strip_id(p.encode())
         }

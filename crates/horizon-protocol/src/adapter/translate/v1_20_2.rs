@@ -473,9 +473,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // Actual full ClientboundOpenScreenPacket writers and readers from both vanilla jars.
-        // 765 inserts crafter at 7; 764's merchant 18 must become 765's 19, rather than Loom 18.
-        // 26.4 inserts the jukebox at 8, so the pin numbers every later menu one higher than 765.
-        for (name, old, v765) in [
+        // 765 and 26.3 insert crafter at 7 and 26.4 its jukebox at 8: 764's merchant 18 must become 20, rather
+        // than the loom (19).
+        for (name, old, current) in [
             (
                 "minecraft:generic_9x1",
                 "0700177b2274657874223a22486f72697a6f6e206d656e75227d",
@@ -514,87 +514,87 @@ mod tests {
             (
                 "minecraft:anvil",
                 "0707177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070808000c486f72697a6f6e206d656e75",
+                "070908000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:beacon",
                 "0708177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070908000c486f72697a6f6e206d656e75",
+                "070a08000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:blast_furnace",
                 "0709177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070a08000c486f72697a6f6e206d656e75",
+                "070b08000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:brewing_stand",
                 "070a177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070b08000c486f72697a6f6e206d656e75",
+                "070c08000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:crafting",
                 "070b177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070c08000c486f72697a6f6e206d656e75",
+                "070d08000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:enchantment",
                 "070c177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070d08000c486f72697a6f6e206d656e75",
+                "070e08000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:furnace",
                 "070d177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070e08000c486f72697a6f6e206d656e75",
+                "070f08000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:grindstone",
                 "070e177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "070f08000c486f72697a6f6e206d656e75",
+                "071008000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:hopper",
                 "070f177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071008000c486f72697a6f6e206d656e75",
+                "071108000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:lectern",
                 "0710177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071108000c486f72697a6f6e206d656e75",
+                "071208000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:loom",
                 "0711177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071208000c486f72697a6f6e206d656e75",
+                "071308000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:merchant",
                 "0712177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071308000c486f72697a6f6e206d656e75",
+                "071408000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:shulker_box",
                 "0713177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071408000c486f72697a6f6e206d656e75",
+                "071508000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:smithing",
                 "0714177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071508000c486f72697a6f6e206d656e75",
+                "071608000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:smoker",
                 "0715177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071608000c486f72697a6f6e206d656e75",
+                "071708000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:cartography_table",
                 "0716177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071708000c486f72697a6f6e206d656e75",
+                "071808000c486f72697a6f6e206d656e75",
             ),
             (
                 "minecraft:stonecutter",
                 "0717177b2274657874223a22486f72697a6f6e206d656e75227d",
-                "071808000c486f72697a6f6e206d656e75",
+                "071908000c486f72697a6f6e206d656e75",
             ),
         ] {
             let old = bytes(old);
@@ -608,6 +608,11 @@ mod tests {
                 (cb::OPEN_SCREEN, current.clone()),
                 "{name}"
             );
+            // 765 numbers menus as 26.3 did, without 26.4's jukebox (8).
+            let mut v765 = current.clone();
+            if v765[1] > 8 {
+                v765[1] -= 1;
+            }
             assert_eq!(
                 full(&next_session, State::Play, cb::OPEN_SCREEN, &v765),
                 (cb::OPEN_SCREEN, current.clone()),
@@ -643,6 +648,10 @@ mod tests {
         invalid.varint(7);
         invalid.varint(24);
         invalid.string(r#"{"text":"Horizon menu"}"#);
+        assert!(
+            super::super::clientbound(&old_session, State::Play, cb::OPEN_SCREEN, &invalid.data)
+                .is_err()
+        );
         assert!(
             super::super::clientbound(&old_session, State::Play, cb::OPEN_SCREEN, &invalid.data)
                 .is_err()
