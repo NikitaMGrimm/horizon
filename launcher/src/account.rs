@@ -955,9 +955,10 @@ fn check_with(
         result = check_ownership_and_profile(ep, &secrets.minecraft_token, progress);
     }
     match result {
-        Err(ServiceError::Unauthorized) => {
-            Check::NoAnswer("Could not check which games this account owns.".into(), secrets)
-        }
+        Err(ServiceError::Unauthorized) => Check::NoAnswer(
+            "Could not check which games this account owns.".into(),
+            secrets,
+        ),
         Err(ServiceError::Other(e)) => Check::NoAnswer(e, secrets),
         Ok((None, _)) => Check::DoesNot(Secrets {
             owns: false,

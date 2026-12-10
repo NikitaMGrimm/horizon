@@ -3071,7 +3071,9 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
     let log = &m.lock().unwrap().log;
     assert!(log.iter().any(|(_, p, _)| p == "/ms/token"));
     assert_eq!(
-        log.iter().filter(|(_, p, _)| p == "/mc/entitlements/mcstore").count(),
+        log.iter()
+            .filter(|(_, p, _)| p == "/mc/entitlements/mcstore")
+            .count(),
         2
     );
 }
