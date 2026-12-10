@@ -94,7 +94,7 @@ HOST_IMPORT = re.compile(r'host_import!\("([^"]+)", \d+u32')
 PARTS_MODULE = re.compile(
     r'^\+\#\[path = "<repository>/crates/horizon-mod-api/src/parts/([A-Za-z0-9_]+)\.rs"\] mod \1;$')
 PARTS_REEXPORT = re.compile(
-    r'^\+\#\[allow\(unused_imports\)\] pub use ([A-Za-z0-9_]+)::\*;$')
+    r'^\+\#\[allow\(unused_imports\)\] pub(?:\(crate\))? use ([A-Za-z0-9_]+)::\*;$')
 # A guest stub for a host call that has no wasm import (e.g. native-only methods guarded by cfg(not(wasm32))).
 GUEST_UNSUPPORTED = re.compile(r'^fn [a-zA-Z0-9_]+.*\{ crate::wire::guest::unsupported\("([^"]+)"\) \}\r?\n\Z')
 NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
@@ -419,6 +419,8 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
             try:
                 git("cat-file", "-e", f"{base_revision}:{source / f'{name}.rs'}")
             except RuntimeError:
+                pass
+            else:
                 return set()
         elif (Path(base_root) / source / f"{name}.rs").exists():
             return set()

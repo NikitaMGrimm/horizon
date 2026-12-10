@@ -528,8 +528,6 @@ class CompareTests(unittest.TestCase):
 
     def test_a_new_parts_module_registration_passes_with_its_new_source_file(self):
         existing = '#[path = "<repository>/crates/horizon-mod-api/src/parts/existing.rs"] mod existing;\n'
-        line = ('#[path = "<repository>/crates/horizon-mod-api/src/parts/features.rs"] mod features;\n'
-                '#[allow(unused_imports)] pub use features::*;\n')
         with tempfile.TemporaryDirectory() as tmp:
             base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
             source = head_root / "crates/horizon-mod-api/src/parts/features.rs"
@@ -537,23 +535,27 @@ class CompareTests(unittest.TestCase):
             source.write_text("pub mod features {}\n")
             (base_root / "crates/horizon-mod-api/src/parts/existing.rs").parent.mkdir(parents=True)
             (base_root / "crates/horizon-mod-api/src/parts/existing.rs").write_text("pub mod existing {}\n")
-            for allow_added, expected in ((True, 0), (False, 1)):
-                status, text = self.run_compare(
-                    {"parts_registration_modules.rs": existing},
-                    {"parts_registration_modules.rs": existing + line},
-                    base_root=base_root, head_root=head_root, allow_added=allow_added)
-                self.assertEqual(status, expected, text)
+            for scope in ("pub", "pub(crate)"):
+                line = ('#[path = "<repository>/crates/horizon-mod-api/src/parts/features.rs"] mod features;\n'
+                        f'#[allow(unused_imports)] {scope} use features::*;\n')
+                for allow_added, expected in ((True, 0), (False, 1)):
+                    status, text = self.run_compare(
+                        {"parts_registration_modules.rs": existing},
+                        {"parts_registration_modules.rs": existing + line},
+                        base_root=base_root, head_root=head_root, allow_added=allow_added)
+                    self.assertEqual(status, expected, text)
 
     def test_parts_registration_context_and_unrelated_edits_are_checked(self):
         existing = '#[path = "<repository>/crates/horizon-mod-api/src/parts/existing.rs"] mod existing;\n'
-        added = ('#[path = "<repository>/crates/horizon-mod-api/src/parts/features.rs"] mod features;\n'
-                 '#[allow(unused_imports)] pub use features::*;\n')
         with tempfile.TemporaryDirectory() as tmp:
             base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
             source = head_root / "crates/horizon-mod-api/src/parts/features.rs"
             source.parent.mkdir(parents=True)
             source.write_text("pub mod features {}\n")
-            for content in (existing + added.replace("features", "other", 1), existing + added + "pub use other::*;\n"):
+            for content in (
+                existing + '#[path = "<repository>/crates/horizon-mod-api/src/parts/other.rs"] mod other;\n',
+                existing + '#[allow(unused_imports)] pub use other::*;\n',
+            ):
                 status, _ = self.run_compare(
                     {"parts_registration_modules.rs": existing},
                     {"parts_registration_modules.rs": content},
@@ -575,9 +577,13 @@ class CompareTests(unittest.TestCase):
             (base_root / "crates/horizon-mod-api/src/parts/features.rs").write_text("reused snapshot\n")
             with mock.patch.object(gate, "git", return_value="") as git_call:
                 self.assertEqual(
-                    gate.added_parts_modules(base_root, head_root, diff, "base-revision"), {"features"})
+                    gate.added_parts_modules(base_root, head_root, diff, "base-revision"), set())
             git_call.assert_called_once_with(
                 "cat-file", "-e", "base-revision:crates/horizon-mod-api/src/parts/features.rs")
+
+            with mock.patch.object(gate, "git", side_effect=RuntimeError("missing in base revision")):
+                self.assertEqual(
+                    gate.added_parts_modules(base_root, head_root, diff, "base-revision"), {"features"})
 
     def test_a_removed_parts_module_registration_still_fails(self):
         line = '#[path = "<repository>/crates/horizon-mod-api/src/parts/features.rs"] mod features;\n'
@@ -613,7 +619,7 @@ class CompareTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
             status, text = self.run_compare(
-                {}, {"parts_registration_modules.rs": line},
+                {"parts_registration_modules.rs": ""}, {"parts_registration_modules.rs": line},
                 base_root=base_root, head_root=head_root, allow_added=True)
         self.assertEqual(status, 1)
         self.assertIn("with no added catalog hook", text)
