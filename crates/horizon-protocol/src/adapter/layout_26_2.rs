@@ -257,12 +257,12 @@ pub(super) fn commands(
             None => {
                 let kind = if node.children.is_empty() { 2 } else { 0 };
                 node.parser = Some((STRING_PARSER, vec![kind]));
-                node.suggestions = Some("minecraft:ask_server".into());
+                node.suggestions = Some(play::NodeSuggestions::ask_server());
             }
         }
     }
     let mut w = Writer::new();
-    play::Commands::write(&tree, &mut w);
+    tree.write_before_26_4(&mut w);
     Ok(w.data)
 }
 
@@ -497,8 +497,8 @@ mod tests {
             None => {
                 assert_eq!(out.nodes[1].parser, Some((20, Vec::new())));
                 assert_eq!(
-                    out.nodes[1].suggestions.as_deref(),
-                    Some("minecraft:ask_server")
+                    out.nodes[1].suggestions,
+                    Some(play::NodeSuggestions::ask_server())
                 );
             }
             Some(_) => assert_eq!(out.nodes[1].parser.as_ref().unwrap().0, uuid),
@@ -588,8 +588,8 @@ mod tests {
         let out = play::Commands::read(&mut Reader::new(&body)).unwrap();
         assert_eq!(out.nodes[1].parser, Some((20, Vec::new())));
         assert_eq!(
-            out.nodes[1].suggestions.as_deref(),
-            Some("minecraft:ask_server")
+            out.nodes[1].suggestions,
+            Some(play::NodeSuggestions::ask_server())
         );
         assert_eq!(
             out.nodes[2].parser,
