@@ -2,7 +2,7 @@
 //! (sections with their paletted containers, block entities and the sky and
 //! block DataLayers) and the section block-change batches.
 use crate::{
-    chunk::{Chunk, ColumnLayout, LevelShape, Light, Section},
+    chunk::{BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, LevelShape, Light, Section},
     containers::{BlockEntity, ModBlockEntity},
     fast_hash::FxHashMap,
     mobs::spawner::{SpawnDataExt, SpawnerExt},
@@ -2575,6 +2575,7 @@ mod tests {
             &[names[1].clone(), names[0].clone()],
         );
         let mut section = Section::default();
+        section.biomes = horizon_core::paletted::PalettedContainer::new(BLOCK_BIOME_STRATEGY, 0);
         assert_eq!(
             encoder.coder.biomes(&section),
             Paletted {
@@ -2584,11 +2585,11 @@ mod tests {
             }
         );
         section.biomes.set(13, 1);
-        let mut expected = [1; BIOMES];
+        let mut expected = [1; BLOCKS];
         expected[13] = 0;
         assert_eq!(
             encoder.coder.biomes(&section),
-            Paletted::from_values(&expected, Strategy::Biomes, 1)
+            Paletted::from_values(&expected, Strategy::BlockBiomes, 1)
         );
         section.biomes.set(13, 0);
         assert_eq!(
