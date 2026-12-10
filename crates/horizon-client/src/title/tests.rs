@@ -2471,7 +2471,7 @@ fn optimizing_without_a_backup_upgrades_chunks_and_returns_to_the_list() {
         }
     ));
     assert!(f.title.optimize.is_none());
-    assert_eq!(chunk_version(&file), horizon_world::DATA_VERSION);
+    assert_eq!(chunk_version(&file), horizon_world::WORLD_DATA_VERSION);
 }
 
 #[test]
@@ -2488,7 +2488,7 @@ fn optimizing_after_a_backup_starts_when_the_backup_is_done() {
     assert!(matches!(f.title.mode, Mode::Optimize { .. }));
     assert!(f.title.pending_toast.is_some());
     wait_while_optimizing(&mut f);
-    assert_eq!(chunk_version(&file), horizon_world::DATA_VERSION);
+    assert_eq!(chunk_version(&file), horizon_world::WORLD_DATA_VERSION);
 }
 
 #[test]
@@ -2545,7 +2545,7 @@ fn a_finished_optimization_stamps_the_level_data() {
     wait_while_optimizing(&mut f);
     let root = crate::save::read_dat(&path).unwrap();
     let version = root.get("Data").and_then(|d| d.get("DataVersion"));
-    assert!(matches!(version, Some(Tag::Int(v)) if *v == horizon_world::DATA_VERSION));
+    assert!(matches!(version, Some(Tag::Int(v)) if *v == horizon_world::WORLD_DATA_VERSION));
 }
 
 /// `AbstractButton.extractDefaultLabel`: a label too wide for its button is
