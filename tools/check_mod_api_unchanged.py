@@ -73,6 +73,7 @@ INTERNALS = "internals.json"
 STRICT_FILES = {"loops.json", INTERNALS}
 HOOK_CATALOG = "catalog.json"
 GUEST_WIRE = "wire_guest_generated.rs"
+PARTS_REGISTRATION = "parts_registration_modules.rs"
 NATIVE_HOOK_RECORDS = "native-hook-records.json"
 HOOK_FILES = {HOOK_CATALOG, "hook-notes.md", GUEST_WIRE}
 # The guest's `hook` function and its arms, one per export a mod is called through, in the generator's method order.
@@ -90,6 +91,8 @@ HOOK_NAME = re.compile(r'crate::HookId::\w+ => "(\w+)",')
 WIRE_RECORD = re.compile(r"\b__wire_record_(\d+)\b")
 # A guest forwarder's host call: the import's name (with its signature hash) and the generator's position number for it.
 HOST_IMPORT = re.compile(r'host_import!\("([^"]+)", \d+u32')
+PARTS_MODULE = re.compile(
+    r'^\+\#\[path = "<repository>/crates/horizon-mod-api/src/parts/([A-Za-z0-9_]+)\.rs"\] mod \1;$')
 # A guest stub for a host call that has no wasm import (e.g. native-only methods guarded by cfg(not(wasm32))).
 GUEST_UNSUPPORTED = re.compile(r'^fn [a-zA-Z0-9_]+.*\{ crate::wire::guest::unsupported\("([^"]+)"\) \}\r?\n\Z')
 NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
@@ -395,13 +398,35 @@ def first_difference(head, base):
     return head.splitlines()[len(base.splitlines())] if len(head.splitlines()) > len(base.splitlines()) else "(end)"
 
 
+def added_parts_modules(base_root, head_root, diff):
+    """The new parts modules whose registration lines are the only changes in the generated file."""
+    if base_root is None or head_root is None:
+        return set()
+    changes = [line for line in diff if not line.startswith(("---", "+++", "@@"))]
+    if not changes or any(not line.startswith("+") for line in changes):
+        return set()
+    modules = {match.group(1) for line in changes if (match := PARTS_MODULE.fullmatch(line))}
+    if not modules or len(modules) != len(changes):
+        return set()
+    source = Path("crates/horizon-mod-api/src/parts")
+    if any((Path(base_root) / source / f"{name}.rs").exists()
+           or not (Path(head_root) / source / f"{name}.rs").is_file() for name in modules):
+        return set()
+    return modules
+
+
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root):
-    """The catalog hooks and the host calls the head adds, when they explain every generated difference; two empty
-    sets when they don't."""
-    nothing = set(), set()
+    """The additive generated changes the head explains, or three empty sets when it does not."""
+    nothing = set(), set(), set()
     changed = {name for name, _ in diffs}
-    if not changed or changed - HOOK_FILES:
+    if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
+    parts = set()
+    if PARTS_REGISTRATION in changed:
+        parts_diff = next(lines for name, lines in diffs if name == PARTS_REGISTRATION)
+        parts = added_parts_modules(base_root, head_root, parts_diff)
+        if not parts:
+            return nothing
     hooks = added_catalog_hooks(base_dir, head_dir) if HOOK_CATALOG in changed else set()
     if HOOK_CATALOG in changed and not hooks:
         return nothing
@@ -439,7 +464,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root):
                 print(f"{GUEST_WIRE} differs after the added hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls
+    return hooks, calls, parts
 
 
 def internal_entries(text):
@@ -660,12 +685,15 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     explained = False
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
-        hook_additions, call_additions = explained_additions(base_dir, head_dir, diffs, base_root, head_root)
+        hook_additions, call_additions, parts_additions = explained_additions(
+            base_dir, head_dir, diffs, base_root, head_root)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
         if call_additions:
             print("Host calls added (accepted): " + ", ".join(sorted(call_additions)))
-        explained = bool(hook_additions or call_additions)
+        if parts_additions:
+            print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
+        explained = bool(hook_additions or call_additions or parts_additions)
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)
