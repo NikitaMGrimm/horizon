@@ -134,22 +134,34 @@ impl ChunkGenerator for ModTerrain {
             Biomes::Fixed(biome) => {
                 for s in &mut chunk.sections {
                     Arc::make_mut(s).biomes = horizon_core::paletted::PalettedContainer::new(
-                        crate::chunk::BIOME_STRATEGY,
+                        crate::chunk::BLOCK_BIOME_STRATEGY,
                         u32::from(*biome),
                     );
                 }
             }
             // ChunkAccess.fillBiomesFromNoise: every quart cell of every section.
             Biomes::Registered(source) => {
-                let bottom = self.shape.min_y >> 2;
-                for qy in 0..chunk.sections.len() as i32 * 4 {
-                    for qz in 0..4 {
-                        for qx in 0..4 {
-                            let biome =
-                                *source.noise_biome([cx * 4 + qx, bottom + qy, cz * 4 + qz]);
-                            chunk.set_biome_cell(qx, qy, qz, biome);
-                        }
+                let baked = horizon_world::worldgen::biome_chunk::bake_block_biomes(
+                    ChunkPos::new(cx, cz),
+                    self.shape.min_y,
+                    self.shape.height,
+                    horizon_core::biome::obfuscate_seed(self.seed),
+                    |quart| *source.noise_biome(quart),
+                )
+                .expect("valid mod dimension bounds");
+                for (si, section) in chunk.sections.iter_mut().enumerate() {
+                    let mut values = [0u32; 4096];
+                    for (i, value) in values.iter_mut().enumerate() {
+                        let x = i as i32 & 15;
+                        let z = i as i32 >> 4 & 15;
+                        let y = self.shape.min_y + si as i32 * 16 + (i as i32 >> 8);
+                        *value = u32::from(*baked.biome([cx * 16 + x, y, cz * 16 + z]));
                     }
+                    Arc::make_mut(section).biomes =
+                        horizon_core::paletted::PalettedContainer::from_values(
+                            crate::chunk::BLOCK_BIOME_STRATEGY,
+                            &values,
+                        );
                 }
             }
         }

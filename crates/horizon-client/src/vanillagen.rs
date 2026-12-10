@@ -2,7 +2,7 @@
 //! aquifers, surface rules, carvers and placed features) to chunk streaming.
 use crate::{
     biome::Biomes,
-    chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Section},
+    chunk::{BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, Section},
     save::SavedProto,
     streaming::{ChunkGenerator, LodSampler, Proto},
 };
@@ -699,15 +699,18 @@ impl VanillaTerrain {
             }
         }
         for si in 0..out.sections.len() as i32 {
-            let mut cells = [0u32; 64];
-            for (j, cell) in cells.iter_mut().enumerate() {
-                let (qx, qz, qy) = (j as i32 & 3, (j as i32 >> 2) & 3, si * 4 + (j as i32 >> 4));
-                let y = (out.min_y() + qy * 4).clamp(lo, hi - 1);
-                let id = chunk.biome_id_at(bx + qx * 4, y, bz + qz * 4);
-                *cell = u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0));
+            let mut values = [0u32; 4096];
+            for (j, value) in values.iter_mut().enumerate() {
+                let x = j as i32 & 15;
+                let z = j as i32 >> 4 & 15;
+                let y = out.min_y() + si * 16 + (j as i32 >> 8);
+                let id = chunk
+                    .baked_biomes()
+                    .biome([bx + x, y.clamp(lo, hi - 1), bz + z]);
+                *value = u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0));
             }
             Arc::make_mut(&mut out.sections[si as usize]).biomes =
-                PalettedContainer::from_values(BIOME_STRATEGY, &cells);
+                PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &values);
         }
         out
     }

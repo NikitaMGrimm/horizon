@@ -12,7 +12,7 @@ use horizon_core::nbt::{Compound, Tag};
 use horizon_protocol::{
     buf::{BitSet, Codec, List, Writer, check_network_nbt, set_bit},
     chunk::{
-        BIOMES, BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy,
+        BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy,
     },
     packets::play::{ChunkBiomeData, LevelChunkWithLight},
     registry::{Builtin, ceil_log2},
@@ -412,42 +412,9 @@ impl SectionCoder {
                 data: Vec::new(),
             };
         }
-        let values: Vec<i32> = if section.biomes.strategy().entries() == BIOMES {
-            let cells = block_cells();
-            (0..BLOCKS)
-                .map(|j| net(section.biomes.get(usize::from(cells[j]))))
-                .collect()
-        } else {
-            (0..BLOCKS).map(|j| net(section.biomes.get(j))).collect()
-        };
+        let values: Vec<i32> = (0..BLOCKS).map(|j| net(section.biomes.get(j))).collect();
         Paletted::from_values(&values, Strategy::BlockBiomes, self.biome_bits)
     }
-}
-
-/// For each block of a section (y, then z, then x), the quart cell of the section whose biome it
-/// takes on the wire, where the world keeps a biome per quart cell: `BiomeManager.getBiome`'s pick
-/// over the section's own cells (clamped at its faces), at the section's own coordinates with seed 0.
-///
-/// 26.4 bakes that zoom into the chunk at the world's coordinates and seed, reading the neighbouring
-/// chunks' cells (`CachedChunkBiomeResolver`); until the world keeps 26.4's biomes (#21350), a
-/// section's wire depends on nothing but the section, which keeps it cacheable by address. Where no
-/// biome border passes, both agree.
-fn block_cells() -> &'static [u8; BLOCKS] {
-    static CELLS: std::sync::OnceLock<Box<[u8; BLOCKS]>> = std::sync::OnceLock::new();
-    CELLS.get_or_init(|| {
-        let zoom = horizon_core::biome::BiomeZoom::new(0);
-        let mut cells = Box::new([0u8; BLOCKS]);
-        for (i, cell) in cells.iter_mut().enumerate() {
-            let (x, z, y) = (i & 15, i >> 4 & 15, i >> 8);
-            let [qx, qy, qz] = zoom
-                .quart_at_block(horizon_core::position::BlockPos::new(
-                    x as i32, y as i32, z as i32,
-                ))
-                .map(|q| q.clamp(0, 3) as u8);
-            *cell = qy << 4 | qz << 2 | qx;
-        }
-        cells
-    })
 }
 
 /// Sections kept before the ones no longer resident are dropped.
