@@ -2395,6 +2395,9 @@ pub fn encode_proto(
     ] {
         put(&mut root.tag, key, value);
     }
+    if let Some(retrogen) = &proto.retrogen {
+        put(&mut root.tag, "retrogen", retrogen.to_nbt());
+    }
     root
 }
 /// A proto chunk generation can resume: `terrain` (written to by a
@@ -2481,6 +2484,10 @@ pub fn decode_proto(
         block_entities: list("block_entities"),
         entities: list("entities"),
         noise_biomes,
+        retrogen: root
+            .tag
+            .get("retrogen")
+            .and_then(|tag| horizon_world::retrogen::BelowZeroRetrogen::from_nbt(tag).ok()),
     })
 }
 

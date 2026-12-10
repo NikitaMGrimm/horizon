@@ -1408,6 +1408,8 @@ pub struct SavedProto {
     pub entities: Vec<Tag>,
     /// Quart noise biomes retained while a proto chunk is below `features`.
     pub noise_biomes: Option<Vec<PalettedContainer>>,
+    /// Below-zero retrogen metadata retained while the saved chunk resumes.
+    pub retrogen: Option<horizon_world::retrogen::BelowZeroRetrogen>,
 }
 
 /// Original metadata for a container whose loot has not been accessed.

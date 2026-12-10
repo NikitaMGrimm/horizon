@@ -1174,6 +1174,7 @@ impl ChunkGenerator for VanillaTerrain {
                 block_entities: Vec::new(),
                 entities: Vec::new(),
                 noise_biomes: None,
+                retrogen: None,
             },
         );
         // ChunkStatusTasks.full / SerializableChunkData.read: a full chunk stands in
@@ -1420,6 +1421,7 @@ impl ChunkGenerator for VanillaTerrain {
                     })
                     .collect(),
             ),
+            retrogen: chunk.terrain.below_zero_retrogen().cloned(),
         })
     }
     /// Restore saved blocks, biome cells and decoration state. Structure lookups
@@ -1434,9 +1436,11 @@ impl ChunkGenerator for VanillaTerrain {
             block_entities,
             entities,
             noise_biomes,
+            retrogen,
         } = saved;
         let column = &column;
         chunk.saved_biomes = Some(SavedBiomeCells::capture(column));
+        chunk.terrain.set_below_zero_retrogen(retrogen);
         if let Some(noise_biomes) = noise_biomes {
             let sections = noise_biomes
                 .into_iter()
