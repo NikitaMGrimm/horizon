@@ -207,8 +207,14 @@ fn finish_login(c: &mut Connection, name: Option<&str>) {
                     assert_eq!(done.profile.name, name);
                 }
                 let ack = login::Serverbound::LoginAcknowledged(wire::Empty).encode();
-                wire::login_client::apply_connection_options(c, done.options, threshold, None, &ack)
-                    .unwrap();
+                wire::login_client::apply_connection_options(
+                    c,
+                    done.options,
+                    threshold,
+                    None,
+                    &ack,
+                )
+                .unwrap();
                 return;
             }
             other => panic!("{other:?}"),
