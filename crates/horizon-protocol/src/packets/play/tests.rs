@@ -365,7 +365,7 @@ fn tracked_waypoint_bytes() {
             target,
         });
         let bytes = packet.encode();
-        assert_eq!(Clientbound::decode(141, &bytes[2..]).unwrap(), packet);
+        assert_eq!(Clientbound::decode(142, &bytes[2..]).unwrap(), packet);
     }
 }
 

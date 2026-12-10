@@ -38,17 +38,6 @@ pub(super) fn clientbound(
         session.legacy_resource_packs.lock().unwrap().requested = true;
         return Ok(Some(w.data));
     }
-    if state == State::Play && id == packet_ids::play::clientbound::OPEN_SCREEN {
-        let mut screen = play::OpenScreen::read(&mut r)?;
-        finish(&r)?;
-        screen.menu = session
-            .version
-            .ids()
-            .and_then(|ids| ids.menu.up(screen.menu))
-            .ok_or_else(|| crate::Error::new("unknown legacy menu type"))?;
-        play::OpenScreen::write(&screen, &mut w);
-        return Ok(Some(w.data));
-    }
     if state != State::Play || id != packet_ids::play::clientbound::SET_OBJECTIVE {
         return Ok(None);
     }
@@ -484,8 +473,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // Actual full ClientboundOpenScreenPacket writers and readers from both vanilla jars.
-        // 765/current insert crafter at7; 764 merchant18 must become19, rather than Loom18.
-        for (name, old, current) in [
+        // 765 inserts crafter at 7; 764's merchant 18 must become 765's 19, rather than Loom 18.
+        // 26.4 inserts the jukebox at 8, so the pin numbers every later menu one higher than 765.
+        for (name, old, v765) in [
             (
                 "minecraft:generic_9x1",
                 "0700177b2274657874223a22486f72697a6f6e206d656e75227d",
@@ -608,14 +598,18 @@ mod tests {
             ),
         ] {
             let old = bytes(old);
-            let current = bytes(current);
+            let v765 = bytes(v765);
+            let mut current = v765.clone();
+            if current[1] >= 8 {
+                current[1] += 1;
+            }
             assert_eq!(
                 full(&old_session, State::Play, cb::OPEN_SCREEN, &old),
                 (cb::OPEN_SCREEN, current.clone()),
                 "{name}"
             );
             assert_eq!(
-                full(&next_session, State::Play, cb::OPEN_SCREEN, &current),
+                full(&next_session, State::Play, cb::OPEN_SCREEN, &v765),
                 (cb::OPEN_SCREEN, current.clone()),
                 "{name} 765 regression"
             );
@@ -626,7 +620,7 @@ mod tests {
                 horizon_core::nbt::Tag::String("Horizon menu".into())
             );
             if name == "minecraft:merchant" {
-                assert_eq!(p.menu, 19);
+                assert_eq!(p.menu, 20);
             }
             let mut trailing = old.clone();
             trailing.push(0);
@@ -644,15 +638,14 @@ mod tests {
                 .is_err()
             );
         }
+        // 764 has 24 menus (0 to 23): a 25th is refused.
         let mut invalid = Writer::new();
-        play::OpenScreen::write(
-            &play::OpenScreen {
-                container: 7,
-                menu: 24,
-                title: horizon_core::nbt::Tag::String("Horizon menu".into()),
-            },
-            &mut invalid,
+        invalid.varint(7);
+        invalid.varint(24);
+        invalid.string(r#"{"text":"Horizon menu"}"#);
+        assert!(
+            super::super::clientbound(&old_session, State::Play, cb::OPEN_SCREEN, &invalid.data)
+                .is_err()
         );
-        assert!(clientbound(&old_session, State::Play, cb::OPEN_SCREEN, &invalid.data).is_err());
     }
 }

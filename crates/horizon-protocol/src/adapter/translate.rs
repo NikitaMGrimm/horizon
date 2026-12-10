@@ -320,6 +320,21 @@ pub fn clientbound(
             }
             strip_id(p.encode())
         }
+        // Every older release numbers its menus apart from the pin (26.4 added the jukebox's).
+        (State::Play, cb::OPEN_SCREEN) => {
+            let mut r = Reader::new(payload);
+            let mut screen = play::OpenScreen::read(&mut r)?;
+            if r.remaining() != 0 {
+                return Err(crate::Error::new("bytes left after an open_screen"));
+            }
+            screen.menu = ids
+                .menu
+                .up(screen.menu)
+                .ok_or_else(|| crate::Error::new("unknown legacy menu type"))?;
+            let mut w = Writer::new();
+            play::OpenScreen::write(&screen, &mut w);
+            w.data
+        }
         (State::Play, cb::BLOCK_UPDATE) => {
             let mut p = decode_play(ids, id, payload)?;
             if let play::Clientbound::BlockUpdate(b) = &mut p {
@@ -2905,8 +2920,8 @@ mod tests {
         assert_eq!(old.bits, 15);
         let new = renumber_states(ids, &old, 16);
         assert_eq!(new.bits, 16);
-        // oak_slab's first state, 13330 in 26.2, is 15177 in 26.3.
-        assert_eq!(new.get(330), 15177);
+        // oak_slab's first state, 13330 in 26.2, is 16002 in 26.4.
+        assert_eq!(new.get(330), 16002);
         assert_eq!(new.get(0), ids.block_state.up(13000).unwrap());
     }
 
