@@ -419,7 +419,7 @@ fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let Some(t) = cx.w.target_info(who) else {
         return;
     };
-    let start = Vec3::new(m.position.x, m.eye_y() - 0.1, m.position.z);
+    let start = Vec3::new(m.position.x, m.eye_y() - f64::from(0.1_f32), m.position.z);
     let xd = t.position.x - m.position.x;
     let zd = t.position.z - m.position.z;
     // target.getY(0.3333333333333333).
@@ -443,13 +443,11 @@ fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
         ranged_attack_uncertainty(cx.w.difficulty.id),
     );
     cx.events.push(MobEvent::Projectile(p));
+    // RangedZombie.performRangedAttack: the pitch is drawn even for a silent mob; Entity.playSound
+    // plays at its feet.
     let pitch = 0.4 / (m.random.next_float() * 0.4 + 0.8);
-    cx.events.push(MobEvent::Sound(
-        "entity.frostbite.throw",
-        m.center(),
-        1.0,
-        pitch,
-    ));
+    cx.events
+        .extend(m.play_sound("entity.frostbite.throw", 1.0, pitch));
     m.swing_for_attack(false);
 }
 /// `RangedZombie.RangedZombieRangedAttackGoal`: the base goal, gated on

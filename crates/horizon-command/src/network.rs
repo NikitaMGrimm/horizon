@@ -253,7 +253,14 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
                 }
             ),
         },
-        "minecraft:vec2" => ArgType::Vec2,
+        "minecraft:vec2" => ArgType::Vec2 {
+            center: !matches!(
+                p,
+                ArgumentProperties::Vec2 {
+                    center_correct: false
+                }
+            ),
+        },
         "minecraft:block_state" => ArgType::BlockState,
         "minecraft:block_predicate" => ArgType::BlockPredicate,
         "minecraft:item_stack" => ArgType::Item,
@@ -287,10 +294,14 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
         "minecraft:float_range" => ArgType::FloatRange,
         "minecraft:dimension" => ArgType::Dimension,
         "minecraft:gamemode" => ArgType::GameMode,
-        "minecraft:time" => ArgType::Time {
-            min: match p {
-                ArgumentProperties::Time { min, .. } => min.unwrap_or(i32::MIN),
-                _ => i32::MIN,
+        "minecraft:time" => match p {
+            ArgumentProperties::Time { min, max } => ArgType::Time {
+                min: min.unwrap_or(i32::MIN),
+                max: max.unwrap_or(i32::MAX),
+            },
+            _ => ArgType::Time {
+                min: i32::MIN,
+                max: i32::MAX,
             },
         },
         "minecraft:resource_or_tag" => ArgType::ResOrTag(registry()),
@@ -676,6 +687,30 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// A server's `time` bounds and `vec2` centring hold on the client as they do in vanilla's
+    /// TimeArgument and Vec2Argument.
+    #[test]
+    fn server_time_bounds_and_uncentred_vec2_hold() {
+        let reg = crate::Registries::default();
+        let id = |name: &str| ARGUMENT_TYPES.iter().position(|p| *p == name).unwrap() as i32;
+        // Both bounds present (flags 3): min 0, max 20.
+        let time = argument_type(id("minecraft:time"), &[3, 0, 0, 0, 0, 0, 0, 0, 20]);
+        let parse = |ty: &ArgType, text: &str| ty.parse(&mut crate::Reader::new(text), &reg);
+        assert!(matches!(parse(&time, "20t"), Ok(crate::Arg::Int(20))));
+        assert_eq!(
+            parse(&time, "21t").map(|_| ()).unwrap_err().key,
+            "argument.time.tick_count_too_high"
+        );
+        let xz = |center: u8| match parse(&argument_type(id("minecraft:vec2"), &[center]), "1 2") {
+            Ok(crate::Arg::Coords(crate::args::Coordinates::World([x, _, z]))) => {
+                (x.value, z.value)
+            }
+            _ => panic!("vec2 did not parse"),
+        };
+        assert_eq!(xz(0), (1.0, 2.0));
+        assert_eq!(xz(1), (1.5, 2.5));
     }
 
     #[test]

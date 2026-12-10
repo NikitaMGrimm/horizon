@@ -1158,7 +1158,9 @@ impl Projectile {
     /// the kinds that break into no crumbs of their item.
     pub fn thrown_stack(&self) -> Option<crate::items::ItemStack> {
         let default = match &self.kind {
-            ProjectileKind::Snowball | ProjectileKind::Egg => self.kind.id(),
+            ProjectileKind::Snowball | ProjectileKind::Egg | ProjectileKind::IceBall => {
+                self.kind.id()
+            }
             ProjectileKind::Thrown(t) => t.item,
             _ => return None,
         };

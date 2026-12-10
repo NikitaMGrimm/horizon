@@ -69,14 +69,22 @@ pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
     }
 }
 
-pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
+/// The component rewritten for an older client: `None` when it is left as it
+/// is, an error when the value has no form on that client's side (a sound or
+/// holder it lacks). The pinned bytes must not be sent then: their layout differs.
+pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Result<Vec<u8>>> {
     if !matches!(ids::active(), Some((_, ids::Way::Down))) {
         return None;
     }
     let mut r = Reader::new(bytes);
     let mut w = Writer::new();
-    bridge(kind, &mut r, &mut w, false)?.ok()?;
-    (r.remaining() == 0).then_some(w.data)
+    Some(bridge(kind, &mut r, &mut w, false)?.and_then(|()| {
+        if r.remaining() == 0 {
+            Ok(w.data)
+        } else {
+            Err(Error::new("trailing component data"))
+        }
+    }))
 }
 
 fn consumable(r: &mut Reader, w: &mut Writer, up: bool) -> Result<()> {
@@ -661,6 +669,35 @@ mod tests {
             }
             assert_eq!(w.data, old);
         }
+    }
+
+    #[test]
+    fn a_consumable_whose_sound_26_3_lacks_is_left_out_of_the_patch() {
+        use crate::buf::Codec;
+        let _down = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), ids::Way::Down);
+        let absent = (0..4096)
+            .find(|id| ids::sound_event(*id) < 0)
+            .expect("26.4 adds sounds 26.3 lacks");
+        let mut consumable = Writer::new();
+        consumable.f32(1.6);
+        consumable.varint(1);
+        consumable.bool(true);
+        consumable.varint(absent + 1);
+        consumable.bool(true);
+        consumable.varint(0);
+        let mut stack = crate::item::Stack::new(1, 3);
+        stack
+            .added
+            .push((component::CONSUMABLE, Component::Raw(consumable.data)));
+        let mut w = Writer::new();
+        crate::item::Slot::write(&Some(stack), &mut w);
+        // Count 3, the item, and an empty patch: the 26.4 bytes would be misread as 26.3's required sound.
+        let mut expected = Writer::new();
+        expected.varint(3);
+        expected.varint(ids::item(1));
+        expected.varint(0);
+        expected.varint(0);
+        assert_eq!(w.data, expected.data);
     }
 
     #[test]

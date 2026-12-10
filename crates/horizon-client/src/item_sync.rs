@@ -398,10 +398,11 @@ pub fn decode_consumable_tag(tag: &Tag) -> Option<ItemConsumable> {
     let json = crate::item_render::tag_json(tag);
     let seconds = json["consume_seconds"].as_f64().map_or(1.6, |s| s as f32);
     let animation = crate::first_person::consumable_animation(&json);
+    // 26.4's `optionalFieldOf("sound")` has no default: a consumable without one is silent.
     let sound = json["sound"]
         .as_str()
         .or_else(|| json["sound"]["sound_id"].as_str())
-        .unwrap_or("minecraft:entity.generic.eat")
+        .unwrap_or_default()
         .to_owned();
     let particles = tag
         .get("has_consume_particles")
@@ -1734,7 +1735,7 @@ mod tests {
         assert_eq!(c.seconds, 1.6);
         assert_eq!(c.ticks(), 32);
         assert_eq!(c.animation, UseAnimation::Eat);
-        assert_eq!(c.sound, "minecraft:entity.generic.eat");
+        assert_eq!(c.sound, "");
         assert!(c.particles);
 
         // /give @s stick[consumable={consume_seconds:3.0f,animation:"drink",sound:"minecraft:entity.generic.drink"}]
@@ -3403,7 +3404,7 @@ mod tests {
 
     /// A sign picked with its data (`SignBlockEntity.collectImplicitComponents`)
     /// keeps its text across the wire both ways: `sign_text_front` and
-    /// `sign_text_back` (ids 118 and 119, `SignText.STREAM_CODEC`) reach the
+    /// `sign_text_back` (ids 119 and 120, `SignText.STREAM_CODEC`) reach the
     /// client's stack, whose own placement puts the text on the sign (#8102).
     #[test]
     fn a_signs_text_crosses_the_wire() {
@@ -3693,7 +3694,7 @@ mod tests {
         assert_eq!(equippable_slot(&helmet, &items).as_deref(), Some("head"));
         assert!(!equippable(&helmet, &items).unwrap().swappable);
 
-        // The server's patch: slot 4 (head), a registry sound, no asset id,
+        // The server's patch: slot 4 (head), a registry sound (26.4: present, then the holder), no asset id,
         // camera overlay or allowed entities, dispensable and swappable false,
         // then the fields this reader doesn't keep (damageOnHurt,
         // equipOnInteract and canBeSheared false, a registry shearing sound).

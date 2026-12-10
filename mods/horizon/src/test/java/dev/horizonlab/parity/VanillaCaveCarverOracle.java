@@ -31,9 +31,14 @@ public final class VanillaCaveCarverOracle {
                         var output=new CarverOutput(){public int minY(){return mask.minY();}public int maxY(){return mask.maxY();}public void carve(int x,int y,int z){out.println("cell "+x+" "+y+" "+z);int previous=calls[0]++;if(previous==f.get("fail").getAsInt())throw new OutputFailure();mask.carve(x,y,z);}};
                         try{out.println("carve "+carver.carve(context,random,target,origin,output)+" "+calls[0]);}catch(OutputFailure|IllegalArgumentException error){out.println("carve error "+calls[0]);}
                         for(int x=0;x<16;x++)for(int z=0;z<16;z++) {
-                            var column=mask.getColumn(x,z);int low=-1,high=-1;
-                            for(int y=mask.minY();y<=mask.maxY();y++) if(column.isCarved(y)) { if(low<0)low=y; high=y; }
-                            if(low>=0)out.println("column "+x+" "+z+" "+low+" "+high);
+                            // Each contiguous carved run on its own line, as CarvingMask::columns prints them;
+                            // heights may be negative, so a run is tracked by a flag, not a sentinel.
+                            var column=mask.getColumn(x,z);boolean open=false;int low=0;
+                            for(int y=mask.minY();y<=mask.maxY()+1;y++) {
+                                boolean carved=y<=mask.maxY()&&column.isCarved(y);
+                                if(carved&&!open){open=true;low=y;}
+                                else if(!carved&&open){open=false;out.println("column "+x+" "+z+" "+low+" "+(y-1));}
+                            }
                         }
                         out.println("next "+random.nextLong());
                     }

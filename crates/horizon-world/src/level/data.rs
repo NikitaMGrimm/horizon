@@ -643,15 +643,7 @@ pub fn load_registry_with_flags(root: &Path) -> io::Result<(BlockRegistry, Vec<(
 /// water and lava are one entry for all their levels, the amount and `FlowingFluid.isFalling`. A
 /// source is full and not falling (`isFalling`: not a source, amount 8).
 fn exported_fluid(id: i64, amount: u8, falling: bool) -> Option<FluidState> {
-    let source = amount == 8 && !falling;
-    let kind = match FluidKind::REGISTRY
-        .get(usize::try_from(id).ok()?)
-        .copied()?
-    {
-        FluidKind::Water if !source => FluidKind::FlowingWater,
-        FluidKind::Lava if !source => FluidKind::FlowingLava,
-        kind => kind,
-    };
+    let kind = FluidKind::from_registry_id(u8::try_from(id).ok()?, amount == 8 && !falling)?;
     Some(FluidState::new(kind, amount, falling))
 }
 

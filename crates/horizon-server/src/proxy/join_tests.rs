@@ -193,7 +193,6 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
     }
 }
 
-/// A client's whole join through the proxy at `port`, up to the game's Login packet; the connection is kept.
 /// The player's end of login: LoginFinished names the connection options (26.4), which the
 /// client switches on around its LoginAcknowledged, as `login_client` does for a real client.
 fn finish_login(c: &mut Connection, name: Option<&str>) {
@@ -222,6 +221,7 @@ fn finish_login(c: &mut Connection, name: Option<&str>) {
     }
 }
 
+/// A client's whole join through the proxy at `port`, up to the game's Login packet; the connection is kept.
 pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
     let mut c = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
     c.reader

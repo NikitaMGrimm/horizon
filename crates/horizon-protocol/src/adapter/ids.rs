@@ -730,7 +730,8 @@ mod tests {
             Slot::read(&mut Reader::new(&sent)).unwrap().unwrap()
         };
         assert_eq!(stack.item, 1);
-        // The pinned layout: each entry with a default display, then the shears' sound by default.
+        // The pinned layout: each entry with a default display; the equip sound (item.armor.equip_generic, 50
+        // in 26.4) and the shears' sound (item.shears.snip, 999) now each come after a presence flag.
         let mut modifiers = Writer::new();
         modifiers.varint(2);
         for (holder, id, amount, operation, slot) in [

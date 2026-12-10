@@ -267,7 +267,7 @@ fn context_764() -> ids::LegacyRegistries {
             140,
             "minecraft:grass",
             "minecraft:short_grass",
-            crate::adapter::ServerVersion::V1_20_2,
+            crate::adapter::ServerVersion::V26_3,
         ),
         (
             "minecraft:item",
@@ -877,9 +877,9 @@ fn vanilla_1_20_2_slots_match_datafix_3578_and_current_component_encoder() {
             "01810901003401ee01020000",
         ),
         (
-            "predicate_wool",
+            "predicate_grass",
             "019f06010a03000644616d6167650000000009000a43616e506c6163654f6e0800000001000f6d696e6563726166743a677261737309000a43616e44657374726f790800000001000f6d696e6563726166743a677261737300",
-            "019c0802000e010102a101000000000f010102a10100000000",
+            "019c0802000e0101028c01000000000f0101028c0100000000",
         ),
         (
             "tnt_entity",

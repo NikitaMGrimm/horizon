@@ -313,6 +313,9 @@ def number_token(raw, argb=True):
             return None
         s = str(int(v))
     else:
+        # A floating literal (a point, an exponent or a float suffix) is no colour, from either side's source.
+        if re.search(r"[.eE]|(f32|f64|[fFdD])$", s):
+            argb = False
         s = re.sub(r"(f32|f64|i32|i64|u8|u16|u32|u64|usize|isize|[fFdDL])$", "", s)
     try:
         v = float(s)
