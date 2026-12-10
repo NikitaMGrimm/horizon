@@ -1512,17 +1512,11 @@ fn authenticate(
     user: &str,
 ) -> Result<Result<(u128, Vec<login::Property>), String>, String> {
     let e = |e: horizon_protocol::Error| e.to_string();
-    // A client before 26.4 encrypts with RSA and AES/CFB8 from its key packet on, before
-    // `hasJoinedServer` (its own `handleKey`); 26.4's switches after it, with `ApplyOptions`.
-    let (digest, session) = if c.older_client().is_some() {
-        (older_key_exchange(c, online)?, None)
-    } else {
-        let session =
-            horizon_protocol::login_server::key_exchange(c, &online.key, &online.public_der, name)
-                .map_err(|_| "Protocol error".to_owned())?;
-        // ServerboundKeyPacket: the client proved it derived the same session keys.
-        (session.authentication_digest(), Some(session))
-    };
+    let session =
+        horizon_protocol::login_server::key_exchange(c, &online.key, &online.public_der, name)
+            .map_err(|_| "Protocol error".to_owned())?;
+    // ServerboundKeyPacket: the client proved it derived the same session keys.
+    let digest = session.authentication_digest();
     let thread = format!(
         "User Authenticator #{}",
         AUTHENTICATORS.fetch_add(1, Ordering::Relaxed) + 1
