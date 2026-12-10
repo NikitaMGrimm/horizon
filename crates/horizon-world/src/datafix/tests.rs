@@ -114,6 +114,112 @@ fn block_states_from_before_the_flattening_take_their_new_names() {
     );
 }
 
+#[test]
+fn move_noise_biomes_updates_chunk_status_and_retrogen() {
+    let mut full = snbt(
+        "{Status: \"minecraft:full\", sections: [{biomes: {palette: [\"minecraft:plains\"]}}]}",
+    );
+    update(Ty::Chunk, &mut full, 5023, 5136);
+    assert_eq!(
+        full.get("status"),
+        Some(&dynamic::string("minecraft:noise_biomes"))
+    );
+    assert!(full.get("Status").is_none());
+    assert_eq!(
+        full.get("retrogen"),
+        Some(&snbt(
+            "{statuses_to_rerun: [\"minecraft:biomes\"], target_status: \"minecraft:full\"}",
+        ))
+    );
+    let section = &dynamic::stream(full.get("sections"))[0];
+    assert_eq!(
+        section.get("noise_biomes"),
+        Some(&snbt("{palette: [\"minecraft:plains\"]}")),
+    );
+    assert!(section.get("biomes").is_none());
+
+    let mut empty = snbt(
+        "{Status: \"minecraft:structure_starts\", sections: [{biomes: {palette: [\"minecraft:plains\"]}}]}",
+    );
+    update(Ty::Chunk, &mut empty, 5023, 5136);
+    assert_eq!(
+        empty.get("status"),
+        Some(&dynamic::string("minecraft:structure_starts"))
+    );
+    assert!(empty.get("retrogen").is_none());
+
+    let mut existing = snbt(
+        "{Status: \"minecraft:full\", below_zero_retrogen: {target_status: \"minecraft:full\"}}",
+    );
+    update(Ty::Chunk, &mut existing, 5023, 5136);
+    assert_eq!(
+        existing.get("status"),
+        Some(&dynamic::string("minecraft:noise_biomes"))
+    );
+    assert_eq!(
+        existing.get("retrogen"),
+        Some(&snbt(
+            "{target_status: \"minecraft:full\", statuses_to_rerun: [\"minecraft:biomes\"], has_below_zero_retrogen: 1b}",
+        )),
+    );
+}
+
+#[test]
+fn blending_data_5122_uses_the_new_chunk_fields() {
+    let mut chunk =
+        snbt("{status: \"minecraft:noise\", __context: {dimension: \"minecraft:overworld\"}}");
+    update(Ty::Chunk, &mut chunk, 5116, 5136);
+    assert_eq!(
+        chunk.get("blending_data"),
+        Some(&snbt("{min_section: -4, max_section: 20}")),
+    );
+
+    let mut retrogen = snbt(
+        "{status: \"minecraft:noise_biomes\", retrogen: {target_status: \"minecraft:full\", has_below_zero_retrogen: 1b}, __context: {dimension: \"minecraft:overworld\"}}",
+    );
+    update(Ty::Chunk, &mut retrogen, 5116, 5136);
+    assert_eq!(
+        retrogen.get("blending_data"),
+        Some(&snbt("{min_section: 0, max_section: 16}")),
+    );
+}
+
+#[test]
+fn fluid_tick_names_drop_the_flowing_variants() {
+    let mut chunk = snbt(
+        "{fluid_ticks: [{i: \"minecraft:flowing_water\"}, {i: \"minecraft:flowing_lava\"}], UpgradeData: {neighbor_fluid_ticks: [{i: \"minecraft:flowing_water\"}]}}",
+    );
+    update(Ty::Chunk, &mut chunk, 5122, 5136);
+    assert_eq!(
+        chunk.get("fluid_ticks"),
+        Some(&snbt("[{i: \"minecraft:water\"}, {i: \"minecraft:lava\"}]")),
+    );
+    assert_eq!(
+        chunk
+            .get("UpgradeData")
+            .and_then(|d| d.get("neighbor_fluid_ticks")),
+        Some(&snbt("[{i: \"minecraft:water\"}]")),
+    );
+}
+
+#[test]
+fn default_component_sounds_are_added_without_overwriting_values() {
+    let mut components = snbt(
+        "{\"minecraft:equippable\": {equip_sound: \"custom:equip\"}, \"minecraft:consumable\": {}}",
+    );
+    update(Ty::DataComponents, &mut components, 5123, 5136);
+    assert_eq!(
+        components.get("minecraft:equippable"),
+        Some(&snbt(
+            "{equip_sound: \"custom:equip\", shearing_sound: \"minecraft:item.shears.snip\"}",
+        )),
+    );
+    assert_eq!(
+        components.get("minecraft:consumable"),
+        Some(&snbt("{sound: \"minecraft:entity.generic.eat\"}")),
+    );
+}
+
 /// `add_padding` must not divide by zero (`64 / bits`) or shift by 64+
 /// (`1i64 << bits`) for `bits == 0` or `bits >= 64`.
 #[test]
