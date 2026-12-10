@@ -158,6 +158,8 @@ pub const DATA_VERSION: i32 = horizon_core::version::DATA_VERSION;
 /// 26.3's version, so vanilla 26.4's own fixers upgrade them; a world saved in 26.4's shape
 /// is refused instead of misread.
 pub const WORLD_DATA_VERSION: i32 = 5023;
+/// The release [`WORLD_DATA_VERSION`] is, the name a save's `Version` gives it.
+pub const WORLD_VERSION_NAME: &str = "26.3";
 
 pub mod item_stack_refs;
 pub mod simple_container;
