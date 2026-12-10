@@ -1221,8 +1221,8 @@ pub(in crate::game) mod tests {
     /// themselves (`EntityPositionSource`).
     #[test]
     fn vibration_particles_carry_their_listener_and_arrival_ticks() {
-        // `Particle::read` reads a vibration's data from its pinned id, 58.
-        let mut names = vec!["minecraft:empty".to_string(); 58];
+        // `Particle::read` reads a vibration's data from its pinned id, 59.
+        let mut names = vec!["minecraft:empty".to_string(); 59];
         names.push("minecraft:vibration".to_string());
         let (hub, rx_near, rx_far) = test_hub("VibrationTest", names, None);
 
@@ -1238,7 +1238,7 @@ pub(in crate::game) mod tests {
         assert_eq!(p.max_speed, [0.0; 3]);
         assert_eq!(p.randomization, 0, "DEFAULT");
         assert_eq!(p.pos, at);
-        assert_eq!(p.particle.id, 58);
+        assert_eq!(p.particle.id, 59);
         assert_eq!(
             p.particle.data,
             Some(ParticleData::Vibration {
@@ -1263,7 +1263,7 @@ pub(in crate::game) mod tests {
         assert_eq!(p.max_speed, [0.0; 3]);
         assert_eq!(p.randomization, 0);
         assert_eq!(p.pos, at);
-        assert_eq!(p.particle.id, 58);
+        assert_eq!(p.particle.id, 59);
         assert_eq!(
             p.particle.data,
             Some(ParticleData::Vibration {
@@ -1317,8 +1317,8 @@ pub(in crate::game) mod tests {
         let (hub, rx_near, rx_far) = test_hub(
             "FlashTest",
             {
-                // `Particle::read` reads a flash's colour from its pinned id, 52.
-                let mut names = vec!["minecraft:empty".to_string(); 52];
+                // `Particle::read` reads a flash's colour from its pinned id, 53.
+                let mut names = vec!["minecraft:empty".to_string(); 53];
                 names.push("minecraft:flash".to_string());
                 names
             },
@@ -1331,7 +1331,7 @@ pub(in crate::game) mod tests {
 
         assert!(rx_far.try_recv().is_err(), "only players within 32 blocks");
         let p = level_particles(&rx_near);
-        assert_eq!(p.particle.id, 52);
+        assert_eq!(p.particle.id, 53);
         assert_eq!(
             p.particle.data,
             Some(ParticleData::Color(0xFFFF_0000u32 as i32))
@@ -1343,8 +1343,8 @@ pub(in crate::game) mod tests {
     /// with no spread and no speed.
     #[test]
     fn trail_particles_carry_their_target_colour_and_duration() {
-        // `Particle::read` reads a trail's data from its pinned id, 59.
-        let mut names = vec!["minecraft:empty".to_string(); 59];
+        // `Particle::read` reads a trail's data from its pinned id, 60.
+        let mut names = vec!["minecraft:empty".to_string(); 60];
         names.push("minecraft:trail".to_string());
         let (hub, rx_near, rx_far) = test_hub("TrailTest", names, None);
 
@@ -1364,7 +1364,7 @@ pub(in crate::game) mod tests {
         assert_eq!(p.max_speed, [0.0; 3]);
         assert_eq!(p.randomization, 0, "DEFAULT");
         assert_eq!(p.pos, at);
-        assert_eq!(p.particle.id, 59);
+        assert_eq!(p.particle.id, 60);
         assert_eq!(
             p.particle.data,
             Some(ParticleData::Trail(target, 16_545_810, 24))
