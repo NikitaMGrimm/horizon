@@ -38,7 +38,7 @@ key = "RWS/AoT50ekAULLFG7HiTPTE4eTQEONCCMbKsPE7JBxt3XJ37BY4w7bp"
 [[versions]]
 version = "0.1.0"
 published = "2026-10-24"
-game = "26.3"
+game = "26.4"
 file = "coords_hud-0.1.0.hmod"
 sha256 = "{HMOD}"
 signature = """{sig}"""
@@ -61,7 +61,7 @@ source = "https://github.com/horizon-rust/horizon-mods"
 [[versions]]
 version = "1.0.0"
 published = "2026-10-24"
-game = "26.3"
+game = "26.4"
 file = "cozy-1.0.0.hpack"
 sha256 = "4ad64fdf094fe3d4a52d7b0d22ee8ea5889d0b76cc3f12c588db501a0ad0c4bd"
 "#;
@@ -81,7 +81,7 @@ source = "https://github.com/horizon-rust/horizon-mods"
 [[versions]]
 version = "1.0.0"
 published = "2026-10-26"
-game = "26.3"
+game = "26.4"
 file = "glow-1.0.0.hshader"
 sha256 = "9e7e2f54db26151ff30d4f39a0192b6f82144afa6507d4fffb3157977e15d178"
 "#;
@@ -551,7 +551,7 @@ fn a_project_listed_by_its_repository_takes_its_versions_from_releases() {
         published: "2026-10-30",
         notes,
         asset,
-        game: "26.3",
+        game: "26.4",
         signature: None,
     };
     let v = release_version(
