@@ -121,10 +121,9 @@ mod tests {
     use super::*;
     #[test]
     fn defaults_are_exact_and_errors_are_typed() {
-        let mut value = serde_json::json!({"fluid_state_definitions":{"minecraft:water":{"properties":{"falling":["true","false"]},"default":{"id":"minecraft:water","properties":{"falling":"true"}}}}});
+        let mut value = serde_json::json!({"fluid_state_definitions":{"minecraft:water":{"properties":{"level":["1","2","3","4","5","6","7","8"],"source":["true","false"]},"default":{"id":"minecraft:water","properties":{"level":"8","source":"true"}}}}});
         let definitions = load(&value, &["minecraft:water"]).unwrap();
         assert!(definitions["minecraft:water"].default.is_source());
-        assert!(definitions["minecraft:water"].default.falling());
         let cached = postcard::to_allocvec(&definitions).unwrap();
         let restored: HashMap<String, FluidDefinition> = postcard::from_bytes(&cached).unwrap();
         assert_eq!(
@@ -136,9 +135,9 @@ mod tests {
             definitions["minecraft:water"].properties
         );
         for properties in [
-            serde_json::json!({"falling": []}),
-            serde_json::json!({"falling": ["true", "true"]}),
-            serde_json::json!({"falling": ["true", "bad"]}),
+            serde_json::json!({"level": ["8"], "source": []}),
+            serde_json::json!({"level": ["8"], "source": ["true", "true"]}),
+            serde_json::json!({"level": ["8"], "source": ["true", "bad"]}),
         ] {
             let mut malformed = value.clone();
             malformed["fluid_state_definitions"]["minecraft:water"]["properties"] = properties;
@@ -146,9 +145,9 @@ mod tests {
         }
         assert!(load(&value, &["minecraft:lava"]).is_err());
         for malformed in [
-            serde_json::json!({"id":"water","properties":{"falling":"true"}}),
-            serde_json::json!({"id":"minecraft:water","properties":{"falling":"bad"}}),
-            serde_json::json!({"id":"minecraft:lava","properties":{"falling":"true"}}),
+            serde_json::json!({"id":"water","properties":{"level":"8","source":"true"}}),
+            serde_json::json!({"id":"minecraft:water","properties":{"level":"8","source":"bad"}}),
+            serde_json::json!({"id":"minecraft:lava","properties":{"level":"8","source":"true"}}),
         ] {
             value["fluid_state_definitions"]["minecraft:water"]["default"] = malformed;
             let error = load(&value, &["minecraft:water"]).unwrap_err();
