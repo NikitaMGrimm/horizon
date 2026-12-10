@@ -43,19 +43,20 @@ plan are in [server.md](server.md).
 Linux (x86-64) and macOS (Apple Silicon or Intel):
 
 ```sh
-curl -fsSL https://gitlab.com/horizon-rust/horizon/-/raw/main/packaging/server/install.sh | sh
+curl -fsSL https://dl.playhorizon.dev/install/install.sh | sh
 ```
 
 Windows (x64 or ARM64), in PowerShell:
 
 ```powershell
-irm https://gitlab.com/horizon-rust/horizon/-/raw/main/packaging/server/install.ps1 | iex
+irm https://dl.playhorizon.dev/install/install.ps1 | iex
 ```
 
-The script picks the machine's x64 or ARM64 archive, including when PowerShell runs under x64 emulation. It downloads
-the current Horizon Nightly from GitLab (the only build Horizon ships;
-`--version` picks another), checks it against the release's signature when OpenSSL 3 is installed (on Windows, Git
-for Windows includes it), else against the SHA-256 GitLab publishes, and never asks for sudo or administrator rights. It installs:
+The script picks the machine's x64 or ARM64 archive, including when PowerShell runs under x64 emulation. It installs
+the newest Horizon Nightly that Horizon's signed releases list offers (`--version` picks another listed build),
+downloaded from dl.playhorizon.dev and checked against the SHA-256 the list pins. It needs OpenSSL 3 to check the
+list's signature (on Windows, Git for Windows includes it; on macOS, `brew install openssl@3`) and installs nothing
+without it. It never asks for sudo or administrator rights. It installs:
 
 - the release in `~/.local/share/horizon/releases/<version>` (Windows: `%LOCALAPPDATA%\Horizon`), with
   `current` pointing at the one in use;
@@ -507,7 +508,7 @@ for a kick, only the reason `multiplayer.disconnect.server_shutdown` is held; ba
 player as they are.
 
 It is not a general proxy: one game, the one this server runs, and no routing (for several servers, see
-[#7484](https://gitlab.com/horizon-rust/horizon/-/issues/7484)). Clients of an older release (`accept_older_clients`)
+[#7484](https://github.com/horizon-rust/horizon/issues/7484)). Clients of an older release (`accept_older_clients`)
 can't join through it. The game's own port is private: a login that doesn't come from the proxy is refused.
 
 The server restarts the game by itself if it crashes: after 5 s, then waiting longer each time, up to 5
@@ -517,7 +518,7 @@ minutes. It keeps the crash report and gives up after 5 crashes in 10 minutes, a
 after it starts and every 6 hours after, and says so in its log, in `status` and in the panel; it never
 updates by itself. `horizon-server update --check` (add `--json` for machine output) asks once. `horizon-server update`:
 
-1. downloads the current Nightly and checks it against its signed SHA-256;
+1. downloads the newest Nightly Horizon's signed releases list offers and checks it against the SHA-256 the list pins;
 2. stops the game, backs up the world (`backups/<time>-before-<release>.zip`) and switches to the new
    release;
 3. starts the game on it and waits up to 5 minutes (`--timeout SECONDS`) for it to come up.
@@ -806,11 +807,11 @@ the world first.
 
 Import `packaging/server/pterodactyl-egg.json` under Nests. Its Docker image is
 `ghcr.io/ptero-eggs/yolks:debian`. The `HORIZON_VERSION` variable picks the release to install (`nightly`, or a tag);
-it is read at install and reinstall.
+it is read at install and reinstall. The install fetches `install.sh` from GitHub and runs it, so it installs only
+what Horizon's signed releases list pins; it installs OpenSSL in the installer container when the image lacks it.
 
 **AMP** (CubeCoders): `packaging/server/amp/` is a template for AMP's generic module, the same setup with AMP's
-words. Its update runs the egg's install script (the release named by "Horizon release", checked against its
-SHA-256) and the start runs the same `horizon-start.sh`, with the port from AMP's "Server Port". AMP reads templates
+words. Its update runs the egg's install script (the release named by "Horizon release", through `install.sh`) and the start runs the same `horizon-start.sh`, with the port from AMP's "Server Port". AMP reads templates
 from the root of a configuration repository: put the five files at the root of a repository of yours (a fork of
 CubeCoders/AMPTemplates, for example), add it under Configuration → Instance Deployment → Configuration Repositories,
 then Fetch latest, and "Horizon" is in the list of applications for a new instance. Linux only, x86-64.
@@ -821,7 +822,7 @@ No image is published: build one from the repository. The image holds none of Mi
 folder you prepared (step 2) read-only.
 
 ```sh
-git clone https://gitlab.com/horizon-rust/horizon && cd horizon
+git clone https://github.com/horizon-rust/horizon && cd horizon
 docker build -f packaging/server/Dockerfile -t horizon-server .
 
 docker run -d --name horizon -p 25565:25565 --stop-timeout 180 \
@@ -845,25 +846,23 @@ docker run -d --name horizon -p 25565:25565 --stop-timeout 180 \
 
 ## 10. How fast is it
 
-The latest bot benchmark compares Horizon with vanilla 26.3, Paper and Fabric + Lithium:
-[benchmarks/server-four-way-2026-10-19](https://gitlab.com/horizon-rust/horizon/-/blob/main/benchmarks/server-four-way-2026-10-19/README.md).
-It ran release v2026.10.19 on a 4-thread laptop CPU (i7-7500U), with 1 to 50 players walking, exploring and
-standing around spawn, the bots on another machine. All four servers did the same work. Against
-Pumpkin: [performance/server-vs-pumpkin.md](performance/server-vs-pumpkin.md). In short:
+The latest bot benchmark compares Horizon with vanilla 26.3, Paper, Fabric + Lithium and Pumpkin:
+[performance/server-benchmarks.md](performance/server-benchmarks.md). It ran main on 2026-12-07 on 4 cores of
+a Ryzen 5 5600X, with 0 to 100 players walking, exploring and standing around spawn. In short:
 
-- **Memory:** 0.7 GB with one player and 1.1 GB with 50, against 3.4 to 4.5 GB for the Java servers
-  (each with a 4 GB heap): 3.8 to 4.8 times less.
-- **Start:** ready in 8 to 9 s, against 15 s for vanilla, 17 s for Fabric and 19 to 22 s for Paper.
-- **CPU:** from 10 players up, the least of the four (1.4 cores at 50, against Paper's 2.1 and Fabric's 2.4).
-- **Average tick:** Paper's is shorter at every count (10.3 against 13.7 ms with one player, 46.9 against
-  47.8 with 50), and Fabric + Lithium's with 1 and 10 players. Horizon's is shorter than vanilla's (equal
-  with 10), and than Fabric's from 25 players up.
-- **Slow ticks:** from 10 players up, Horizon's slowest ticks (99th percentile) are the shortest of the
-  four (73 ms with 50, against 110 for Paper and 174 for Fabric).
-- **50 players:** Horizon and Paper keep 20 TPS, Fabric + Lithium drops to 17, and vanilla's watchdog
-  stopped it.
+- **Memory:** 0.35 GB idle, 0.8 GB with 10 players and 1.25 GB with 100, against 3.7 to 4.8 GB for the Java
+  servers (each with a 4 GB heap). Pumpkin uses less up to 50 players (80 MB idle).
+- **Start:** ready in 1.6 s, against 6 s for vanilla, 7 s for Fabric and 8 s for Paper (Pumpkin: 0.1 s).
+- **CPU:** the least of the five at every load (1.8 cores with 100 players, against Pumpkin's 2.4 and the
+  Java servers' 3.4 to 3.8).
+- **Average tick:** 34 to 44 % shorter than vanilla's. Pumpkin's is 5 to 15 % shorter than Horizon's, and
+  Paper's slightly shorter with 10 and 25 players; Horizon's is shorter than Paper's from 50 up.
+- **Slow ticks:** from 50 players up, Horizon's 99th percentile is the shortest of the five (61 ms with 100).
+- **100 players:** Horizon and Pumpkin keep 20 TPS; Paper, Fabric + Lithium and vanilla drop to 13 to 15.
+- **New terrain:** with players flying outwards, Horizon generates 1.9 times Pumpkin's chunks a second and
+  4 to 14 times the Java servers', at the cost of its tick (17.7 TPS with 25 explorers).
 
-For more than 50 active players, give it more cores.
+For more than 100 active players, give it more cores.
 
 ### Less memory: `low_memory`
 
@@ -940,4 +939,4 @@ the next start, and is the same switch as the environment variables `HORIZON_DAB
   open in your firewall. On a tailnet, use the server's tailnet address.
 - **It keeps restarting**: `horizon-server status` shows the last crash and `horizon-server logs -n 200` the log
   before it. Crash reports are in `crash-reports/`.
-- Report problems at <https://gitlab.com/horizon-rust/horizon/-/issues>, with the end of the log.
+- Report problems at <https://github.com/horizon-rust/horizon/issues>, with the end of the log.
