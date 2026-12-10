@@ -1269,7 +1269,7 @@ fn run(
                 _ => {}
             }
         }
-        if adapted.is_some() {
+        if let Some(version) = adapted {
             // An older server's login: the pre-26.4 RSA key exchange, compression packet and
             // login finished, decoded from its own layout (the adapter only renumbers ids).
             use horizon_protocol::buf::{Codec, Reader, Writer};
@@ -1277,14 +1277,13 @@ fn run(
             match id {
                 horizon_protocol::ids::login::clientbound::KEY => {
                     status(send, &tr(lang, "connect.authorizing"));
-                    let server_id = r.string(20).map_err(e)?;
-                    let public_key = r.byte_array(r.remaining()).map_err(e)?;
-                    let challenge = r.byte_array(r.remaining()).map_err(e)?;
-                    let should_authenticate = if r.remaining() == 1 {
-                        r.bool().unwrap_or(true)
-                    } else {
-                        true
-                    };
+                    let horizon_protocol::adapter::session::LegacyHello {
+                        server_id,
+                        public_key,
+                        challenge,
+                        should_authenticate,
+                    } = horizon_protocol::adapter::session::LegacyHello::read(version, &payload)
+                        .map_err(e)?;
                     let key = RsaPublicKey::from_der(&public_key)
                         .map_err(|err| Reason::plain(format!("Protocol error: {err}")))?;
                     let secret = generate_secret().map_err(e)?;
