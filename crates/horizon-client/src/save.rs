@@ -30,7 +30,9 @@ use crate::{
     Result,
     beehive::BeehiveExt,
     biome::Biomes,
-    chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Light, Section, block_strategy},
+    chunk::{
+        BIOME_STRATEGY, BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, Light, Section, block_strategy,
+    },
     mobs::{spawner::SpawnerExt, trial_spawner::TrialSpawnerExt},
     streaming::ChunkGenerator,
 };
@@ -2073,6 +2075,7 @@ fn decode_column(
     layout: ColumnLayout,
 ) -> Option<Chunk> {
     let tag = &root.tag;
+    let block_biomes = number(tag.get("DataVersion")).is_some_and(|v| v >= 5116);
     let Tag::Int(x) = tag.get("xPos")? else {
         return None;
     };
@@ -2130,12 +2133,17 @@ fn decode_column(
             };
             let palette: Vec<u32> = ids.iter().map(|&id| u32::from(id)).collect();
             let target = Arc::make_mut(&mut chunk.sections[si]);
+            let strategy = if block_biomes {
+                BLOCK_BIOME_STRATEGY
+            } else {
+                BIOME_STRATEGY
+            };
             if let Ok(container) =
-                PalettedContainer::from_packed(BIOME_STRATEGY, palette.clone(), data.as_deref())
+                PalettedContainer::from_packed(strategy, palette.clone(), data.as_deref())
             {
                 target.biomes = container;
             } else if let Some(&first) = palette.first() {
-                target.biomes = PalettedContainer::new(BIOME_STRATEGY, first);
+                target.biomes = PalettedContainer::new(strategy, first);
             }
         }
     }
@@ -2344,6 +2352,22 @@ pub fn encode_proto(
     shape: LevelShape,
 ) -> NamedTag {
     let mut root = encode_with(&proto.column, registry, biomes, tables, shape);
+    if let Some(noise_biomes) = &proto.noise_biomes
+        && let Some(Tag::List(sections)) = root.tag.get_mut("sections")
+    {
+        for (index, section) in sections.iter_mut().enumerate() {
+            let Tag::Compound(section) = section else {
+                continue;
+            };
+            let Some(noise) = noise_biomes.get(index) else {
+                continue;
+            };
+            section.insert(
+                "noise_biomes".into(),
+                noise.pack_nbt(None, |id| string(&biomes.saved_name(id as u16))),
+            );
+        }
+    }
     let status = if proto.decorated {
         ChunkStatus::Features
     } else {
@@ -2389,6 +2413,46 @@ pub fn decode_proto(
     }
     let mut column = decode_column(root, registry, biomes, tables, layout)?;
     column.block_entities.clear();
+    let noise_biomes = root.tag.get("sections").and_then(|tag| {
+        let Tag::List(sections) = tag else {
+            return None;
+        };
+        let mut values = vec![PalettedContainer::new(BIOME_STRATEGY, 0); layout.sections()];
+        for section in sections {
+            let Some(y) = number(section.get("Y")) else {
+                continue;
+            };
+            let Some(si) = layout.section_index(y as i32 * 16) else {
+                continue;
+            };
+            let Some(Tag::Compound(noise)) = section.get("noise_biomes") else {
+                continue;
+            };
+            let Some(Tag::List(palette)) = noise.get(&"palette".into()) else {
+                continue;
+            };
+            let ids: Vec<u16> = palette
+                .iter()
+                .map(|p| match p {
+                    Tag::String(s) => biomes.saved_id(&s.to_string_lossy()),
+                    _ => 0,
+                })
+                .collect();
+            let data = match noise.get(&"data".into()) {
+                Some(Tag::LongArray(data)) => {
+                    Some(data.iter().map(|&w| w as u64).collect::<Vec<_>>())
+                }
+                _ => None,
+            };
+            let palette: Vec<u32> = ids.iter().map(|&id| u32::from(id)).collect();
+            if let Ok(container) =
+                PalettedContainer::from_packed(BIOME_STRATEGY, palette, data.as_deref())
+            {
+                values[si] = container;
+            }
+        }
+        Some(values)
+    });
     let base = number(root.tag.get("yPos")).map_or(column.min_y(), |y| y as i32 * 16);
     if let Some(Tag::List(sections)) = root.tag.get("PostProcessing") {
         for (si, marks) in sections.iter().enumerate() {
@@ -2416,6 +2480,7 @@ pub fn decode_proto(
         decorated: status >= ChunkStatus::Features,
         block_entities: list("block_entities"),
         entities: list("entities"),
+        noise_biomes,
     })
 }
 

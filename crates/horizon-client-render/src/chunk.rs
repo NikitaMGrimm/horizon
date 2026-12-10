@@ -1406,6 +1406,8 @@ pub struct SavedProto {
     pub block_entities: Vec<Tag>,
     /// Entities placed by structures, with absolute `Pos`.
     pub entities: Vec<Tag>,
+    /// Quart noise biomes retained while a proto chunk is below `features`.
+    pub noise_biomes: Option<Vec<PalettedContainer>>,
 }
 
 /// Original metadata for a container whose loot has not been accessed.
