@@ -417,8 +417,7 @@ impl Game<'_> {
             .as_ref()?
             .hub
             .guests
-            .iter()
-            .find(|g| g.entity_id as u32 == id)
+            .find_entity(id as i32, |_| true)
             .map(|g| g.conn)
     }
     /// `ThrownTrident.onHitEntity` on the guest `conn`: the hurt runs as them and
@@ -1201,6 +1200,8 @@ impl Game<'_> {
             let packed = (u32::from(l >> 4) * 16) | ((u32::from(l & 15) * 16) << 8);
             let poses = Poses::new(model);
             let start = out.len();
+            // Each trident is a run of its own, past its flames: the group's mark reaches none.
+            self.mark_entity_material(start, "minecraft:trident", false);
             horizon_client::mobs::render::draw(
                 model,
                 base,

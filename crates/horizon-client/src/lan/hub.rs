@@ -1125,6 +1125,14 @@ impl Hub {
             .simulation_iter()
             .filter(|g| g.placed && g.participates_online())
     }
+    /// [`Self::online_players`] whose name is `name` in any ASCII case, in the same order, from the guests' name
+    /// index: a lookup by name (`PlayerList.getPlayerByName`) no longer visits every player.
+    pub fn online_players_named(&self, name: &str) -> impl Iterator<Item = &Guest> {
+        self.guests
+            .name_indexes(name)
+            .map(move |i| &self.guests[i])
+            .filter(|g| g.placed && g.participates_online())
+    }
     /// The number of network guests, including those still joining.
     pub fn online_count(&self) -> usize {
         self.guests
@@ -1315,7 +1323,7 @@ impl Hub {
         self.broadcast(&C::DisguisedChat(play::DisguisedChat {
             message: literal(text),
             chat_type: play::ChatTypeBound {
-                chat_type: self.chat_type,
+                chat_type: play::ChatTypeHolder::Registry(self.chat_type),
                 name: literal(sender),
                 target: None,
             },
@@ -1386,7 +1394,7 @@ impl Hub {
         self.broadcast(&C::DisguisedChat(play::DisguisedChat {
             message: literal(text),
             chat_type: play::ChatTypeBound {
-                chat_type,
+                chat_type: play::ChatTypeHolder::Registry(chat_type),
                 name: literal(source),
                 target: None,
             },
@@ -1540,6 +1548,21 @@ impl Hub {
             g.moved |= changed;
             changed
         }))
+    }
+    /// Runs `f` on the entity tracker of the placed player `viewer`; `None` when there is none.
+    /// A native mod keeps per-client entity state there (data it watches, fake entities).
+    pub fn with_viewer_tracker<R>(
+        &mut self,
+        viewer: u128,
+        f: impl FnOnce(&mut super::entity::Tracker) -> R,
+    ) -> Option<R> {
+        let index = (0..self.guests.len())
+            .find(|&i| self.guests[i].uuid == viewer && self.guests[i].placed)?;
+        Some(self.guests.update(index, |g| f(&mut g.tracker)))
+    }
+    /// An entity type's registry id by name, for a fake entity.
+    pub fn entity_type_id(&mut self, kind: &str) -> Option<i32> {
+        entity_type(&mut self.entity_types, &self.sync, kind)
     }
     /// Whether `Player.hideEntity` hid the entity `entity` from the placed player `viewer`.
     pub fn entity_hidden_from(&self, viewer: u128, entity: u128) -> Option<bool> {
@@ -2586,11 +2609,13 @@ impl Hub {
                 }
                 NetEvent::Joined(j) => {
                     credits.push(credit);
-                    while let Some(i) = self
-                        .guests
-                        .iter()
-                        .position(|g| g.uuid == j.uuid && !g.participates_online())
-                    {
+                    // The uuid index says at once that no row of this uuid exists (the usual join): the scan
+                    // over every guest ran once per join.
+                    while let Some(i) = self.guests.uuid_index(j.uuid).and_then(|_| {
+                        self.guests
+                            .iter()
+                            .position(|g| g.uuid == j.uuid && !g.participates_online())
+                    }) {
                         let guest = self.guests.remove(i);
                         events.push(self.leave_event(guest));
                     }
@@ -2771,15 +2796,19 @@ impl Hub {
 
     /// After every level: `PlayerList.tick`.
     pub fn end_tick(&mut self) {
+        // PlayerList.tick: UPDATE_LATENCY once `++sendAllPlayerInfoIn > 600`,
+        // so on the 601st tick, then every 601. On every other tick the list of latencies is not
+        // gathered (a read of every guest's row, for a list that would be dropped unread).
+        if !self.ticks.is_multiple_of(601) {
+            return;
+        }
         let latencies: Vec<_> = self
             .guests
             .iter()
             .filter(|g| g.participates_online())
             .map(|g| (g.uuid, g.latency.load(Ordering::Relaxed)))
             .collect();
-        // PlayerList.tick: UPDATE_LATENCY once `++sendAllPlayerInfoIn > 600`,
-        // so on the 601st tick, then every 601.
-        if self.ticks.is_multiple_of(601) && !latencies.is_empty() {
+        if !latencies.is_empty() {
             let entries = latencies
                 .iter()
                 .map(|(uuid, latency)| play::PlayerInfo {
@@ -4419,7 +4448,7 @@ impl Hub {
     /// speed modifier the attributes then sync to the client (which takes the modifiers as sent:
     /// one without it would slow a sprinting client to a walk).
     fn set_sprinting(&mut self, i: usize, sprinting: bool) {
-        self.guests.update(i, |g| {
+        self.guests.update_nameless(i, |g| {
             g.sprinting = sprinting;
             g.client_sprinting = sprinting;
             if let Some(m) = g.motion.as_mut() {

@@ -495,6 +495,42 @@ mod tests {
     // Expected ids below are read off the 26.2 and 26.3 packets reports by hand
     // (`version_port.py diff 26.2 26.3`), not from the generated tables.
 
+    /// `code_of_conduct` (configuration, clientbound) is new in 1.21.9: 1.21.8 and older have no id for it, so
+    /// a server that waits for the answer must not send it there (`ClientboundCodeOfConductPacket`).
+    #[test]
+    fn only_a_client_from_1_21_9_has_the_code_of_conduct_packet() {
+        use crate::ids::configuration::clientbound::CODE_OF_CONDUCT;
+        for version in [
+            ServerVersion::V1_21_8,
+            ServerVersion::V1_21_6,
+            ServerVersion::V1_21_5,
+            ServerVersion::V1_21_4,
+            ServerVersion::V1_21_3,
+            ServerVersion::V1_21_1,
+            ServerVersion::V1_20_6,
+        ] {
+            assert_eq!(
+                version.clientbound_id_down(State::Configuration, CODE_OF_CONDUCT),
+                None,
+                "{version:?}"
+            );
+        }
+        for version in [
+            ServerVersion::V1_21_10,
+            ServerVersion::V1_21_11,
+            ServerVersion::V26_1,
+            ServerVersion::V26_2,
+            ServerVersion::Current,
+        ] {
+            assert!(
+                version
+                    .clientbound_id_down(State::Configuration, CODE_OF_CONDUCT)
+                    .is_some(),
+                "{version:?}"
+            );
+        }
+    }
+
     /// 1.21.4 and older still have add_experience_orb at id 2, so their custom_payload is one id up from 26.3's
     /// (25, not 24): a plugin message under 26.3's id reads there as custom_chat_completions and drops the client.
     #[test]

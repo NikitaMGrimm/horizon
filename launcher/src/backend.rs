@@ -748,14 +748,15 @@ fn is_launcher_tag(tag: &str) -> bool {
     launcher_version(tag).is_some()
 }
 
-/// Horizon builds the releases list offers, newest first: Nightlies (the newest one is the
-/// current build), then releases. Launcher, SDK and tool tags are left out.
+/// Horizon builds the releases list offers, newest first: Nightlies, then releases.
+/// The newest Nightly with a build for this platform is current. Launcher, SDK and tool tags
+/// are left out.
 pub fn releases() -> Result<Vec<Release>, String> {
     Ok(game_releases(release_list()?.releases()?))
 }
 
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
-/// ([`crate::nightly::version_of`]); only the newest one is an update.
+/// ([`crate::nightly::version_of`]). Only the newest Nightly with a build here is an update.
 pub(crate) fn game_releases(list: &horizon_release_sign::dist::Releases) -> Vec<Release> {
     let settings = Settings::load();
     let assets = game_assets_for(
@@ -793,11 +794,16 @@ fn game_releases_with(
             r.nightly = Some(std::mem::replace(&mut r.tag, version));
         }
     }
-    // Stable: Nightlies of one day keep the list's order.
-    out.sort_by(|a, b| compare_versions(&b.tag, &a.tag));
+    // Nightlies of one day keep the list's order. `parse_releases` sorted the `nightly` alias by
+    // its tag, which has no date, so ties go back to the list's order, not the stable one.
+    let rank = |r: &Release| {
+        let tag = r.nightly.as_deref().unwrap_or(&r.tag);
+        list.tags.iter().position(|t| t.tag == tag)
+    };
+    out.sort_by(|a, b| compare_versions(&b.tag, &a.tag).then_with(|| rank(a).cmp(&rank(b))));
     let mut current = true;
     for r in out.iter_mut().filter(|r| r.nightly.is_some()) {
-        r.prerelease = !std::mem::take(&mut current);
+        r.prerelease = r.asset.is_none() || !std::mem::take(&mut current);
     }
     out
 }
@@ -2890,6 +2896,214 @@ pub fn start_crash_fallback(crashed: StartCrash, os: &str) -> Option<(&'static s
     }
 }
 
+/// Where a manual graphics API selection lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualApiSource {
+    HorizonGraphics,
+    OptionsTxt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfiguredApi {
+    Auto,
+    Manual {
+        source: ManualApiSource,
+        api: &'static str,
+        label: &'static str,
+    },
+}
+
+/// What the launcher tells the player after a native crash at the renderer's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartCrashAction {
+    /// `graphicsApi` was `auto` (or unset) and has been switched to `api_label`.
+    Switched {
+        crashed: &'static str,
+        api_label: &'static str,
+    },
+    /// An environment variable (`HORIZON_GRAPHICS_API` or `WGPU_BACKEND`) overrides config files.
+    EnvOverride {
+        crashed: &'static str,
+        var_name: &'static str,
+    },
+    /// The player explicitly chose a graphics API, so settings were left untouched.
+    Manual {
+        crashed: &'static str,
+        chosen: &'static str,
+        source: ManualApiSource,
+        fallback: Option<(&'static str, &'static str)>,
+    },
+}
+
+fn env_graphics_override(horizon_api: Option<&str>, wgpu_backend: bool) -> Option<&'static str> {
+    let horizon_active = horizon_api.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "auto" | "vulkan" | "dx12" | "opengl"
+        )
+    });
+    match (wgpu_backend, horizon_active) {
+        (true, true) => Some("WGPU_BACKEND and HORIZON_GRAPHICS_API"),
+        (true, false) => Some("WGPU_BACKEND"),
+        (false, true) => Some("HORIZON_GRAPHICS_API"),
+        (false, false) => None,
+    }
+}
+
+fn options_manual_api(home: &Path) -> Option<(&'static str, &'static str)> {
+    let text = crate::instances::read_text_capped(
+        &home.join("options.txt"),
+        crate::instances::MAX_TEXT_FILE,
+    )
+    .ok()?;
+    let mut last = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() == "preferredGraphicsBackend" {
+            last = match value.trim().trim_matches('"') {
+                "opengl" => Some(("opengl", "OpenGL")),
+                "vulkan" => Some(("vulkan", "Vulkan")),
+                _ => None,
+            };
+        }
+    }
+    last
+}
+
+fn configured_api(home: &Path) -> ConfiguredApi {
+    if let Ok(text) = crate::instances::read_text_capped(
+        &home.join(GRAPHICS_FILE),
+        crate::instances::MAX_TEXT_FILE,
+    ) {
+        let mut last = None;
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            if key.trim() == "graphicsApi" {
+                let val = value.trim();
+                last = if val.eq_ignore_ascii_case("opengl") {
+                    Some((ManualApiSource::HorizonGraphics, "opengl", "OpenGL"))
+                } else if val.eq_ignore_ascii_case("vulkan") {
+                    Some((ManualApiSource::HorizonGraphics, "vulkan", "Vulkan"))
+                } else if val.eq_ignore_ascii_case("dx12") {
+                    Some((ManualApiSource::HorizonGraphics, "dx12", "DirectX 12"))
+                } else {
+                    None
+                };
+            }
+        }
+        if let Some((source, api, label)) = last {
+            return ConfiguredApi::Manual { source, api, label };
+        }
+    }
+    if let Some((api, label)) = options_manual_api(home) {
+        return ConfiguredApi::Manual {
+            source: ManualApiSource::OptionsTxt,
+            api,
+            label,
+        };
+    }
+    ConfiguredApi::Auto
+}
+
+fn manual_crash_fallback(
+    crashed: StartCrash,
+    os: &str,
+    chosen_api: &str,
+) -> Option<(&'static str, &'static str)> {
+    match os {
+        "macos" => None,
+        "windows" => {
+            if chosen_api != "dx12" {
+                Some(("dx12", "DirectX 12"))
+            } else {
+                None
+            }
+        }
+        _ => match (chosen_api, crashed) {
+            ("opengl", StartCrash::OpenGl) => Some(("vulkan", "Vulkan")),
+            ("vulkan", StartCrash::Vulkan) => Some(("opengl", "OpenGL")),
+            ("dx12", StartCrash::Vulkan) => Some(("opengl", "OpenGL")),
+            ("dx12", StartCrash::OpenGl) => Some(("vulkan", "Vulkan")),
+            // Chosen API failed cleanly and the other API fallback crashed.
+            ("opengl", StartCrash::Vulkan) | ("vulkan", StartCrash::OpenGl) => None,
+            _ => None,
+        },
+    }
+}
+
+/// Resolves a renderer start crash in `lines` on `os`: switches `run_home` (and `game_home` when
+/// also on Auto) to the fallback API, reports [`StartCrashAction::EnvOverride`] when an
+/// environment variable overrides settings, or reports [`StartCrashAction::Manual`] when the
+/// player explicitly chose an API.
+pub fn start_crash_action<S: AsRef<str>>(
+    lines: impl IntoIterator<Item = S>,
+    os: &str,
+    run_home: &Path,
+    game_home: &Path,
+    build: &str,
+) -> Option<StartCrashAction> {
+    let horizon_api = std::env::var("HORIZON_GRAPHICS_API").ok();
+    let wgpu_backend = std::env::var_os("WGPU_BACKEND").is_some();
+    start_crash_action_with_env(
+        lines,
+        os,
+        run_home,
+        game_home,
+        build,
+        horizon_api.as_deref(),
+        wgpu_backend,
+    )
+}
+
+fn start_crash_action_with_env<S: AsRef<str>>(
+    lines: impl IntoIterator<Item = S>,
+    os: &str,
+    run_home: &Path,
+    game_home: &Path,
+    build: &str,
+    horizon_api_env: Option<&str>,
+    wgpu_backend_env: bool,
+) -> Option<StartCrashAction> {
+    let crashed = renderer_start_crash(lines)?;
+    if let Some(var_name) = env_graphics_override(horizon_api_env, wgpu_backend_env) {
+        return Some(StartCrashAction::EnvOverride {
+            crashed: crashed.label(),
+            var_name,
+        });
+    }
+    match configured_api(run_home) {
+        ConfiguredApi::Manual { source, api, label } => {
+            if os == "macos" {
+                return None;
+            }
+            Some(StartCrashAction::Manual {
+                crashed: crashed.label(),
+                chosen: label,
+                source,
+                fallback: manual_crash_fallback(crashed, os, api),
+            })
+        }
+        ConfiguredApi::Auto => {
+            let (api, label) = start_crash_fallback(crashed, os)?;
+            match switch_after_start_crash(run_home, game_home, api, build) {
+                Ok(true) => Some(StartCrashAction::Switched {
+                    crashed: crashed.label(),
+                    api_label: label,
+                }),
+                Ok(false) => None,
+                Err(e) => {
+                    eprintln!("Horizon launcher: could not switch to {label}: {e}");
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// Whether a game's exit can be a native crash in a graphics driver. On Windows, an NTSTATUS error
 /// code such as 0xC0000005; Stop's `TerminateProcess` leaves exit code 1. On Unix, a signal other
 /// than the SIGKILL Stop sends to the game's group or the SIGTERM and SIGINT of a shutdown; or
@@ -2978,7 +3192,7 @@ pub fn switch_from_auto(home: &Path, api: &str) -> Result<bool, String> {
     for line in text.lines() {
         match line.split_once(':') {
             Some((key, value)) if key.trim() == "graphicsApi" => {
-                if value.trim() != "auto" {
+                if !value.trim().eq_ignore_ascii_case("auto") {
                     return Ok(false);
                 }
                 found = true;
@@ -3546,15 +3760,33 @@ pub struct Updates {
     pub launcher: Option<Release>,
 }
 
-/// The newest Horizon build with a build here (the current Nightly), if it isn't installed and
-/// no installed version is newer. Two Nightlies of one day compare equal: the one on GitHub is
-/// the update.
+/// The newest installable game release, skipping pre-releases.
+fn latest_installable_update(releases: &[Release]) -> Option<&Release> {
+    releases.iter().find(|r| r.asset.is_some() && !r.prerelease)
+}
+
+/// Nightlies of the same date keep their signed catalog order when both are listed.
+fn compare_catalog_versions(a: &str, b: &str, releases: &[Release]) -> std::cmp::Ordering {
+    let by_version = compare_versions(a, b);
+    if !by_version.is_eq() || a == b {
+        return by_version;
+    }
+    let rank = |tag: &str| {
+        releases
+            .iter()
+            .position(|release| release.nightly.is_some() && release.tag == tag)
+    };
+    rank(a).zip(rank(b)).map_or(by_version, |(a, b)| b.cmp(&a))
+}
+
+/// The current installable Nightly or release, if it isn't installed and no installed version
+/// is newer. Keep the full catalog here so an unavailable same-day build still orders updates.
 pub fn horizon_update(releases: &[Release], installed: &[String]) -> Option<Release> {
-    let newest = latest(releases)?;
+    let newest = latest_installable_update(releases)?;
     let newer = !installed.contains(&newest.tag)
         && installed
             .iter()
-            .all(|t| compare_versions(&newest.tag, t).is_ge());
+            .all(|t| compare_catalog_versions(&newest.tag, t, releases).is_ge());
     newer.then(|| newest.clone())
 }
 
@@ -3600,7 +3832,7 @@ fn releases_and_updates_with(
     };
     let releases = game_releases(list);
     let installed_versions = installed();
-    let horizon = horizon_update(&installable_updates(&releases), &installed_versions)
+    let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
     on_releases(Ok(releases));
     Ok(Updates {
@@ -3660,10 +3892,7 @@ fn install_tag_with(
     };
     let releases = releases()?;
     let release = if tag == "latest" {
-        releases
-            .iter()
-            .find(|r| r.asset.is_some() && !r.prerelease)
-            .ok_or_else(|| crate::refusals::no_build(None))?
+        latest_installable_update(&releases).ok_or_else(|| crate::refusals::no_build(None))?
     } else {
         release_selection::by_tag(&releases, tag)
             .ok_or_else(|| format!("No Horizon release is tagged {tag}."))?
@@ -3672,7 +3901,7 @@ fn install_tag_with(
         return Err(crate::refusals::no_build(Some(&release.tag)));
     }
     let before = installed();
-    let downgrade = nightly_downgrade(release, &before);
+    let downgrade = nightly_downgrade(release, &releases, &before);
     if let Some(warning) = &downgrade {
         eprintln!("{warning}");
     }
@@ -3710,19 +3939,22 @@ fn install_tag_with(
 /// A warning when `release` is a Nightly older than a Nightly already installed: a rollback, which is
 /// allowed, but never what an update should do silently (an older build served as the current one
 /// shows its own date, since that date is signed). None otherwise.
-pub fn nightly_downgrade(release: &Release, installed: &[String]) -> Option<String> {
+pub fn nightly_downgrade(
+    release: &Release,
+    releases: &[Release],
+    installed: &[String],
+) -> Option<String> {
     release.nightly.as_ref()?;
     let newest = installed
         .iter()
         .filter(|v| crate::nightly::date_of(v).is_some())
+        .filter(|v| compare_catalog_versions(&release.tag, v, releases).is_lt())
         .max_by(|a, b| compare_versions(a, b))?;
-    compare_versions(&release.tag, newest).is_lt().then(|| {
-        crate::i18n::trf(
-            "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection \
-             only moves to it when you pick it.",
-            &[("tag", &release.tag), ("newest", newest)],
-        )
-    })
+    Some(crate::i18n::trf(
+        "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection \
+         only moves to it when you pick it.",
+        &[("tag", &release.tag), ("newest", newest)],
+    ))
 }
 
 /// The launcher's own path, read once at start: after a self-update the running file is gone.
@@ -4990,6 +5222,103 @@ mod tests {
         );
         assert_eq!(installable_updates(&releases).len(), 1);
     }
+
+    #[test]
+    fn the_newest_installable_nightly_is_current_for_each_platform() {
+        let newest = "nightly-2026-12-06-11cd443";
+        let mac_nightly = "nightly-2026-12-06-f1bb66f";
+        let older = "nightly-2026-11-21-0123456";
+        let mac_arm = "horizon-macos-arm64.zip";
+        let mac_intel = "horizon-macos-x64.zip";
+        let windows_x64 = "horizon-windows-x64.zip";
+        let windows_arm = "horizon-windows-arm64.zip";
+        let tag = |tag: &str, title: &str, assets: &[&str]| {
+            serde_json::json!({
+                "tag_name": tag,
+                "name": title,
+                "assets": assets.iter().map(|name| serde_json::json!({
+                    "name": name, "size": 1,
+                })).collect::<Vec<_>>(),
+            })
+        };
+        let list = listed(&serde_json::json!([
+            tag(older, "Nightly 2026-11-21 · 0123456", &[mac_arm, mac_intel]),
+            tag(newest, "Nightly 2026-12-06 · 11cd443", &[windows_x64]),
+            tag(
+                mac_nightly,
+                "Nightly 2026-12-06 · f1bb66f",
+                &[mac_arm, mac_intel]
+            ),
+        ]));
+
+        for mac_asset in [mac_arm, mac_intel] {
+            let releases = game_releases_with(&list, Some(mac_asset), None);
+            assert_eq!(releases.len(), 3);
+            assert_eq!(releases[0].tag, newest);
+            assert!(releases[0].asset.is_none());
+            assert!(releases[0].prerelease);
+            assert_eq!(releases[2].tag, older);
+            assert!(releases[2].prerelease);
+
+            let eligible = installable_updates(&releases);
+            assert_eq!(eligible.len(), 1);
+            let current = latest(&eligible).unwrap();
+            assert_eq!(current.tag, mac_nightly);
+            assert_eq!(
+                current.asset,
+                Some((format!("https://dl.example/{mac_nightly}/{mac_asset}"), 1))
+            );
+            assert_eq!(horizon_update(&releases, &[]).unwrap().tag, mac_nightly);
+            assert!(horizon_update(&releases, &[newest.into()]).is_none());
+            assert!(horizon_update(&releases, &["nightly-2026-12-07-0123456".into()]).is_none());
+            assert!(nightly_downgrade(current, &releases, &[newest.into()]).is_some());
+        }
+
+        let windows = game_releases_with(&list, Some(windows_arm), Some(windows_x64));
+        let eligible = installable_updates(&windows);
+        let current = latest(&eligible).unwrap();
+        assert_eq!(current.tag, newest);
+        assert_eq!(
+            current.asset,
+            Some((format!("https://dl.example/{newest}/{windows_x64}"), 1))
+        );
+
+        let unavailable = game_releases_with(&list, Some("horizon-linux-x86_64.tar.gz"), None);
+        assert_eq!(unavailable.len(), 3);
+        assert!(unavailable.iter().all(|release| release.asset.is_none()));
+        assert!(installable_updates(&unavailable).is_empty());
+    }
+
+    /// The `nightly` alias tag keeps its catalog place among Nightlies of its day: installed
+    /// through the alias, its build is never "updated" to an older build of the same day.
+    #[test]
+    fn the_nightly_alias_keeps_its_catalog_order_within_a_day() {
+        let asset = "horizon-linux-x86_64.tar.gz";
+        let (alias, earlier) = ("nightly-2026-12-06-bbbbbbb", "nightly-2026-12-06-aaaaaaa");
+        let tag = |tag: &str, title: &str| serde_json::json!({"tag_name": tag, "name": title, "assets": [{"name": asset, "size": 1}]});
+        let list = listed(&serde_json::json!([
+            tag("nightly", "Nightly 2026-12-06 · bbbbbbb"),
+            tag(earlier, "Nightly 2026-12-06 · aaaaaaa"),
+        ]));
+        let releases = game_releases_with(&list, Some(asset), None);
+        assert_eq!(
+            releases.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+            [alias, earlier]
+        );
+        assert_eq!(
+            release_selection::by_tag(&releases, "nightly").unwrap().tag,
+            alias
+        );
+        assert_eq!(horizon_update(&releases, &[]).unwrap().tag, alias);
+        assert!(horizon_update(&releases, &[alias.into()]).is_none());
+        assert_eq!(
+            horizon_update(&releases, &[earlier.into()]).unwrap().tag,
+            alias
+        );
+        assert!(nightly_downgrade(&releases[1], &releases, &[alias.into()]).is_some());
+        assert!(nightly_downgrade(&releases[0], &releases, &[earlier.into()]).is_none());
+    }
+
     use std::cmp::Ordering::*;
     use std::ffi::OsStr;
 
@@ -5065,7 +5394,7 @@ mod tests {
         assert!(!dir.exists());
     }
 
-    /// [#18393](https://gitlab.com/horizon-rust/horizon/-/issues/18393): a client from before the
+    /// [#18393](https://github.com/horizon-rust/horizon/issues/18393): a client from before the
     /// capability marker takes no runtime lease and never can, so nothing but the process check
     /// can prove its folder unused — and a shared cache, which any installed build reads without
     /// a lease, stays refused.
@@ -5120,7 +5449,7 @@ mod tests {
         assert_eq!(installed_in(&versions), ["v0.2.0"]);
     }
 
-    /// [#18393](https://gitlab.com/horizon-rust/horizon/-/issues/18393): the proof is the check that
+    /// [#18393](https://github.com/horizon-rust/horizon/issues/18393): the proof is the check that
     /// nothing runs from the version, so a version somebody still runs is refused whole — the
     /// completion marker stays and the folder stays listed — and the same call removes it once
     /// that program is gone.
@@ -5179,7 +5508,7 @@ mod tests {
         assert_eq!(installed_in(&versions), ["v0.2.0"]);
     }
 
-    /// [#18393](https://gitlab.com/horizon-rust/horizon/-/issues/18393): the dependency veto belongs
+    /// [#18393](https://github.com/horizon-rust/horizon/issues/18393): the dependency veto belongs
     /// to the one removal path, so an automatic cleanup stops at a base an installed native build
     /// takes its resources from as well — not only a removal a player asks for.
     #[test]
@@ -5259,7 +5588,7 @@ mod tests {
         );
     }
 
-    /// [#5189](https://gitlab.com/horizon-rust/horizon/-/issues/5189): MinGW-w64's tools can't
+    /// [#5189](https://github.com/horizon-rust/horizon/issues/5189): MinGW-w64's tools can't
     /// read a non-ASCII path, so the build root is the data folder's resolved ASCII spelling —
     /// which a link's target or a short (8.3) name already is.
     #[test]
@@ -5290,7 +5619,7 @@ mod tests {
         }
     }
 
-    /// [#6009](https://gitlab.com/horizon-rust/horizon/-/issues/6009): with a Cyrillic user name the
+    /// [#6009](https://github.com/horizon-rust/horizon/issues/6009): with a Cyrillic user name the
     /// build folder is a real ASCII folder of ProgramData's (not a short name of the data folder,
     /// which rustc resolves back to the Cyrillic one), its own for each data folder.
     #[test]
@@ -6242,6 +6571,139 @@ pub fn {f}("
     }
 
     #[test]
+    fn start_crash_action_guides_players_who_chose_their_own_api() {
+        let root =
+            std::env::temp_dir().join(format!("horizon-manual-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let gl_log = [
+            "Horizon renderer: Intel(R) HD Graphics 4000 (Gl, IntegratedGpu)",
+            "Horizon renderer: creating the pipelines",
+        ];
+        let vk_log = [
+            "Horizon renderer: Intel(R) HD Graphics 4000 (Vulkan, IntegratedGpu)",
+            "Horizon renderer: creating the pipelines",
+        ];
+
+        // Manual graphicsApi:opengl keeps the setting and returns Manual guidance.
+        fs::write(root.join(GRAPHICS_FILE), "graphicsApi:opengl\n").unwrap();
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, false),
+            Some(StartCrashAction::Manual {
+                crashed: "OpenGL",
+                chosen: "OpenGL",
+                source: ManualApiSource::HorizonGraphics,
+                fallback: Some(("dx12", "DirectX 12")),
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:opengl\n"
+        );
+
+        // Chosen API differs from crashed adapter: graphicsApi:opengl on Linux, OpenGL fails cleanly,
+        // fallback Vulkan crashes -> reports OpenGL as chosen, Vulkan as crashed, no OpenGL loop.
+        assert_eq!(
+            start_crash_action_with_env(vk_log, "linux", &root, &root, "", None, false),
+            Some(StartCrashAction::Manual {
+                crashed: "Vulkan",
+                chosen: "OpenGL",
+                source: ManualApiSource::HorizonGraphics,
+                fallback: None,
+            })
+        );
+
+        // Manual OpenGL on Linux guides the player to Vulkan, while Auto OpenGL stays None.
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "linux", &root, &root, "", None, false),
+            Some(StartCrashAction::Manual {
+                crashed: "OpenGL",
+                chosen: "OpenGL",
+                source: ManualApiSource::HorizonGraphics,
+                fallback: Some(("vulkan", "Vulkan")),
+            })
+        );
+
+        // options.txt guidance when graphicsApi is Auto (case-insensitive) and last preferredGraphicsBackend is manual.
+        fs::write(root.join(GRAPHICS_FILE), "graphicsApi:AUTO\n").unwrap();
+        fs::write(
+            root.join("options.txt"),
+            "version:4790\npreferredGraphicsBackend:\"default\"\npreferredGraphicsBackend:\"opengl\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, false),
+            Some(StartCrashAction::Manual {
+                crashed: "OpenGL",
+                chosen: "OpenGL",
+                source: ManualApiSource::OptionsTxt,
+                fallback: Some(("dx12", "DirectX 12")),
+            })
+        );
+        // Last options.txt entry wins when it returns to "default".
+        fs::write(
+            root.join("options.txt"),
+            "version:4790\npreferredGraphicsBackend:\"opengl\"\npreferredGraphicsBackend:\"default\"\n",
+        )
+        .unwrap();
+        assert_eq!(configured_api(&root), ConfiguredApi::Auto);
+        assert_eq!(
+            fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:AUTO\n"
+        );
+
+        // Inherited environment override (single and both variables) leaves files untouched and names them.
+        fs::remove_file(root.join("options.txt")).unwrap();
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", Some("opengl"), false),
+            Some(StartCrashAction::EnvOverride {
+                crashed: "OpenGL",
+                var_name: "HORIZON_GRAPHICS_API",
+            })
+        );
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, true),
+            Some(StartCrashAction::EnvOverride {
+                crashed: "OpenGL",
+                var_name: "WGPU_BACKEND",
+            })
+        );
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", Some("vulkan"), true),
+            Some(StartCrashAction::EnvOverride {
+                crashed: "OpenGL",
+                var_name: "WGPU_BACKEND and HORIZON_GRAPHICS_API",
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:AUTO\n"
+        );
+
+        // Auto (case-insensitive) switches to DirectX 12 on Windows and returns Switched.
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, false),
+            Some(StartCrashAction::Switched {
+                crashed: "OpenGL",
+                api_label: "DirectX 12",
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:dx12\n"
+        );
+
+        // Auto OpenGL on Linux keeps one-way fallback (None).
+        fs::write(root.join(GRAPHICS_FILE), "graphicsApi:auto\n").unwrap();
+        assert_eq!(
+            start_crash_action_with_env(gl_log, "linux", &root, &root, "", None, false),
+            None
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn extra_game_arguments_split_like_a_shell() {
         assert!(split_args("").is_empty());
         assert!(split_args("   ").is_empty());
@@ -6541,20 +7003,25 @@ pub fn {f}("
             "nightly-2026-10-28-0c02067".to_owned(),
         ];
         let warning =
-            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &installed).unwrap();
+            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &[], &installed).unwrap();
         assert!(
             warning.contains("older than nightly-2026-10-28-0c02067"),
             "{warning}"
         );
-        assert!(nightly_downgrade(&nightly("nightly-2026-10-29-bbbbbbb"), &installed).is_none());
-        assert!(nightly_downgrade(&nightly("nightly-2026-10-28-0c02067"), &installed).is_none());
+        assert!(
+            nightly_downgrade(&nightly("nightly-2026-10-29-bbbbbbb"), &[], &installed).is_none()
+        );
+        assert!(
+            nightly_downgrade(&nightly("nightly-2026-10-28-0c02067"), &[], &installed).is_none()
+        );
         // No Nightly installed, or a release: nothing to warn about.
         assert!(
-            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &installed[..1]).is_none()
+            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &[], &installed[..1])
+                .is_none()
         );
         let mut release = nightly("v0.2.80");
         release.nightly = None;
-        assert!(nightly_downgrade(&release, &installed).is_none());
+        assert!(nightly_downgrade(&release, &[], &installed).is_none());
     }
 
     #[test]
@@ -7306,7 +7773,7 @@ pub fn {f}("
         );
         let offered = |installed: &[&str]| {
             let installed: Vec<String> = installed.iter().map(|t| t.to_string()).collect();
-            horizon_update(&installable_updates(&releases), &installed).map(|r| r.tag)
+            horizon_update(&releases, &installed).map(|r| r.tag)
         };
         let current = Some("nightly-2026-10-28-9b772b2".to_string());
         // A player of the release channel, a new player, one on an older Nightly of the same day.
