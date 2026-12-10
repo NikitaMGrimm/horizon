@@ -32,7 +32,7 @@ Prints one JSON object on stdout and exits 0. `horizon` is the build's version; 
   "content": {
     "datapack": {
       "format": [
-        121,
+        129,
         0
       ]
     },
@@ -53,8 +53,8 @@ Prints one JSON object on stdout and exits 0. `horizon` is the build's version; 
     },
     "resourcepack": {
       "format": [
-        97,
-        1
+        104,
+        0
       ]
     },
     "shader": {
@@ -74,7 +74,7 @@ Prints one JSON object on stdout and exits 0. `horizon` is the build's version; 
   ],
   "horizon": "<version>",
   "launch_api": "0.1.1",
-  "minecraft": "26.3",
+  "minecraft": "26.4",
   "options": [
     {
       "name": "--developer-single-player",
