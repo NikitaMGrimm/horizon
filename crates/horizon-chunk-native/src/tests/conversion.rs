@@ -998,7 +998,7 @@ fn exports_the_current_native_chunk_with_its_delta() {
 }
 
 #[test]
-fn anvil_verification_rejects_a_tick_that_save_dir_would_drop() {
+fn native_tick_outside_its_chunk_is_refused() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let backend = NativeBackend::open(
@@ -1024,11 +1024,7 @@ fn anvil_verification_rejects_a_tick_that_save_dir_would_drop() {
         )
         .unwrap();
     drop(backend);
-    failure(
-        root,
-        Format::Anvil,
-        "vanilla NBT differs after loading staged Anvil",
-    );
+    failure(root, Format::Anvil, "native tick outside its chunk");
     assert!(root.join(STORE_DIR).exists());
     assert!(!root.join("region").exists());
     assert!(!root.join("chunks.horizon.backup").exists());
