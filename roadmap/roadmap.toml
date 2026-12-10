@@ -9,10 +9,10 @@
 # after its linked pull requests merge: `sync` never ships it, so link its new pull requests as they open.
 
 [overview]
-today_plain = """Horizon is Minecraft: Java Edition 26.3 rewritten from scratch in Rust, so it runs faster on the \
+today_plain = """Horizon is Minecraft: Java Edition 26.4 rewritten from scratch in Rust, so it runs faster on the \
 same computer. Single player, LAN, servers, resource packs and Horizon's own mods work today, on your own copy of \
 the game."""
-today_dev = """A native Rust and wgpu reimplementation of Java 26.3: the same saves, rules and terrain, checked \
+today_dev = """A native Rust and wgpu reimplementation of Java 26.4: the same saves, rules and terrain, checked \
 against the real game by more than 300 differential harnesses (a Java oracle and a Rust probe on the same inputs). \
 Single player runs on its own server thread, like vanilla's integrated server."""
 help_plain = """Play it and tell us what differs from vanilla (Discord or GitHub), run the benchmark on your \
@@ -567,7 +567,7 @@ area = "gameplay"
 plain = """Every past and future Minecraft version prepared for Horizon automatically. When Mojang releases one, \
 Horizon follows it, and every system is checked against it again."""
 dev = """The port pipeline (docs/version-ports.md, `tools/version_port.py`) detects a release, prepares it, diffs its \
-classes against the pinned 26.3, regenerates the data-driven tables, runs every parity harness on it and \
+classes against the pinned 26.4, regenerates the data-driven tables, runs every parity harness on it and \
 writes a port report that becomes issues. The goal is as little human work as possible for any version, past \
 or future. Detection and the first slices are merged; the scheduled agent that runs it every day isn't \
 installed yet. Two versions in one build are out of scope."""
@@ -635,7 +635,7 @@ title = "Join servers on older versions"
 status = "later"
 area = "servers"
 plain = """Join servers that run older Minecraft versions, such as 1.21 or 1.8 PvP servers, from Horizon."""
-dev = """Asked often in the suggestion queue. Horizon speaks 26.3's protocol; the path is a native protocol adapter in Rust that translates older versions' packets, not a downloaded Java proxy. Java instances in the launcher already play any version with the real game."""
+dev = """Asked often in the suggestion queue. Horizon speaks 26.4's protocol; the path is a native protocol adapter in Rust that translates older versions' packets, not a downloaded Java proxy. Java instances in the launcher already play any version with the real game."""
 links = ["#3023"]
 
 [[item]]

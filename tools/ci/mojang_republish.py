@@ -6,7 +6,7 @@
 Fetches Mojang's public version manifest and looks at the pinned version's entry. If its sha1 is the lock's
 `manifest_sha1` or one of `accepted_manifest_sha1` (the rule of tools/lab.py `manifest_accepted`), it prints one
 line and stops. Otherwise it downloads that version JSON and compares the client and server jar sha1s and the Java
-major version with the lock, then opens an issue "Mojang republished 26.3: <sha8>" with the sha1s, a snippet to
+major version with the lock, then opens an issue "Mojang republished 26.4: <sha8>" with the sha1s, a snippet to
 paste into research-lock.json, and whether the jars are unchanged. An issue with that title, open or closed, is not opened again or commented on (no hourly noise).
 
 The lock holds no library hashes, so libraries cannot be verified from it: "jars unchanged" covers the two jars

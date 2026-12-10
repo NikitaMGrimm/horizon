@@ -606,7 +606,7 @@ This append-only update corrects the preceding sandbox-only conclusion.
   non-Add/Multiply Binary, IntervalSelect and DistanceToPoint →
   `UnsupportedOperation`. References recurse into their child and propagate
   its result.
-- **[VERIFIED]** `.local/horizon-client/26.3` is absent in this checkout, so
+- **[VERIFIED]** `.local/horizon-client/26.4` is absent in this checkout, so
   the default vanilla overworld preset cannot be decoded here. **[OPEN]** Its
   export result and exact blocking-node list are undetermined. No claim is
   made that vanilla exports.
@@ -641,9 +641,9 @@ This append-only update corrects the preceding sandbox-only conclusion.
 ## Phase 28 — Vanilla router export measured — PHASE 25 BLOCKER CLEARED
 
 - **[VERIFIED]** The prepared 26.3 bundle is now present at
-  `.local/horizon-client/26.3` (374 MiB, `/.local/` is gitignored). It was
+  `.local/horizon-client/26.4` (374 MiB, `/.local/` is gitignored). It was
   copied from the sibling checkout
-  `../horizon-android/.local/horizon-client/26.3`; no download, bootstrap or
+  `../horizon-android/.local/horizon-client/26.4`; no download, bootstrap or
   launcher step was run. `Projects` is mounted NTFS3, where `ln -s` fails with
   `EINVAL`, so a copy was the only option. A `find . -maxdepth 4 -name 26.3
   -not -path './target/*'` now returns that path.
@@ -665,7 +665,7 @@ This append-only update corrects the preceding sandbox-only conclusion.
   Command:
   `cargo build --profile fast -p horizon-world --example vanilla_router_export`
   then
-  `./target/fast/examples/vanilla_router_export .local/horizon-client/26.3/worldgen --summary`.
+  `./target/fast/examples/vanilla_router_export .local/horizon-client/26.4/worldgen --summary`.
 - **[VERIFIED]** Bundle contents: 64 noises, 55 density functions, 7 noise
   settings (`amplified`, `caves`, `end`, `floating_islands`, `large_biomes`,
   `nether`, `overworld`).
@@ -755,7 +755,7 @@ Read-only phase: no source file was changed. All line references are to HEAD
   Approximate mode adds a `17 x 7 x 17 = 2,023`-point coarse pass (175 at
   level 0) and shrinks the fine band to the surface.
 - **[VERIFIED]** Measured with `target/fast/examples/lod_grid_bench
-  .local/horizon-client/26.3 --tiles 25 --levels 0,2,4,6`, seed 0, single
+  .local/horizon-client/26.4 --tiles 25 --levels 0,2,4,6`, seed 0, single
   threaded, best of two runs on the 6-core/12-thread dev machine: exact
   4.1 / 16.4 / 17.2 / 16.0 ms per tile at levels 0/2/4/6; approximate
   3.3 / 13.4 / 14.2 / 11.3 ms. Exact-mode output hashes reproduced the
@@ -936,7 +936,7 @@ Read-only phase: no source file was changed. All line references are to HEAD
 
 ## Phase 33 — Light stage split and GPU light contract — DONE (read-only; contract defined; no GPU work started)
 
-- **[VERIFIED]** Measured with `gen_light_bench .local/horizon-client/26.3
+- **[VERIFIED]** Measured with `gen_light_bench .local/horizon-client/26.4
   --radius 3 --threads 1` (meshing off, fresh layout): 49 columns in
   `2.52 s`, `51.5 ms` CPU per column; the light job (`streaming::
   job_stats` kind 4) was **49 x 1.23 ms = 0.06 s** — about 1.2 % of the
@@ -1536,7 +1536,7 @@ algorithms and pool policy, not kernels.
   determinism as a baseline.
 - **G40b BLOCKED** — `python3 tools/parity.py chunk_generation` (and every
   `structure_*` harness) cannot run in this clone: the vanilla oracle
-  artifacts are absent (`.local/minecraft/26.3/manifest.json` does not
+  artifacts are absent (`.local/minecraft/26.4/manifest.json` does not
   exist; the harness fails inside `verify_artifacts` identically on HEAD
   and with the fix; `.local/parity-runner` holds a recorded fail from this
   attempt). `cargo test -p horizon-world --lib`: **339 passed** with
@@ -1738,7 +1738,7 @@ certify a restructure.
 
 ### Residuals
 
-- **[OPEN]** `.local/minecraft/26.3` artifacts absent — every vanilla
+- **[OPEN]** `.local/minecraft/26.4` artifacts absent — every vanilla
   parity harness is un-runnable in this clone (chunk_generation,
   structure_*). Restore `python3 tools/lab.py prepare` companion data from
   a machine with a real Minecraft install to revive the gates.
@@ -2042,7 +2042,7 @@ actually reach:
   for the touched crate. `cargo clippy -D warnings` fails on an untouched file
   under rustc 1.97.1 (`aquifer/noise_based.rs:476`, `manual_range_contains`);
   the new example is clean.
-- **[OPEN]** `.local/minecraft/26.3` is still absent, so the vanilla parity
+- **[OPEN]** `.local/minecraft/26.4` is still absent, so the vanilla parity
   harnesses remain un-runnable here (unchanged from Phase 40b).
 
 ## Phase 48 — Exact-or-off tier, rung by rung — IN PROGRESS (handoff)
@@ -2063,7 +2063,7 @@ claimed as a passed gate unless it says VERIFIED.
   drops from 2 to 1.
 - **[VERIFIED]** `cargo test -p horizon-core --lib`: 126 passed, 0 failed,
   3 ignored.
-- **[VERIFIED]** `vanilla_router_export .local/horizon-client/26.3/worldgen
+- **[VERIFIED]** `vanilla_router_export .local/horizon-client/26.4/worldgen
   --summary` on `minecraft:overworld`: `final_density` reachable 229,
   supported 136 (was 120), blockers 93 (was 109), first blocker
   `Unary (UnsupportedOperation)`. Still **0 of 8** fields export; the other

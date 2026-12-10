@@ -28,7 +28,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Cosmetics](cosmetics.md): optional Horizon-only cosmetics, emotes and badges: rules, service protocol and settings.
 - [Play with Friends](play-with-friends.md): invite codes, encrypted tunnels and the relay for sharing a local world without port forwarding.
 - [Narrator](narrator.md): vanilla's text-to-speech (Ctrl+B): the voices per platform, how screens record what they narrate, `horizon-ctl narration`, and where it still differs from vanilla.
-- [Resource packs](resource-packs.md): everything a 26.3 resource pack can change, whether Horizon honours it, and the proof.
+- [Resource packs](resource-packs.md): everything a 26.4 resource pack can change, whether Horizon honours it, and the proof.
 - [Reusing resource-pack overlays](reuse-pack-overlays.md): historical benchmark baseline and notes for the previous materialising overlay loader (superseded by in-place resolution in [resource-packs.md](resource-packs.md)).
 - [Realms availability](realms-availability.md): vanilla's check that this client may use Realms, the five results, how a screen reads it (one `Pending`, kept), its caching, and how to test a consumer.
 - [Translations](translations.md): language coverage across ~85 languages and human review of machine-written strings.

@@ -878,7 +878,7 @@ through the step-4 upgrader and compares only the mod's own ids and effects.
 
 ```
 python3 tools/neoforge_oracle.py export --jars <mods> --deps <their libraries> --out <work>/oracle/facts.json
-cargo run -p horizon-port-pack-cli -- carry <work> --resources .local/horizon-client/26.3
+cargo run -p horizon-port-pack-cli -- carry <work> --resources .local/horizon-client/26.4
 python3 tools/mod_port_harness.py --work <work>      # or --jars/--deps to export first
 ```
 

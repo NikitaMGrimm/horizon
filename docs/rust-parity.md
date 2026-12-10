@@ -2,7 +2,7 @@
 
 > For current parity status, see [Horizon status](status.md), [known issues](known-issues.md), the [port ledger](port-ledger.md) and the [parity workflow](parity-workflow.md). This page preserves the chronological subsystem parity log from the rewrite; the early October 2026 scoped JSON reports and retired single-stage notes were removed once the live harnesses replaced them.
 
-The behavior target is the repository's pinned **Minecraft Java Edition 26.3**.
+The behavior target is the repository's pinned **Minecraft Java Edition 26.4**.
 One-to-one parity with vanilla gameplay is the acceptance criterion. It has **not**
 been reached, but the Rust game is now playable: the [native client](native-client.md)
 has a title screen and world management. It generates vanilla terrain with
@@ -59,7 +59,7 @@ interpolation and game-loop synchronization remain unfinished.
 
 ## Completion criteria and playable builds
 
-The target is one-to-one parity with pinned Java Edition 26.3. The
+The target is one-to-one parity with pinned Java Edition 26.4. The
 [nightly game releases](https://github.com/horizon-rust/horizon/releases/tag/nightly)
 already publish packages for Windows x64 and ARM64, macOS x64 and ARM64, and Linux x86-64,
 with signed artifact checksums. Package availability does not certify complete parity or

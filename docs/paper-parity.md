@@ -53,7 +53,7 @@ python tools/paper_parity.py run --engine "$env:CARGO_TARGET_DIR/release/paper-t
 ```
 
 Set `CARGO_TARGET_DIR` before staging: the script installs the trace fixture beside
-the engine there. The default resources are `.local/horizon-client/26.3`;
+the engine there. The default resources are `.local/horizon-client/26.4`;
 use `--resources /absolute/path` to override. `run` runs all scenarios by default;
 `--scenario hotbar` selects one scenario and `--startup-timeout 2400`
 allows slower server startup on network/slow disks (default 1500 seconds).

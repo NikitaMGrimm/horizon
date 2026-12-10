@@ -462,7 +462,7 @@ fn load_combat() -> bool {
         Err(e) => {
             log(
                 "ERROR",
-                &format!("server.toml: {e}; fights keep 26.3's rules"),
+                &format!("server.toml: {e}; fights keep 26.4's rules"),
             );
             false
         }

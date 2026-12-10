@@ -6,7 +6,7 @@ What is being done on Horizon, what comes next and where you can help. There are
 
 ## At a glance
 
-Horizon is Minecraft: Java Edition 26.3 rewritten from scratch in Rust, so it runs faster on the same computer. Single player, LAN, servers, resource packs and Horizon's own mods work today, on your own copy of the game.
+Horizon is Minecraft: Java Edition 26.4 rewritten from scratch in Rust, so it runs faster on the same computer. Single player, LAN, servers, resource packs and Horizon's own mods work today, on your own copy of the game.
 
 **Being done now**
 
@@ -414,7 +414,7 @@ Join servers that run older Minecraft versions, such as 1.21 or 1.8 PvP servers,
 
 <details><summary>Technical</summary>
 
-Asked often in the suggestion queue. Horizon speaks 26.3's protocol; the path is a native protocol adapter in Rust that translates older versions' packets, not a downloaded Java proxy. Java instances in the launcher already play any version with the real game.
+Asked often in the suggestion queue. Horizon speaks 26.4's protocol; the path is a native protocol adapter in Rust that translates older versions' packets, not a downloaded Java proxy. Java instances in the launcher already play any version with the real game.
 
 More: [#3023](https://github.com/horizon-rust/horizon/issues/3023)
 
@@ -550,7 +550,7 @@ Every past and future Minecraft version prepared for Horizon automatically. When
 
 <details><summary>Technical</summary>
 
-The port pipeline ([docs/version-ports.md](docs/version-ports.md), `tools/version_port.py`) detects a release, prepares it, diffs its classes against the pinned 26.3, regenerates the data-driven tables, runs every parity harness on it and writes a port report that becomes issues. The goal is as little human work as possible for any version, past or future. Detection and the first slices are merged; the scheduled agent that runs it every day isn't installed yet. Two versions in one build are out of scope.
+The port pipeline ([docs/version-ports.md](docs/version-ports.md), `tools/version_port.py`) detects a release, prepares it, diffs its classes against the pinned 26.4, regenerates the data-driven tables, runs every parity harness on it and writes a port report that becomes issues. The goal is as little human work as possible for any version, past or future. Detection and the first slices are merged; the scheduled agent that runs it every day isn't installed yet. Two versions in one build are out of scope.
 
 More: [#4758](https://github.com/horizon-rust/horizon/issues/4758)
 

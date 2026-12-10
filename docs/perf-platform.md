@@ -17,7 +17,7 @@ Audiences, all from day one:
 - **Developers**: the same CLI, `diff` with statistics, and the web UI's tree, flame graph and compare mode.
 
 Line numbers are on `origin/main` = `1d63e0a5a3` unless a branch is named (`branch:path:line`). Vanilla citations are
-in `.local/minecraft/26.3/sources/server/`.
+in `.local/minecraft/26.4/sources/server/`.
 
 ## 1. Inventory: every perf tool today, and what happens to it
 

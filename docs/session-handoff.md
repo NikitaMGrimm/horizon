@@ -63,7 +63,7 @@
 
 - **[HISTORICAL]** When first written, vanilla overworld router export was
   unmeasured because the prepared registry/settings bundle at
-  `.local/horizon-client/26.3` was absent.
+  `.local/horizon-client/26.4` was absent.
 - **[HISTORICAL]** Phase 48 later measured it on the WIP branch: 229 reachable
   `final_density` nodes, 136 supported, 93 blockers, still **0 of 8** router
   fields exported. That is a branch measurement, not a result for `main`.

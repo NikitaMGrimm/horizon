@@ -126,14 +126,14 @@ public `Menu::click` / `Menu::place_recipe` callers, without installing listener
 These are Rust caller regressions with independent vanilla expectations, not a new Java/Rust parity
 harness or proof of dispatch counts, tokens, cancellation, stale refusal or rollback. The recipe fixture
 is ignored by default and asserts that resources were actually loaded when explicitly requested.
-Run on the build server with prepared resources at `.local/horizon-client/26.3`:
+Run on the build server with prepared resources at `.local/horizon-client/26.4`:
 
 ```sh
 cargo test -p horizon-client-lib --lib dfa_baseline_ -- --include-ignored
 ```
 
 The sources live under horizon-client, but `client_lib.rs` owns the `menu` module and its unit tests.
-The recipe test reads `HORIZON_TEST_RESOURCES`, or `.local/horizon-client/26.3` in the checkout when
+The recipe test reads `HORIZON_TEST_RESOURCES`, or `.local/horizon-client/26.4` in the checkout when
 that is unset, and fails rather than passing silently when neither has the prepared data.
 
 ## Vanilla evidence

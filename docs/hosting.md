@@ -216,7 +216,7 @@ token = ""                   # 16 characters or more; "" a new random one at eve
 allow_public = false
 ```
 
-The defaults are vanilla 26.3's. Unknown keys and values vanilla would refuse are errors, so a typo stops the
+The defaults are vanilla 26.4's. Unknown keys and values vanilla would refuse are errors, so a typo stops the
 start instead of being ignored. When the game changes a setting itself (`/whitelist on`), the change is copied
 back into `server.toml` when it stops, and your comments are kept. Changes to the file apply at the next
 restart: there is no live reload yet.
@@ -232,13 +232,13 @@ while each operator still reads their own command's answer.
 
 Off by default, a Horizon setting with no vanilla equivalent: a vanilla server, and Horizon's, turn away a client of
 any other release. With `accept_older_clients = true` a 26.2 client may join too. Horizon renumbers its packets and
-the blocks, items, entities, particles and sounds in them both ways, with no proxy in between; what 26.3 added and
+the blocks, items, entities, particles and sounds in them both ways, with no proxy in between; what 26.3 and 26.4 added and
 26.2 lacks is shown as the nearest thing 26.2 has (a poplar log as a birch log, a wool slab as a stone slab), and
 what has no such thing (a cushion) isn't shown. The server list shows the server as joinable for 26.2.
 
-This is work in progress (#10404): the packets whose layout changed between 26.2 and 26.3 aren't translated yet,
+This is work in progress (#10404): the packets whose layout changed after 26.2 aren't translated yet,
 so for now a 26.2 player gets through the login and is then told that 26.2 can't be translated yet, before the
-server sends anything it would misread. 26.3 clients are served exactly as before, whatever the setting.
+server sends anything it would misread. 26.4 clients are served exactly as before, whatever the setting.
 
 ### Seeing further: `max_view_distance`
 
@@ -731,7 +731,7 @@ filesystem corruption or storage hardware that ignores flushes.
 
 ### 1.8 combat: `[combat]`
 
-Fights follow 26.3's rules. For 1.8.9's (no attack cooldown or sweep, 1.8 weapon damage, Strength and
+Fights follow 26.4's rules. For 1.8.9's (no attack cooldown or sweep, 1.8 weapon damage, Strength and
 Sharpness; the list is in [pvp.md](pvp.md#18-combat-in-worlds-you-host-combatrules-default-off)), add to
 `server.toml`, then restart:
 
@@ -740,7 +740,7 @@ Sharpness; the list is in [pvp.md](pvp.md#18-combat-in-worlds-you-host-combatrul
 legacy = true
 ```
 
-Players join with any vanilla 26.3 client: only the server decides the damage.
+Players join with any vanilla 26.4 client: only the server decides the damage.
 
 ### Mods' biome regions: `[biome_regions]`
 
