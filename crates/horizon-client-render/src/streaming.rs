@@ -244,6 +244,9 @@ pub trait LodSource: Send + Sync {
     fn invalidated(&self) -> bool {
         false
     }
+    fn validation_accepted(&self) -> bool {
+        false
+    }
 }
 struct GeneratorSampler<G: ChunkGenerator> {
     generator: Arc<G>,

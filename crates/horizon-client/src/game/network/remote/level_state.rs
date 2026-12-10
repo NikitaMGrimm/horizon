@@ -214,6 +214,9 @@ impl Game<'_> {
             }
         }
         self.streaming.relight_resent = relight_resent;
+        if biome_seed.is_none() {
+            self.clear_lod_for_world_entry();
+        }
         let has_sky = self
             .remote
             .as_ref()

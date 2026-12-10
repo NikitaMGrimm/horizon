@@ -2973,6 +2973,11 @@ impl Lod {
             .as_ref()
             .is_some_and(|source| source.invalidated())
     }
+    pub fn source_validation_accepted(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.validation_accepted())
+    }
     /// Scheduler-only instance for tests: no worker threads, so a test can
     /// pop the jobs it queued and finish samples itself.
     #[cfg(test)]
