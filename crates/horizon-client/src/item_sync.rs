@@ -3250,7 +3250,7 @@ mod tests {
         assert_eq!(d.other("minecraft:tooltip_display"), None);
     }
 
-    /// A painting's `painting/variant` (a `painting_variant` holder, id 109)
+    /// A painting's `painting/variant` (a `painting_variant` holder, id 110)
     /// crosses the wire both ways: a server's creative slot gets the variant
     /// its client picked, and a client's tooltip names the server's.
     #[test]
@@ -3305,7 +3305,7 @@ mod tests {
         );
         let mut w = Writer::new();
         Slot::write(&wire, &mut w);
-        assert_eq!(w.data, [1, 1, 1, 0, 109, 1]);
+        assert_eq!(w.data, [1, 1, 1, 0, 110, 1]);
         let wire = Slot::read(&mut Reader::new(&w.data)).unwrap().unwrap();
         assert_eq!(
             variant(&from_network(&wire, &builtin, &dynamic)),

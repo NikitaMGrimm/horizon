@@ -80,3 +80,4 @@ horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::slot  
 horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::table  #16831
 horizon_client::entry::horizon_look  #15407
 horizon_client::game::native_hooks::Game<'_>::screen_menu  kind=method  #20038
+horizon_world::worldgen::dripstone::LargeDripstoneFeature  #21345
