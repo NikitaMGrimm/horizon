@@ -257,11 +257,20 @@ impl FluidKind {
             _ => false,
         }
     }
-    /// Its bit in a vanilla fluid tag's mask; a mod's fluid is in none of them.
+    /// Its bits in a vanilla fluid tag's mask: 26.4 registers water and lava once for all their
+    /// levels (`tags/fluid/water.json` is `["minecraft:water"]`), so a tag naming either holds its
+    /// flowing levels too. A mod's fluid is in none of them.
     pub const fn mask(self) -> u8 {
-        match self.vanilla_index() {
-            Some(index) => 1 << index,
-            None => 0,
+        const fn bit(kind: FluidKind) -> u8 {
+            match kind.vanilla_index() {
+                Some(index) => 1 << index,
+                None => 0,
+            }
+        }
+        match self {
+            Self::Water | Self::FlowingWater => bit(Self::Water) | bit(Self::FlowingWater),
+            Self::Lava | Self::FlowingLava => bit(Self::Lava) | bit(Self::FlowingLava),
+            other => bit(other),
         }
     }
 }
@@ -723,12 +732,24 @@ mod mod_fluid_tests {
         assert_eq!(FluidKind::Mod(a).mask(), 0);
     }
 
+    /// 26.4's `tags/fluid/water.json` is `["minecraft:water"]` and lava's `["minecraft:lava"]`,
+    /// yet flowing water is water (`FluidState.is(FluidTags.WATER)` for every level).
+    #[test]
+    fn a_tag_naming_water_or_lava_holds_their_flowing_levels() {
+        let water = FluidKind::from_name("minecraft:water").unwrap().mask();
+        let lava = FluidKind::from_name("minecraft:lava").unwrap().mask();
+        assert_ne!(FluidKind::FlowingWater.mask() & water, 0);
+        assert_ne!(FluidKind::FlowingLava.mask() & lava, 0);
+        assert_eq!(FluidKind::FlowingWater.mask() & lava, 0);
+        assert_eq!(FluidKind::FlowingLava.mask() & water, 0);
+        assert_eq!(FluidKind::Empty.mask() & (water | lava), 0);
+    }
+
     #[test]
     fn names_and_tick_ids_round_trip_and_vanilla_keeps_its_registry_ids() {
         for (id, kind) in FluidKind::ALL.into_iter().enumerate() {
             assert_eq!(kind.tick_id(), id as u32);
             assert_eq!(kind.vanilla_index(), Some(id as u8));
-            assert_eq!(kind.mask(), 1 << id);
             assert_eq!(FluidKind::from_tick_id(id as u32), Some(kind));
         }
         let fluid = oil("test:round", "test:flowing_round");
