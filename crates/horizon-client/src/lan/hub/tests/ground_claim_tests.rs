@@ -58,13 +58,13 @@ fn shape_tag(shape: &VoxelShape) -> Tag {
 pub(super) fn air_only() -> (BlockRegistry, Tag) {
     let states = vec![Tag::compound([("id", Tag::String("minecraft:air".into()))])];
     let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         ("states", Tag::List(states.clone())),
         ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
     ]))
     .unwrap();
     let table = Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         ("states", Tag::List(states)),
         ("shapes", Tag::List(vec![shape_tag(&VoxelShape::empty())])),
         ("cached_shapes", Tag::IntArray(vec![0])),
@@ -87,7 +87,7 @@ fn shapeless(blocks: &[(&str, &[(&str, &str)])]) -> (BlockRegistry, Tag) {
         })
         .collect();
     let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         ("states", Tag::List(states.clone())),
         (
             "defaults",
@@ -101,7 +101,7 @@ fn shapeless(blocks: &[(&str, &[(&str, &str)])]) -> (BlockRegistry, Tag) {
     ]))
     .unwrap();
     let table = Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         ("states", Tag::List(states)),
         ("shapes", Tag::List(vec![shape_tag(&VoxelShape::empty())])),
         ("cached_shapes", Tag::IntArray(vec![0; blocks.len()])),

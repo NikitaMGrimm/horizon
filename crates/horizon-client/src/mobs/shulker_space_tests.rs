@@ -75,7 +75,7 @@ fn fixture() -> (BlockRegistry, crate::blocks::BlockFacts, Tag) {
         })
         .collect();
     let registry_tag = Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         ("states", Tag::List(states.clone())),
         (
             "defaults",
@@ -119,7 +119,7 @@ fn fixture() -> (BlockRegistry, crate::blocks::BlockFacts, Tag) {
         box_shape(0.5),
     ];
     let table = Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         ("states", Tag::List(states)),
         ("shapes", Tag::List(shapes.iter().map(shape_tag).collect())),
         ("cached_shapes", Tag::IntArray(vec![0, 1, 2, 3, 4])),

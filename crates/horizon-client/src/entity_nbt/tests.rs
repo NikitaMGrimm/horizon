@@ -1136,7 +1136,7 @@ fn armor_stand_drops_a_motion_component_past_ten() {
 
 fn falling_decode_registry() -> BlockRegistry {
     BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         (
             "states",
             Tag::List(
