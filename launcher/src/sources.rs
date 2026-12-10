@@ -130,9 +130,15 @@ pub fn known_folders(os: Os, f: &Folders) -> Vec<(&'static str, PathBuf)> {
                 flatpak("com.modrinth.ModrinthApp", "data/ModrinthApp"),
             ),
             ("ATLauncher", f.data.join("atlauncher")),
-            ("ATLauncher", flatpak("com.atlauncher.ATLauncher", "data/atlauncher")),
+            (
+                "ATLauncher",
+                flatpak("com.atlauncher.ATLauncher", "data/atlauncher"),
+            ),
             ("Dawn Client", f.home.join(".dawn")),
-            ("the CurseForge app", f.home.join("Documents/curseforge/minecraft/Install")),
+            (
+                "the CurseForge app",
+                f.home.join("Documents/curseforge/minecraft/Install"),
+            ),
         ],
         Os::MacOs => vec![
             (OFFICIAL, f.data.join("minecraft")),
@@ -141,7 +147,10 @@ pub fn known_folders(os: Os, f: &Folders) -> Vec<(&'static str, PathBuf)> {
             ("Modrinth App", f.data.join("ModrinthApp")),
             ("ATLauncher", f.data.join("ATLauncher")),
             ("Dawn Client", f.data.join(".dawn")),
-            ("the CurseForge app", f.home.join("Documents/curseforge/minecraft/Install")),
+            (
+                "the CurseForge app",
+                f.home.join("Documents/curseforge/minecraft/Install"),
+            ),
         ],
         Os::Windows => vec![
             (OFFICIAL, f.data.join(".minecraft")),
@@ -149,7 +158,10 @@ pub fn known_folders(os: Os, f: &Folders) -> Vec<(&'static str, PathBuf)> {
             ("Modrinth App", f.data.join("ModrinthApp")),
             ("ATLauncher", f.data.join("ATLauncher")),
             ("Dawn Client", f.data.join(".dawn")),
-            ("the CurseForge app", f.home.join("curseforge/minecraft/Install")),
+            (
+                "the CurseForge app",
+                f.home.join("curseforge/minecraft/Install"),
+            ),
         ],
     };
     // Names every system shares: the Modrinth App before its rename, GDLauncher and its
@@ -292,9 +304,7 @@ pub fn find(dir: &Path, pins: &Pins) -> Result<Found, String> {
     let mut other = None;
     let bases: Vec<PathBuf> = [dir.to_path_buf()]
         .into_iter()
-        .chain(
-            ["Install", "meta", "data", "datastore", "cache/minecraft"].map(|sub| dir.join(sub)),
-        )
+        .chain(["Install", "meta", "data", "datastore", "cache/minecraft"].map(|sub| dir.join(sub)))
         .collect();
     for base in bases.iter().cloned() {
         for jar in client_jars(&base, v) {

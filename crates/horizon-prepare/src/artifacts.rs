@@ -2629,10 +2629,8 @@ mod tests {
 
     #[test]
     fn explicit_prism_dir_does_not_silently_fall_back_when_incomplete() {
-        let base = std::env::temp_dir().join(format!(
-            "horizon-prepare-prism-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("horizon-prepare-prism-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let prism = base.join("missing-prism");
         fs::create_dir_all(&prism).unwrap();

@@ -610,9 +610,9 @@ fn each_system_has_its_launcher_folders() {
         got.contains(&"Prism Launcher: /Users/r/Library/Application Support/PrismLauncher".into())
     );
     assert!(got.contains(&"Dawn Client: /Users/r/Library/Application Support/.dawn".into()));
-    assert!(got.contains(
-        &"the CurseForge app: /Users/r/Documents/curseforge/minecraft/Install".into()
-    ));
+    assert!(
+        got.contains(&"the CurseForge app: /Users/r/Documents/curseforge/minecraft/Install".into())
+    );
     let windows = Folders {
         home: "C:/Users/r".into(),
         data: "C:/Users/r/AppData/Roaming".into(),
