@@ -302,6 +302,14 @@ that one is headed, and the wheel stops it. Performance mode and reduced motion 
 A mouse wheel's notch glides over 240 ms instead of jumping (`src/glide.rs`); trackpads scroll as
 they are. Performance mode and reduced motion (`HORIZON_LAUNCHER_MOTION=off`) turn the glide off.
 
+A controller drives the launcher while its window is in front, as a Steam Deck in Game Mode needs
+(`src/gamepad.rs`, read with gilrs as the game reads pads): the D-pad or the left stick moves the
+focus to the nearest control that way (`src/pad_nav.rs`), A presses it (the first press, with
+nothing focused, goes to Play), B goes back as Escape does, LB and RB change the page and the right
+stick scrolls. The pointer follows the focus, so a row shows its buttons. A on a text field opens
+Steam's keyboard on a Steam Deck. A control is reachable when it goes through `keyboard()` (Tab
+reaches it too) and a text field when its box carries `pad_nav::field`.
+
 Pages and Home's landscape fill the window as it resizes. The title bar is transparent over the
 launcher on every platform: Windows keeps native dragging, resizing, Snap, minimize,
 maximize/restore and close; Linux keeps the same controls in its client-side title bar, while
@@ -321,7 +329,7 @@ SHA-256 and size the list pins; a launcher update also needs its `SHA256SUMS` si
 more than 14 days old shows "Horizon's update list is N days old". A saved list that no longer verifies stops
 new downloads (installed versions still start) until `horizon-launcher dist-reset`, which fetches it again.
 
-It also updates itself from GitLab releases tagged `launcher@X.Y.Z` (the game's are `nightly`, and
+It also updates itself from GitHub releases tagged `launcher@X.Y.Z` (the game's are `nightly`, and
 `vX.Y.Z` before 2026-10-28; neither is ever taken for the other). Before 0.2 they were `launcher-vX.Y.Z` and `vYYYY.MM.DD`:
 every 0.2 tag counts as newer than all of those ([docs/versioning.md](../docs/versioning.md)). It downloads the new build, checks it
 against the release's signed `SHA256SUMS`, and says "A new version is available" in the sidebar with
@@ -400,7 +408,7 @@ and PowerShell don't wait for a windowed program: they show the prompt again bef
 and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code use
 `start /wait horizon-launcher …` or `Start-Process -Wait`, or read its output through a pipe.
 
-    horizon-launcher versions [--installed]       releases on GitLab, or what is installed (* = selected)
+    horizon-launcher versions [--installed]       releases on GitHub, or what is installed (* = selected)
     horizon-launcher install <tag|latest>
     horizon-launcher remove <tag>
     horizon-launcher import-build <path> [--version <tag>] --trust-unsigned   a game program you have, as its own version

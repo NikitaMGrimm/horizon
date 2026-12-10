@@ -22,7 +22,9 @@ use super::{
     shield::OFFHAND_SLOT,
 };
 use crate::game::api_values::{TryIntoApi, TryIntoEngine};
-use event_timings::{EventTimings, UseDetail, describe_burst, event_kind, note_event};
+use event_timings::{
+    EventTimings, KindTotals, UseDetail, count_kinds, describe_burst, event_kind, note_event,
+};
 use horizon_client::{
     Result,
     effects::{
@@ -2213,9 +2215,10 @@ impl Game<'_> {
         // again on the way through.
         self.lan = Some(host);
         let mut timings = EventTimings::new(horizon_client::spans::NOTE_MS);
+        let mut kinds = KindTotals::default();
         for event in events {
             if timed && let Some(host) = self.lan.as_ref() {
-                note_event(host, previous.take(), &mut timings);
+                note_event(host, previous.take(), &mut timings, &mut kinds);
             }
             if timed {
                 let detail = self
@@ -2600,7 +2603,8 @@ impl Game<'_> {
             }
         }
         if timed && let Some(host) = self.lan.as_ref() {
-            note_event(host, previous, &mut timings);
+            note_event(host, previous, &mut timings, &mut kinds);
+            count_kinds(&kinds);
             for burst in timings.bursts() {
                 horizon_client::spans::note(burst.ms, || describe_burst(host, &burst));
             }
@@ -2922,6 +2926,7 @@ impl Game<'_> {
                     if let Some(kept) = kept {
                         kept.finish();
                     }
+                    self.tick_npc_hooks();
                     self.lan_hook_states(&mut states);
                     self.lan_entity_uuids(&mut states);
                 });
@@ -4961,7 +4966,7 @@ mod tests {
                         unsigned_content: None,
                     };
                     let bound = play::ChatTypeBound {
-                        chat_type: 0,
+                        chat_type: play::ChatTypeHolder::Registry(0),
                         name: horizon_client::lan::data::component_nbt(
                             &Text::literal("guest12").component(),
                         ),

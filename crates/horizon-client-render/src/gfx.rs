@@ -1980,6 +1980,8 @@ pub struct Renderer {
     entity_batch: EntityBatch,
     /// Ordinary entity models posed on the GPU; `None` without compute shaders.
     entity_skin: Option<entity_skin::EntitySkin>,
+    /// The entity buffer's per-quad `[[entity_materials]]` ids, for an entity stage that reads them.
+    entity_quads: native_entity::EntityQuads,
     group: wgpu::BindGroup,
     fluid_group: wgpu::BindGroup,
     fluid_sampler: wgpu::Sampler,
@@ -2970,7 +2972,24 @@ impl Renderer {
             }
             (config, caps.present_modes, hdr_output)
         } else {
-            let format = wgpu::TextureFormat::Bgra8Unorm;
+            let bgra_ok = adapter
+                .get_texture_format_features(wgpu::TextureFormat::Bgra8Unorm)
+                .allowed_usages
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let format = if bgra_ok {
+                wgpu::TextureFormat::Bgra8Unorm
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            };
+            let view_formats = if adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+            {
+                vec![format]
+            } else {
+                Vec::new()
+            };
             let config = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::COPY_SRC
@@ -2981,7 +3000,7 @@ impl Renderer {
                 present_mode: wgpu::PresentMode::Immediate,
                 desired_maximum_frame_latency: 2,
                 alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                view_formats: vec![format],
+                view_formats,
                 color_space: wgpu::SurfaceColorSpace::default(),
             };
             let hdr_output = hdr::offscreen_output();
@@ -3005,6 +3024,7 @@ impl Renderer {
                 "Horizon renderer: the device can't draw a float frame; the shader API 0.2 pack runs on the 8-bit one"
             );
         }
+        let frame_gen_supported = frame_gen::FrameGen::supported(&adapter, &device);
         let coverage_ok = hud_coverage::supported(
             device.limits().max_color_attachments,
             adapter.get_downlevel_capabilities().flags,
@@ -4465,7 +4485,9 @@ impl Renderer {
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
-                bias: Default::default(),
+                // The entities' bias: the dragon's eyes lie on its head, which `entity_bias`
+                // lifts, and lost every tie to it.
+                bias: entity_bias,
             }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
@@ -5251,6 +5273,7 @@ impl Renderer {
             static_entity_index_quads,
             entity_batch: EntityBatch::default(),
             entity_skin,
+            entity_quads: Default::default(),
             group,
             fluid_group,
             fluid_sampler,
@@ -5351,7 +5374,7 @@ impl Renderer {
             occlusion: occlusion::Occlusion::new(crate::chunk::MIN_Y, crate::chunk::HEIGHT / 16),
             layout: crate::chunk::ColumnLayout::VANILLA,
             world_post,
-            frame_gen: frame_gen::FrameGen::new(),
+            frame_gen: frame_gen::FrameGen::new(frame_gen_supported),
             entity_atlas: atlas_view.clone(),
             hdr: None,
             hdr_lighting_setting: true,
@@ -7577,6 +7600,23 @@ impl Renderer {
     pub fn native_pack_name(&self) -> Option<&str> {
         self.pack_metadata.as_ref().map(|pack| pack.name.as_str())
     }
+    /// The running Horizon pack's `[[entity_materials]]` id for `name` as what `kind` draws (an
+    /// entity type, a block entity's block, an item); 0 without one.
+    pub fn native_entity_material(&self, name: &str, kind: native_entity::EntityKind) -> u32 {
+        self.pack_metadata.as_ref().map_or(0, |pack| {
+            let materials = &pack.entity_materials;
+            horizon_shader_api::manifest::entity_material(materials, name, kind as u32)
+        })
+    }
+    /// The running Horizon pack names block entities in `[[entity_materials]]`: they are drawn
+    /// one by one each frame then, for their ids, rather than kept on the GPU.
+    pub fn native_block_entity_materials(&self) -> bool {
+        (self.pack_metadata.as_ref()).is_some_and(|pack| {
+            pack.entity_materials
+                .iter()
+                .any(|m| !m.block_entities.is_empty())
+        })
+    }
     /// `screenshot-sequence`: waits (30 seconds at most) for the frame just drawn to finish on
     /// the GPU, and takes the centre depth a `shaders/` pack copied in it, which its next frame
     /// reads: that frame's, or an error, never an older one. The last frame's PNG has already
@@ -8828,6 +8868,7 @@ impl Renderer {
         let fg = !frame.gui_only
             && self.frame_export.is_none()
             && self.frame_gen.on
+            && self.frame_gen.supported
             && !(self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room)
             // Without HDR, the frame is the surface's format, except a native pack's float
             // frame, which draws through a readback stand-in.
@@ -8845,29 +8886,30 @@ impl Renderer {
         // Why frame generation stayed off while the player asked for it, once per
         // condition change: a wrong-looking refusal is otherwise invisible.
         if !fg && self.frame_gen.on && self.frame_export.is_none() && !frame.title {
-            let reason =
-                if self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room {
-                    None // Its own state; it said so when it changed.
-                } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
-                    Some("HDR output without the HUD's layer")
-                } else if self.hdr.is_none()
-                    && self.executor.is_none()
-                    && self.output.frame.format != self.config.format.remove_srgb_suffix()
-                {
-                    Some("the float frame HDR was started with")
-                } else if frame.menu_blur.is_some() {
-                    None // Transient: the pause menu's blur.
-                } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-                    Some("a shaders/ pack's own post passes")
-                } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
-                    Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
-                } else if !(self.surface.is_none()
-                    || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
-                {
-                    Some("the surface cannot be copied to")
-                } else {
-                    None
-                };
+            let reason = if !self.frame_gen.supported {
+                Some("this GPU/backend does not support frame generation compute")
+            } else if self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room {
+                None // Its own state; it said so when it changed.
+            } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
+                Some("HDR output without the HUD's layer")
+            } else if self.hdr.is_none()
+                && self.executor.is_none()
+                && self.output.frame.format != self.config.format.remove_srgb_suffix()
+            {
+                Some("the float frame HDR was started with")
+            } else if frame.menu_blur.is_some() {
+                None // Transient: the pause menu's blur.
+            } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
+                Some("a shaders/ pack's own post passes")
+            } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
+                Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
+            } else if !(self.surface.is_none()
+                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
+            {
+                Some("the surface cannot be copied to")
+            } else {
+                None
+            };
             if let Some(reason) = reason
                 && self.frame_gen.logged_refusal.as_deref() != Some(reason)
             {
@@ -9717,24 +9759,44 @@ impl Renderer {
             }
             section_visibility(uploaded.get(&key), fade_ms, now)
         };
-        self.origins.extend(
-            visible
-                .iter()
-                .map(|v| {
-                    let code = fade_code(sections.get(v.slot), &v.key);
-                    section_instance(v.origin, code, visibility(v.key))
-                })
-                .chain(visible_lods.iter().map(|v| lod::instance(v.origin, v.fade)))
-                .chain(
-                    shadow_visible
-                        .iter()
-                        .map(|v| section_instance(v.origin, 0, visibility(v.key))),
-                )
-                .chain(self.world_views.sections.sections().map(|v| {
-                    let code = fade_code(sections.get(v.slot), &v.key);
-                    section_instance(v.origin, code, visibility(v.key))
-                })),
+        self.origins.reserve(
+            visible.len()
+                + visible_lods.len()
+                + shadow_visible.len()
+                + self.world_views.sections.sections().size_hint().0,
         );
+        if !fading_in && !fading_over_lods {
+            for v in &visible {
+                self.origins.push(section_instance(v.origin, 0, 1.0));
+            }
+            for v in &visible_lods {
+                self.origins.push(lod::instance(v.origin, v.fade));
+            }
+            for v in &shadow_visible {
+                self.origins.push(section_instance(v.origin, 0, 1.0));
+            }
+            for v in self.world_views.sections.sections() {
+                self.origins.push(section_instance(v.origin, 0, 1.0));
+            }
+        } else {
+            for v in &visible {
+                let code = fade_code(sections.get(v.slot), &v.key);
+                self.origins
+                    .push(section_instance(v.origin, code, visibility(v.key)));
+            }
+            for v in &visible_lods {
+                self.origins.push(lod::instance(v.origin, v.fade));
+            }
+            for v in &shadow_visible {
+                self.origins
+                    .push(section_instance(v.origin, 0, visibility(v.key)));
+            }
+            for v in self.world_views.sections.sections() {
+                let code = fade_code(sections.get(v.slot), &v.key);
+                self.origins
+                    .push(section_instance(v.origin, code, visibility(v.key)));
+            }
+        }
         if !self.origins.is_empty() {
             self.uploads.buffer(
                 &mut encoder,
@@ -9870,6 +9932,49 @@ impl Renderer {
             };
             let instances = u32::from(first_phase);
             let mut indices = 0;
+            if !split_solid {
+                let start = draws.len();
+                facing_runs_from(
+                    &s.sides,
+                    eye,
+                    mirror_low,
+                    v.origin,
+                    Quads::All,
+                    |first, quads| {
+                        indices += quads * 6;
+                        let base = s.solid_base() + first * 4;
+                        draws.push([quads * 6, instances, 0, base, i as u32]);
+                        pages.push((s.page, None));
+                    },
+                );
+                let len = draws.len() - start;
+                if first_phase {
+                    opaque_draws += len;
+                    self.solid_runs
+                        .push_in(0, v.distance, s.page, start, len, [0; 3]);
+                    if let Some(c) = &mut cull {
+                        c.drawn(
+                            i,
+                            v.slot,
+                            indices,
+                            cull::section_box(self.sections.bounds(v.slot)),
+                        );
+                    }
+                } else if let Some(c) = &mut cull
+                    && let Some(test) = c.deferred(
+                        i,
+                        v.slot,
+                        len,
+                        indices,
+                        cull::section_box(self.sections.bounds(v.slot)),
+                    )
+                {
+                    phase2_opaque += len;
+                    self.phase2_runs
+                        .push_in(0, v.distance, s.page, start, len, [test, 0, 0]);
+                }
+                continue;
+            }
             let parts = parts(fade_code(s, &v.key) != 0);
             // Each part's (group, first draw, draws).
             let mut runs = [(0, 0, 0); 2];
@@ -10729,6 +10834,22 @@ impl Renderer {
                     outline_base,
                 );
             }
+        }
+        let reads_materials = (self.external.as_deref())
+            .filter(|_| !frame.title)
+            .and_then(|n| n.entity_layers())
+            .is_some_and(|e| e.materials);
+        if reads_materials {
+            // `dispatch` left the skin's ids for this frame where it ran: a frame without one
+            // poses nothing (`posed` 0).
+            let skin_ids = self.entity_skin.as_ref().map_or(&[][..], |s| &s.quad_ids);
+            self.entity_quads.write(
+                &self.device,
+                &mut self.uploads,
+                &mut encoder,
+                (skin_ids, posed / 4),
+                &self.entity_batch.quad_ids,
+            );
         }
         let static_sections = frame.static_block_entities;
         let mut static_bytes_uploaded = 0;
@@ -12452,6 +12573,7 @@ impl Renderer {
                     entity_stage,
                     &self.static_entity_pipeline,
                     true,
+                    self.entity_quads.group(),
                 );
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_bind_group(1, &self.static_entity_group, &[]);
@@ -12485,6 +12607,7 @@ impl Renderer {
                     entity_stage.filter(|e| !prepared || e.surface.is_none()),
                     &self.entity_pipeline,
                     false,
+                    self.entity_quads.group(),
                 );
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
@@ -14408,6 +14531,7 @@ fn facing_runs(sides: &Sides, eye: Option<Vec3>, origin: [f32; 3], draw: impl Fn
 }
 /// `facing_runs` for the eye and, with `low`, every eye straight below it down to that
 /// camera-relative height (the water mirror's eye).
+#[inline]
 fn facing_runs_from(
     sides: &Sides,
     eye: Option<Vec3>,
