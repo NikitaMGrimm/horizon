@@ -21,6 +21,36 @@ use crate::{
     packets::handshake,
 };
 
+/// An older server's encryption request (`ClientboundHelloPacket` before 26.4), which arrives under the
+/// pinned `key` id: the server id, its RSA public key, the challenge and, from 1.20.5, whether the client
+/// should authenticate. Older releases always ask it to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LegacyHello {
+    pub server_id: String,
+    pub public_key: Vec<u8>,
+    pub challenge: Vec<u8>,
+    pub should_authenticate: bool,
+}
+
+impl LegacyHello {
+    pub fn read(version: ServerVersion, payload: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(payload);
+        let server_id = r.string(20)?;
+        let public_key = r.byte_array(r.remaining())?;
+        let challenge = r.byte_array(r.remaining())?;
+        let should_authenticate = version.at_most(ServerVersion::V1_20_3) || r.bool()?;
+        if r.remaining() != 0 {
+            return Err(crate::Error::new("bytes left after an encryption request"));
+        }
+        Ok(Self {
+            server_id,
+            public_key,
+            challenge,
+            should_authenticate,
+        })
+    }
+}
+
 fn to_u8(state: State) -> u8 {
     match state {
         State::Handshake => 0,
@@ -192,25 +222,11 @@ impl Session {
         };
         if state == State::Login
             && self.version != ServerVersion::Current
-            && let Some((_, payload)) = &translated
+            && let Some((ids::login::clientbound::KEY, payload)) = &translated
+            && let Ok(hello) = LegacyHello::read(self.version, payload)
         {
-            // An older server's encryption request: server id, public key, challenge, and (1.20.6
-            // onward) the opt-out flag. Read straight from the old layout; 26.4's key packet is not
-            // what an older server sends.
-            let mut r = Reader::new(payload);
-            let parsed = r
-                .string(20)
-                .and_then(|_| r.byte_array(r.remaining()))
-                .and_then(|_| r.byte_array(r.remaining()));
-            if parsed.is_ok() {
-                let authenticates = if r.remaining() == 1 {
-                    r.bool().unwrap_or(true)
-                } else {
-                    true
-                };
-                self.login_requires_authentication
-                    .store(authenticates, Ordering::Release);
-            }
+            self.login_requires_authentication
+                .store(hello.should_authenticate, Ordering::Release);
         }
         if self.version.at_most(ServerVersion::V1_21_1)
             && state == State::Play
