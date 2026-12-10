@@ -198,6 +198,10 @@ pub struct OnlineMode {
     pub public_der: Vec<u8>,
     /// prevent-proxy-connections: the session service also checks the address.
     pub prevent_proxy: bool,
+    /// The RSA key pair and its X.509 encoding a client before 26.4 encrypts its secret with
+    /// (`horizon-accept-older-clients`), made when the first one joins.
+    pub older_key:
+        std::sync::OnceLock<Result<(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>), String>>,
 }
 
 impl OnlineMode {
@@ -209,7 +213,22 @@ impl OnlineMode {
             public_der: key.public_key_der().to_vec(),
             key,
             prevent_proxy,
+            older_key: std::sync::OnceLock::new(),
         })
+    }
+    /// The RSA key pair for clients before 26.4 (`MinecraftServer.initializeKeyPair` before 26.4).
+    pub fn older_key(&self) -> Result<&(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>), String> {
+        self.older_key
+            .get_or_init(|| {
+                horizon_protocol::rsa::RsaPrivateKey::generate(1024)
+                    .map(|key| {
+                        let der = key.public_der();
+                        (key, der)
+                    })
+                    .map_err(|e| format!("Failed to generate key pair: {e}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
     /// IntegratedServer.initServer (`setUsesAuthentication(true)`): a LAN or
     /// friends world authenticates its guests when the host is signed in;
@@ -244,7 +263,7 @@ pub const HORIZON_CLIENTS_ONLY_REASON: &str =
 pub const ACCEPT_OLDER_CLIENTS: &str = "horizon-accept-older-clients";
 /// What a 26.2 client is told while only its packet ids are translated (#10404).
 pub const OLDER_CLIENTS_UNFINISHED: &str =
-    "This server lets 26.2 join, but Horizon cannot translate 26.2 yet: join with 26.3";
+    "This server lets 26.2 join, but Horizon cannot translate 26.2 yet: join with 26.4";
 
 /// How the server side of the network behaves: an integrated server's LAN
 /// uses the defaults, a dedicated server takes them from server.properties.
