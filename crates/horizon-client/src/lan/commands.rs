@@ -357,10 +357,10 @@ fn fill(
             children: Vec::new(),
             redirect: redirect(child),
             parser: argument.then(|| {
-                let report = &child["argument"];
+                let report = argument_report(child);
                 (
                     report["type"].as_str().unwrap_or_default().to_owned(),
-                    report.clone(),
+                    report,
                 )
             }),
             suggestions: if argument {
@@ -370,6 +370,10 @@ fn fill(
                 child["suggestions"]
                     .as_str()
                     .map(str::to_owned)
+                    .or_else(|| {
+                        (child["parser"] == "minecraft:resource_key")
+                            .then(|| "minecraft:ask_server".to_owned())
+                    })
                     .or_else(|| {
                         suggestions
                             .get(path.join(" ").as_str())
@@ -393,6 +397,56 @@ fn fill(
         );
         path.pop();
     }
+}
+
+/// A node's 26.4 argument report. Native mods' trees (`native_server`) keep the shape of 26.3's
+/// report, `parser` and `properties` with 26.3's names, which this reads into 26.4's: one string
+/// type per kind, the entity and score holder flags as booleans, the centring of `vec2` and
+/// `vec3`, and `resource_key`, which 26.4 no longer has, as an identifier whose values the
+/// server completes (a vanilla client would refuse a `resource` of a registry it was not sent).
+fn argument_report(child: &Value) -> Value {
+    if child.get("argument").is_some() {
+        return child["argument"].clone();
+    }
+    let p = &child["properties"];
+    let mut report = p.as_object().cloned().unwrap_or_default();
+    let kind = match child["parser"].as_str().unwrap_or_default() {
+        "brigadier:string" => {
+            report.remove("type");
+            match p["type"].as_str() {
+                Some("phrase") => "minecraft:quoted_string",
+                Some("greedy") => "minecraft:greedy_string",
+                _ => "minecraft:word",
+            }
+        }
+        "brigadier:bool" => "minecraft:bool",
+        "brigadier:integer" => "minecraft:integer",
+        "brigadier:long" => "minecraft:long",
+        "brigadier:float" => "minecraft:float",
+        "brigadier:double" => "minecraft:double",
+        "minecraft:entity" => {
+            report.clear();
+            report.insert("single_result".into(), (p["amount"] == "single").into());
+            report.insert("players_only".into(), (p["type"] == "players").into());
+            "minecraft:entity"
+        }
+        "minecraft:score_holder" => {
+            report.clear();
+            report.insert("multiple".into(), (p["amount"] == "multiple").into());
+            "minecraft:score_holder"
+        }
+        "minecraft:resource_key" | "minecraft:resource_or_tag_key" => {
+            report.clear();
+            "minecraft:resource_location"
+        }
+        parser @ ("minecraft:vec2" | "minecraft:vec3") => {
+            report.insert("auto_center".into(), (child["uncentered"] != true).into());
+            parser
+        }
+        parser => parser,
+    };
+    report.insert("type".into(), kind.into());
+    Value::Object(report)
 }
 
 /// The redirect target's path. The report leaves out redirects to the root
