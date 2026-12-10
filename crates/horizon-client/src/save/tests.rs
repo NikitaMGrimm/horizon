@@ -1162,7 +1162,11 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
     // 26.3's chunk shape under 26.3's DataVersion until 26.4's format is ported (#21350).
     assert_eq!(number(saved.tag.get("DataVersion")), Some(5023));
     assert!(saved.tag.get("Status").is_some() && saved.tag.get("status").is_none());
-    assert!(sections.iter().all(|s| s.get("biomes").is_some() && s.get("noise_biomes").is_none()));
+    assert!(
+        sections
+            .iter()
+            .all(|s| s.get("biomes").is_some() && s.get("noise_biomes").is_none())
+    );
     let back = decode_with(
         &saved,
         assets.registry,
@@ -1953,7 +1957,9 @@ fn worlds_stay_at_26_3s_data_version_and_26_4_worlds_are_refused() {
     super::upgrade_older_world(dir.path()).unwrap();
     let level = |v: i32| Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(v))]))]);
     super::write_dat(&dir.path().join("level.dat"), level(5136)).unwrap();
-    let refused = super::upgrade_older_world(dir.path()).unwrap_err().to_string();
+    let refused = super::upgrade_older_world(dir.path())
+        .unwrap_err()
+        .to_string();
     assert!(refused.contains("26.4's world format"), "{refused}");
     let after = super::read_dat(&dir.path().join("level.dat"))
         .and_then(|r| super::number(r.get("Data")?.get("DataVersion")));
