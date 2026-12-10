@@ -639,6 +639,22 @@ pub fn load_registry_with_flags(root: &Path) -> io::Result<(BlockRegistry, Vec<(
     Ok(loaded)
 }
 
+/// A state's fluid as the behaviour exporter writes it: `FLUID.getId` in 26.4's registry, where
+/// water and lava are one entry for all their levels, the amount and `FlowingFluid.isFalling`. A
+/// source is full and not falling (`isFalling`: not a source, amount 8).
+fn exported_fluid(id: i64, amount: u8, falling: bool) -> Option<FluidState> {
+    let source = amount == 8 && !falling;
+    let kind = match FluidKind::REGISTRY
+        .get(usize::try_from(id).ok()?)
+        .copied()?
+    {
+        FluidKind::Water if !source => FluidKind::FlowingWater,
+        FluidKind::Lava if !source => FluidKind::FlowingLava,
+        kind => kind,
+    };
+    Some(FluidState::new(kind, amount, falling))
+}
+
 pub(super) fn load(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
     cached(registry, root, || load_uncached(registry, root))
 }
@@ -823,7 +839,9 @@ fn build_with_gameplay<G: GameplayStateSource>(
             .get(name)
             .into_iter()
             .flatten()
-            .fold(0, |mask, kind| mask | 1 << kind)
+            .fold(0, |mask, &index| {
+                mask | FluidKind::ALL[usize::from(index)].mask()
+            })
     };
     let fluid_tags = FluidTags {
         water: fluid_mask("minecraft:water"),
@@ -860,15 +878,12 @@ fn build_with_gameplay<G: GameplayStateSource>(
                 flags |= bit;
             }
         }
-        let fluid_kind = FluidKind::ALL
-            .get(int(2) as usize)
-            .copied()
-            .ok_or_else(|| fail("invalid exported fluid"))?;
-        let fluid = FluidState::new(
-            fluid_kind,
+        let fluid = exported_fluid(
+            int(2),
             int(3) as u8,
             row.get(4).and_then(Value::as_bool).unwrap_or(false),
-        );
+        )
+        .ok_or_else(|| fail("invalid exported fluid"))?;
         let fluid = registry
             .state(BlockStateId(id as u32))
             .map(crate::fluid::mod_fluid_of_block)
@@ -1238,5 +1253,28 @@ impl GameplayStateSource for Value {
             .and_then(|s| s.get("id"))
             .and_then(Value::as_str)
             .unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 26.4's water (fluid id 1) and lava (2) at their levels: `water[level=0]` is a full source,
+    /// `level=3` flows with amount 5, `level=8` falls with amount 8 (`LiquidBlock.getFluidState`,
+    /// `FlowingFluid.isFalling`).
+    #[test]
+    fn exported_fluids_split_sources_from_flowing_levels() {
+        let kind = |id, amount, falling| {
+            let state = exported_fluid(id, amount, falling).unwrap();
+            (state.kind(), state.amount(), state.falling())
+        };
+        assert_eq!(kind(0, 0, false), (FluidKind::Empty, 0, false));
+        assert_eq!(kind(1, 8, false), (FluidKind::Water, 8, false));
+        assert_eq!(kind(1, 5, false), (FluidKind::FlowingWater, 5, false));
+        assert_eq!(kind(1, 8, true), (FluidKind::FlowingWater, 8, true));
+        assert_eq!(kind(2, 8, false), (FluidKind::Lava, 8, false));
+        assert_eq!(kind(2, 2, false), (FluidKind::FlowingLava, 2, false));
+        assert_eq!(exported_fluid(3, 8, false), None);
     }
 }
