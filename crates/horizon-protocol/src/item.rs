@@ -363,6 +363,30 @@ impl Component {
         if let Some(bytes) = v1_21_5::read(kind, r)? {
             return Ok(Self::Raw(bytes));
         }
+        // A stack held in a stack, or a block predicate matching one, recurses through this frame, up to
+        // `MAX_NESTING` levels on a network thread's stack: the other layouts are read in `read_value`, whose
+        // unoptimised frame is tens of KiB.
+        match kind {
+            component::CHARGED_PROJECTILES | component::BUNDLE_CONTENTS => {
+                let n = r.count(1024)?;
+                Ok(Self::Stacks(
+                    (0..n).map(|_| Template::read(r)).collect::<Result<_>>()?,
+                ))
+            }
+            component::CAN_PLACE_ON | component::CAN_BREAK => Self::read_raw(kind, r),
+            _ => Self::read_value(kind, r),
+        }
+    }
+
+    /// A component kept as its bytes, read past by its layout.
+    fn read_raw(kind: i32, r: &mut Reader) -> Result<Self> {
+        let start = r.position();
+        skip::component(kind, r)?;
+        Ok(Self::Raw(r.since(start).to_vec()))
+    }
+
+    #[inline(never)]
+    fn read_value(kind: i32, r: &mut Reader) -> Result<Self> {
         use component::*;
         Ok(match kind {
             MAX_STACK_SIZE
@@ -399,10 +423,6 @@ impl Component {
                     pages_filtered,
                     resolved: r.bool()?,
                 })
-            }
-            CHARGED_PROJECTILES | BUNDLE_CONTENTS => {
-                let n = r.count(1024)?;
-                Self::Stacks((0..n).map(|_| Template::read(r)).collect::<Result<_>>()?)
             }
             DYED_COLOR => Self::Int(r.i32()?),
             UNBREAKABLE | CREATIVE_SLOT_LOCK => Self::Unit,
@@ -616,11 +636,7 @@ impl Component {
                 }
             }
             other if custom::contains(other) => Self::Nbt(r.nbt()?),
-            other => {
-                let start = r.position();
-                skip::component(other, r)?;
-                Self::Raw(r.since(start).to_vec())
-            }
+            other => Self::read_raw(other, r)?,
         })
     }
     /// The layers of encoded `BannerPatternLayers` whose patterns are all
