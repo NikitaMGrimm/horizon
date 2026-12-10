@@ -1089,7 +1089,7 @@ fn authenticate(
         horizon_protocol::login_server::key_exchange(c, &online.key, &online.public_der, name)
             .map_err(|_| "Protocol error".to_owned())?;
     // ServerboundKeyPacket: the client proved it derived the same session keys.
-    let digest = session.keys.authentication_digest();
+    let digest = session.authentication_digest();
     let thread = format!(
         "User Authenticator #{}",
         AUTHENTICATORS.fetch_add(1, Ordering::Relaxed) + 1
@@ -1582,10 +1582,6 @@ fn login_and_configure(
             let text = refuse(c, shared, "Server thread", user, &reason);
             lost(shared, user, &text);
             return Ok(None);
-        }
-        // An offline server never sends ApplyOptions, so an acknowledgement is unexpected too.
-        login::Serverbound::OptionsApplied(_) => {
-            return Err("unexpected packet during login".into());
         }
         _ => return Err("unexpected packet during login".into()),
     }

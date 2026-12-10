@@ -93,12 +93,11 @@ pub fn login(game: SocketAddr, secret: &[u8], who: &Identity) -> Result<Backend,
                     horizon_platform::protocol::packets::Empty,
                 )
                 .encode();
-                super::wire::login_server::apply_connection_options(
+                super::wire::login_client::apply_connection_options(
                     &mut c,
                     p.options,
                     pending_compression,
                     None,
-                    horizon_platform::protocol::crypto::Side::B,
                     &ack,
                 )
                 .map_err(|e| Failure::Protocol(e.to_string()))?;
@@ -150,7 +149,6 @@ pub fn status_json(game: SocketAddr) -> Result<String, Failure> {
     }
 }
 
-/// LoginAcknowledged: the game starts its configuration.
 /// The login query answer: the signature over the data, then the data (version 1: address, UUID, name,
 /// properties). The same layout the game checks in lan/forwarding.rs.
 fn forwarded(secret: &[u8], who: &Identity) -> Vec<u8> {

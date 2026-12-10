@@ -8,7 +8,6 @@ use horizon_client::mobs::{
     finalize::{self, Attr, Op},
 };
 use horizon_items::{enchant::Enchantments, items::Items};
-use horizon_world::attribute_map::ValueKind;
 use horizon_world::attributes::{
     AttributeError, Instance, Modifier, Observer, Operation,
     entity::{AttributeId, Catalog},
@@ -449,28 +448,6 @@ impl Game<'_> {
         // them (arismoko/horizon#941).
         if let Target::Mob(id) = t {
             self.collect_mob_equipment_attributes(id);
-        }
-        // A player's flight reads `Abilities.flyingSpeed` in vanilla; the
-        // attribute Horizon adds for `/attribute` also drives that ability as
-        // soon as it is written, so the next tick and the ability packet
-        // carry the new speed.
-        if done
-            && name == "minecraft:flying_speed"
-            && matches!(t, Target::Player | Target::Guest(_))
-        {
-            self.for_player(t, |g| {
-                let player = g.player.as_mut()?;
-                let key = player.attributes.key("minecraft:flying_speed")?;
-                let speed = player
-                    .attributes
-                    .value(Some(key), ValueKind::Computed)
-                    .ok()? as f32;
-                player.flying_speed = speed;
-                if let Some(abilities) = g.acting_abilities.as_mut() {
-                    abilities.flying_speed = speed;
-                }
-                Some(())
-            });
         }
         Some(done)
     }
