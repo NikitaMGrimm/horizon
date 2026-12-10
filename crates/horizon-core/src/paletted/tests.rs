@@ -468,7 +468,7 @@ fn index_check_matches_an_entry_by_entry_scan() {
     for strategy in [BLOCKS, BIOMES] {
         let entries = strategy.entries();
         let max_len = match strategy.kind {
-            Kind::Blocks => 256,
+            Kind::Blocks | Kind::BlockBiomes => 256,
             Kind::Biomes => 8,
         };
         for len in 2..=max_len {

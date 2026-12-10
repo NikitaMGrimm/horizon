@@ -1237,7 +1237,6 @@ impl Game<'_> {
                     seed: 0,
                     game_type: 0,
                     previous_game_type: None,
-                    debug: false,
                     flat: false,
                     last_death: None,
                     portal_cooldown: 0,

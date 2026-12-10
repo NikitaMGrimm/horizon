@@ -49,14 +49,13 @@ packet!(
     GlobalPos { dimension: String => Ident, pos: [i32; 3] => Pos }
 );
 packet!(
-    /// CommonPlayerSpawnInfo.
+    /// CommonPlayerSpawnInfo. 26.4 dropped the hashed biome seed (biomes come zoomed in the chunks) and
+    /// `isDebug`; the adapters keep both for older servers and clients.
     SpawnInfo {
         dimension_type: i32 => VarInt,
         dimension: String => Ident,
-        seed: i64 => Long,
         game_type: i32 => VarInt,
         previous_game_type: Option<i32> => OptVarInt,
-        debug: bool => Bool,
         flat: bool => Bool,
         last_death: Option<GlobalPos> => Opt<GlobalPos>,
         portal_cooldown: i32 => VarInt,
@@ -353,13 +352,27 @@ packet!(
 );
 impl ChunkBiomeData {
     /// `LevelChunk.replaceBiomes`' read: `count` sections' biome
-    /// containers, one after another.
+    /// containers, one after another, a biome per block.
     pub fn biomes(&self, count: usize, biome_bits: u8) -> Result<Vec<crate::chunk::Paletted>> {
+        self.biomes_with(count, crate::chunk::Strategy::BlockBiomes, biome_bits)
+    }
+    /// The same from a server through 26.3, a biome per quart cell.
+    pub fn noise_biomes(
+        &self,
+        count: usize,
+        biome_bits: u8,
+    ) -> Result<Vec<crate::chunk::Paletted>> {
+        self.biomes_with(count, crate::chunk::Strategy::Biomes, biome_bits)
+    }
+    fn biomes_with(
+        &self,
+        count: usize,
+        strategy: crate::chunk::Strategy,
+        biome_bits: u8,
+    ) -> Result<Vec<crate::chunk::Paletted>> {
         let mut r = Reader::new(&self.buffer);
         (0..count)
-            .map(|_| {
-                crate::chunk::Paletted::read(&mut r, crate::chunk::Strategy::Biomes, biome_bits)
-            })
+            .map(|_| crate::chunk::Paletted::read(&mut r, strategy, biome_bits))
             .collect()
     }
     /// `extractChunkData`: the sections' biome containers, in order.

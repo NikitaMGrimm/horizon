@@ -237,7 +237,7 @@ pub fn clientbound(
         (State::Play, cb::LOGIN) => {
             session.legacy_boats.lock().unwrap().clear();
             session.legacy_metadata.lock().unwrap().clear();
-            let body = login(payload, session.version)?;
+            let body = login(session, payload, session.version)?;
             let login = play::Login::read(&mut Reader::new(&body))?;
             *session.local_player.lock().unwrap() = Some((login.player_id, false));
             *session.dimension.lock().unwrap() = login.spawn.dimension;
@@ -253,7 +253,7 @@ pub fn clientbound(
             if let Some((_, shift)) = session.local_player.lock().unwrap().as_mut() {
                 *shift = false;
             }
-            let body = respawn(payload, session.version)?;
+            let body = respawn(session, payload, session.version)?;
             let dimension = play::Respawn::read(&mut Reader::new(&body))?
                 .spawn
                 .dimension;
@@ -815,9 +815,10 @@ fn tags(ids: &Ids, registries: &mut [configuration::RegistryTags]) {
     }
 }
 
-/// 26.2's CommonPlayerSpawnInfo, read into Horizon's: the game types went from bytes (-1 for no previous
-/// one) to VarInts (an optional one as id + 1).
-pub(super) fn spawn_info(r: &mut Reader, version: ServerVersion) -> Result<play::SpawnInfo> {
+/// An older server's CommonPlayerSpawnInfo, read into the pinned one, and the hashed biome seed it
+/// carried (26.4 dropped it and `isDebug`). Through 26.2 the game types were bytes, -1 for no previous
+/// one; 26.3 sends VarInts, the optional one as id + 1, as 26.4 does.
+pub(super) fn spawn_info(r: &mut Reader, version: ServerVersion) -> Result<(play::SpawnInfo, i64)> {
     let dimension_type = if version.at_most(ServerVersion::V1_20_3) {
         let name = r.string(32767)?;
         ids::legacy_registry_id("minecraft:dimension_type", &name)
@@ -827,18 +828,21 @@ pub(super) fn spawn_info(r: &mut Reader, version: ServerVersion) -> Result<play:
     };
     let dimension = r.string(32767)?;
     let seed = r.i64()?;
-    let game_type = i32::from(r.i8()?);
-    let previous = r.i8()?;
-    let debug = r.bool()?;
+    let (game_type, previous_game_type) = if version.at_most(ServerVersion::V26_2) {
+        let game_type = i32::from(r.i8()?);
+        let previous = r.i8()?;
+        (game_type, (previous >= 0).then_some(i32::from(previous)))
+    } else {
+        (r.varint()?, crate::buf::OptVarInt::read(r)?)
+    };
+    let _debug = r.bool()?;
     let flat = r.bool()?;
     let last_death = <crate::buf::Opt<play::GlobalPos>>::read(r)?;
-    Ok(play::SpawnInfo {
+    let spawn = play::SpawnInfo {
         dimension_type,
         dimension,
-        seed,
         game_type,
-        previous_game_type: (previous >= 0).then_some(i32::from(previous)),
-        debug,
+        previous_game_type,
         flat,
         last_death,
         portal_cooldown: r.varint()?,
@@ -848,10 +852,11 @@ pub(super) fn spawn_info(r: &mut Reader, version: ServerVersion) -> Result<play:
         } else {
             r.varint()?
         },
-    })
+    };
+    Ok((spawn, seed))
 }
 
-fn login(payload: &[u8], version: ServerVersion) -> Result<Vec<u8>> {
+fn login(session: &Session, payload: &[u8], version: ServerVersion) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
     w.i32(r.i32()?);
@@ -867,7 +872,9 @@ fn login(payload: &[u8], version: ServerVersion) -> Result<Vec<u8>> {
     for _ in 0..3 {
         w.bool(r.bool()?);
     }
-    play::SpawnInfo::write(&spawn_info(&mut r, version)?, &mut w);
+    let (spawn, seed) = spawn_info(&mut r, version)?;
+    session.set_biome_seed(seed);
+    play::SpawnInfo::write(&spawn, &mut w);
     w.bytes(r.rest());
     // Before 1.20.5 this arrived later in ServerData, after the initial play login.
     if version.at_most(ServerVersion::V1_20_3) {
@@ -876,17 +883,21 @@ fn login(payload: &[u8], version: ServerVersion) -> Result<Vec<u8>> {
     Ok(w.data)
 }
 
-fn respawn(payload: &[u8], version: ServerVersion) -> Result<Vec<u8>> {
+fn respawn(session: &Session, payload: &[u8], version: ServerVersion) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
-    play::SpawnInfo::write(&spawn_info(&mut r, version)?, &mut w);
+    let (spawn, seed) = spawn_info(&mut r, version)?;
+    session.set_biome_seed(seed);
+    play::SpawnInfo::write(&spawn, &mut w);
     w.bytes(r.rest());
     Ok(w.data)
 }
 
 /// The column's sections with their block states renumbered and packed for the pinned palette width (a
 /// section on the older global palette uses fewer bits per entry), and its light masks as 26.3 sends them.
-/// Biomes are the server's own registry and stay as they are.
+/// Biomes are the server's own registry and stay as they are: a biome per quart cell, which the client
+/// zooms with [`Session::biome_seed`] (26.4's sections hold a biome per block, zoomed by the server), so
+/// the column reads back with [`crate::chunk::ChunkData::noise_sections`].
 pub(super) fn chunk(session: &Session, ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let x = r.i32()?;
@@ -912,7 +923,7 @@ pub(super) fn chunk(session: &Session, ids: &'static Ids, payload: &[u8]) -> Res
     let mut sections = Reader::new(&buffer);
     let mut out = Vec::new();
     while sections.remaining() > 0 {
-        let mut s = Section::read(&mut sections, old_bits, 0)?;
+        let mut s = Section::read_noise(&mut sections, old_bits, 0)?;
         s.states = renumber_states(ids, &s.states, new_bits);
         out.push(s);
     }
@@ -2661,7 +2672,7 @@ pub(crate) mod client_layout_v1_21_1 {
             for _ in 0..3 {
                 r.bool().unwrap();
             }
-            let info = spawn_info(&mut r, ServerVersion::V1_21_3).unwrap();
+            let (info, _) = spawn_info(&mut r, ServerVersion::V1_21_3).unwrap();
             assert_eq!((info.portal_cooldown, info.sea_level), (5, SEA_LEVEL));
             assert!(r.bool().unwrap());
             assert_eq!(r.remaining(), 0);
@@ -3146,12 +3157,12 @@ mod legacy_registry_tests {
         assert!(!login.online_mode && !login.enforces_secure_chat);
         assert_eq!(login.spawn.dimension_type, 1);
         assert_eq!(login.spawn.dimension, "horizon_wire:custom");
-        assert_eq!(login.spawn.seed, 0x1122334455667788);
+        assert_eq!(session.biome_seed(), 0x1122334455667788);
         assert_eq!(
             (login.spawn.game_type, login.spawn.previous_game_type),
             (1, Some(3))
         );
-        assert!(!login.spawn.debug && login.spawn.flat);
+        assert!(login.spawn.flat);
         let death = login.spawn.last_death.as_ref().unwrap();
         assert_eq!(death.dimension, "minecraft:the_nether");
         assert_eq!(death.pos, [1, 64, -3]);
@@ -3250,10 +3261,18 @@ pub(super) mod tests_support {
     use super::*;
 
     pub fn login_26_2(payload: &[u8]) -> Result<Vec<u8>> {
-        login(payload, ServerVersion::V26_2)
+        login(
+            &Session::new(ServerVersion::V26_2),
+            payload,
+            ServerVersion::V26_2,
+        )
     }
     pub fn respawn_26_2(payload: &[u8]) -> Result<Vec<u8>> {
-        respawn(payload, ServerVersion::V26_2)
+        respawn(
+            &Session::new(ServerVersion::V26_2),
+            payload,
+            ServerVersion::V26_2,
+        )
     }
     pub fn advancements_26_2(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
         advancements(ids, payload, true)

@@ -234,7 +234,7 @@ mod tests {
             panic!("chunk")
         };
         assert_eq!((p.x, p.z), (2, -3));
-        let sections = p.chunk.sections(2, 16, 6).unwrap();
+        let sections = p.chunk.noise_sections(2, 16, 6).unwrap();
         assert_eq!(
             (
                 sections[0].states.get(0),

@@ -73,6 +73,9 @@ fn from_u8(v: u8) -> State {
 /// Shared by a connection's reader and writer.
 pub struct Session {
     pub version: ServerVersion,
+    /// The hashed seed of the older server's last login or respawn, which 26.4's spawn info no longer
+    /// carries: its chunks hold a biome per quart cell, which the client zooms with it.
+    biome_seed: std::sync::atomic::AtomicI64,
     /// Dimension of the last play login or respawn, for older packets with only a local block position.
     pub(super) dimension: Mutex<String>,
     /// Local entity id and last shift input, for pre-1.21.6 crouch commands.
@@ -102,9 +105,18 @@ pub struct Session {
 }
 
 impl Session {
+    /// The hashed biome seed the server sent last (`CommonPlayerSpawnInfo.seed` through 26.3).
+    pub fn biome_seed(&self) -> i64 {
+        self.biome_seed.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub(super) fn set_biome_seed(&self, seed: i64) {
+        self.biome_seed
+            .store(seed, std::sync::atomic::Ordering::Release);
+    }
     pub fn new(version: ServerVersion) -> Self {
         Self {
             version,
+            biome_seed: std::sync::atomic::AtomicI64::new(0),
             dimension: Mutex::new("minecraft:overworld".into()),
             local_player: Mutex::new(None),
             chat_index: std::sync::atomic::AtomicI32::new(0),

@@ -770,6 +770,14 @@ impl ConnWriter {
             .and_then(|a| a.legacy_secure_chat_enforcement())
     }
 
+    /// The hashed biome seed an older server sent last ([`crate::adapter::Session::biome_seed`]), live
+    /// after the writer moved to another thread; `None` for the pinned release, whose chunks carry their
+    /// biomes zoomed.
+    pub fn biome_seed_observer(&self) -> impl Fn() -> Option<i64> + Send + Sync + 'static {
+        let adapter = self.adapter.clone();
+        move || adapter.as_ref().map(|a| a.biome_seed())
+    }
+
     /// Observe live secure-chat metadata after moving the writer to another thread.
     pub fn legacy_secure_chat_observer(&self) -> impl Fn() -> Option<bool> + Send + Sync + 'static {
         let adapter = self.adapter.clone();

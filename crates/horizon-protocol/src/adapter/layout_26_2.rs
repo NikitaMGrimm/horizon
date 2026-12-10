@@ -73,14 +73,15 @@ fn registry_data(payload: &[u8]) -> Result<Out> {
 }
 
 /// 26.2's CommonPlayerSpawnInfo: the game types as bytes, -1 for no previous one (26.3: VarInts, the
-/// optional one as id + 1).
+/// optional one as id + 1), and the hashed seed and `isDebug` 26.4 dropped ([`super::client_session`]'s
+/// `spawn_info_26_3` says why they are 0 and false).
 fn spawn_info(s: &play::SpawnInfo, w: &mut Writer) {
     w.varint(s.dimension_type);
     w.string(&s.dimension);
-    w.i64(s.seed);
+    w.i64(0);
     w.i8(s.game_type as i8);
     w.i8(s.previous_game_type.map_or(-1, |g| g as i8));
-    w.bool(s.debug);
+    w.bool(false);
     w.bool(s.flat);
     <crate::buf::Opt<play::GlobalPos>>::write(&s.last_death, w);
     w.varint(s.portal_cooldown);
@@ -327,10 +328,8 @@ mod tests {
         play::SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 42,
             game_type: 1,
             previous_game_type: previous,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,

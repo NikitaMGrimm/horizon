@@ -1598,7 +1598,7 @@ fn summarize_global_section(
     let mut below_buf = [0u8; 256];
     let mut above_buf = [0u8; 256];
     section.blocks.unpack(&mut blocks);
-    section.biomes.unpack(&mut biomes);
+    section.quart_biomes(&mut biomes);
     let block_layers = blocks.as_chunks::<256>().0;
     if let crate::chunk::Light::Uniform(v) = section.light {
         let below = below_boundary(sections, sy, &mut below_buf);
@@ -1749,7 +1749,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
                             }
                         }
                     } else {
-                        section.biomes.unpack(&mut biomes);
+                        section.quart_biomes(&mut biomes);
                         for (col, column) in columns.iter_mut().enumerate() {
                             let l0 = pack_span_light(max_light(v, below.get(col)), emission);
                             let l15 = pack_span_light(max_light(v, above.get(col)), emission);
@@ -1779,7 +1779,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
                         }
                     }
                 } else {
-                    section.biomes.unpack(&mut biomes);
+                    section.quart_biomes(&mut biomes);
                     let light_slice = unpack_section_light(&section.light, &mut light_buf);
                     let below = below_light_slice(sections, sy, &mut below_buf);
                     let above = above_light_slice(sections, sy, &mut above_buf);
@@ -1796,7 +1796,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
             }
             SectionBlocks::Paletted => {
                 section.blocks.unpack_ids_mapped(&mut ids, &IDENTITY_256);
-                section.biomes.unpack(&mut biomes);
+                section.quart_biomes(&mut biomes);
                 let id_layers = ids.as_chunks::<256>().0;
                 if let crate::chunk::Light::Uniform(v) = section.light {
                     let below = below_boundary(sections, sy, &mut below_buf);

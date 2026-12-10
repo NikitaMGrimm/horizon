@@ -31,6 +31,7 @@ mod step_1_21_5;
 mod step_1_21_6;
 mod step_1_21_8;
 mod step_26_1;
+mod step_26_3;
 mod sync_registries;
 mod synced;
 mod text_down;
@@ -90,6 +91,9 @@ pub struct ClientSession {
     /// Pinned ids -> the client's of the synchronised registries that lost entries its release lacks
     /// (synced.rs).
     synced: Mutex<Arc<synced::IdMaps>>,
+    /// The client's global biome palette width (`Mth.ceillog2` of the biomes its registry data held), for the
+    /// per-quart containers `step_26_3` cuts 26.4's back to.
+    biome_bits: AtomicU8,
     /// Where the client said it is in its last `accept_teleportation`, until its next move: an older
     /// client follows the accept with a `move_player_pos_rot` to the same place, which 26.3's accept
     /// (it carries the place) made redundant, and which counts as the tick's move on the server. Other
@@ -214,6 +218,7 @@ impl ClientSession {
             entities: Mutex::new(HashMap::new()),
             held: AtomicU8::new(0),
             synced: Mutex::new(Arc::default()),
+            biome_bits: AtomicU8::new(1),
             accepted: Mutex::new(None),
             orb: Mutex::new(None),
             orb_passed: AtomicU8::new(0),
@@ -715,6 +720,7 @@ impl ClientSession {
             }
             None => payload,
         };
+<<<<<<< HEAD
         let clued;
         let payload = match self.enchant_clue(state, id, payload)? {
             Some(p) => {
@@ -723,6 +729,16 @@ impl ClientSession {
             }
             None => payload,
         };
+=======
+        if (state, id)
+            == (
+                State::Configuration,
+                packet_ids::configuration::clientbound::REGISTRY_DATA,
+            )
+        {
+            self.note_biomes(payload);
+        }
+>>>>>>> 9f6f105c0f (fix(protocol): 26.4's spawn info and per-block biomes on the wire (#21350))
         // 1.21.1 has no entity_position_sync: the teleport it stands in for is sent under teleport_entity's id.
         let synced = if self.version.at_most(ServerVersion::V1_21_1) {
             step_1_21_1::entity_position_sync(state, id, payload)?
@@ -865,6 +881,22 @@ impl ClientSession {
         Ok(None)
     }
 
+    /// Keeps the client's global biome width from its biome registry data (the client's entries, synced
+    /// already).
+    /// A payload that doesn't parse passes on unread, as before.
+    fn note_biomes(&self, payload: &[u8]) {
+        let mut r = Reader::new(payload);
+        if r.string(32767).ok().as_deref() != Some(synced::BIOMES) {
+            return;
+        }
+        let Ok(p) = crate::packets::configuration::RegistryData::read(&mut Reader::new(payload))
+        else {
+            return;
+        };
+        let n = p.entries.len().max(1) as u32;
+        let bits = (u32::BITS - (n - 1).leading_zeros()).max(1) as u8;
+        self.biome_bits.store(bits, Ordering::Release);
+    }
     /// A packet in 26.2's layout (and the client's ids) brought down to the client's own release, a step at a
     /// time: `None` when that release has no such packet.
     fn older_layout_down(
@@ -879,6 +911,20 @@ impl ClientSession {
         // at setup_compression, and encrypts when its key arrives).
         if (state, id) == (State::Login, packet_ids::login::clientbound::LOGIN_FINISHED) {
             payload.pop();
+        }
+        // Every older client is through 26.3: the spawn info and the chunks' biomes first go back to its layout
+        // (a login or respawn `layout_26_2` wrote is in 26.2's already).
+        let spawn_info = !(v.at_most(ServerVersion::V26_2) && layout_26_2::enabled());
+        if v != ServerVersion::Current
+            && let Some(next) = step_26_3::clientbound(
+                state,
+                id,
+                &payload,
+                spawn_info,
+                self.biome_bits.load(Ordering::Acquire),
+            )?
+        {
+            payload = next;
         }
         // 1.21.2 reworked the recipe book (recipe displays, no ids a 1.21.1 client knows): a 1.21.1 client gets no
         // recipe book, so its update_recipes and place_ghost_recipe are not sent. Its recipe_book_add, _remove and
@@ -3405,10 +3451,8 @@ mod tests {
             spawn: play::SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                seed: 42,
                 game_type: 1,
                 previous_game_type: None,
-                debug: false,
                 flat: true,
                 last_death: None,
                 portal_cooldown: 0,

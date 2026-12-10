@@ -465,7 +465,7 @@ mod tests {
         };
         assert_eq!((p.x, p.z), (2, -3));
         assert_eq!(p.chunk.heightmaps, vec![(1, vec![42]), (4, vec![99])]);
-        let sections = p.chunk.sections(2, 16, 6).unwrap();
+        let sections = p.chunk.noise_sections(2, 16, 6).unwrap();
         assert_eq!(
             (sections[0].states.get(0), sections[0].biomes.get(0)),
             (1, 7)

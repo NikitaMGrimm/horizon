@@ -338,10 +338,8 @@ fn spawn() -> SpawnInfo {
     SpawnInfo {
         dimension_type: 0,
         dimension: "minecraft:overworld".into(),
-        seed: -123,
         game_type: 0,
         previous_game_type: None,
-        debug: false,
         flat: false,
         last_death: Some(GlobalPos {
             dimension: "minecraft:the_nether".into(),
@@ -1151,7 +1149,7 @@ fn chunks_biomes_wire_and_biomes() {
         ),
     ];
     let data = ChunkBiomeData::from_biomes([4, 4], &sections);
-    assert_eq!(data.biomes(2, 6).unwrap(), sections);
+    assert_eq!(data.noise_biomes(2, 6).unwrap(), sections);
 }
 
 /// ClientboundSetCameraPacket: one VarInt, the camera entity's id.

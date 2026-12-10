@@ -364,10 +364,11 @@ impl IdMap {
                 .for_each(|b| *b = self.down_or_first(*b));
             return out;
         }
-        let values: Vec<i32> = (0..chunk::BIOMES)
+        // Still the pinned container, a biome per block: `older_layout_down` makes it per quart cell after.
+        let values: Vec<i32> = (0..chunk::BLOCKS)
             .map(|i| self.down_or_first(p.get(i)))
             .collect();
-        Paletted::from_values(&values, Strategy::Biomes, self.global_bits())
+        Paletted::from_values(&values, Strategy::BlockBiomes, self.global_bits())
     }
 }
 
@@ -522,7 +523,7 @@ pub(super) fn chunks_biomes(map: &IdMap, payload: &[u8]) -> Result<Vec<u8>> {
         let mut r = Reader::new(&c.buffer);
         let mut biomes = Vec::new();
         while r.remaining() > 0 {
-            biomes.push(map.container(&Paletted::read(&mut r, Strategy::Biomes, 0)?));
+            biomes.push(map.container(&Paletted::read(&mut r, Strategy::BlockBiomes, 0)?));
         }
         *c = play::ChunkBiomeData::from_biomes(c.pos, &biomes);
     }

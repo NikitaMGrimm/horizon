@@ -508,10 +508,8 @@ mod tests {
         SpawnInfo {
             dimension_type: 3,
             dimension: "minecraft:the_nether".into(),
-            seed: -0x1234_5678_9abc_def0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: false,
             last_death: Some(GlobalPos {
                 dimension: "minecraft:overworld".into(),
@@ -658,18 +656,16 @@ mod tests {
         let the_end = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:the_end".into(),
-            seed: 0,
             game_type: 0,
             previous_game_type: None,
-            debug: false,
             flat: false,
             last_death: None,
             portal_cooldown: 0,
             sea_level: 0,
         };
-        // SpawnInfo: type 0, the dimension's name, a zero seed, then game type, no previous
-        // game type, not debug, not flat, no last death, cooldown 0 and sea level 0.
-        let spawn = [&[0, 17][..], b"minecraft:the_end", &[0; 8], &[0; 7]].concat();
+        // SpawnInfo: type 0, the dimension's name, then game type, no previous game type,
+        // not flat, no last death, cooldown 0 and sea level 0.
+        let spawn = [&[0, 17][..], b"minecraft:the_end", &[0; 6]].concat();
         assert_eq!(
             open(Level::Index(1), 2048, &the_end),
             [head(0, 1), spawn].concat()
@@ -821,16 +817,14 @@ mod tests {
         let the_end = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:the_end".into(),
-            seed: 0,
             game_type: 0,
             previous_game_type: None,
-            debug: false,
             flat: false,
             last_death: None,
             portal_cooldown: 0,
             sea_level: 0,
         };
-        let spawn = [&[0, 17][..], b"minecraft:the_end", &[0; 8], &[0; 7]].concat();
+        let spawn = [&[0, 17][..], b"minecraft:the_end", &[0; 6]].concat();
         let bound = |slot, epoch| Level::Bound { slot, epoch };
         // Slot 1, epoch 300 (VarInt 0xac 0x02), a cap of 4489 columns (VarInt 0x89 0x23).
         let opened = open(bound(1, 300), 4489, &the_end);

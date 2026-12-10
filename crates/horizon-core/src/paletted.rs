@@ -1,7 +1,8 @@
 //! Resident `PalettedContainer` of Java Edition 26.3: single-value, linear and
 //! hash-map palettes with vanilla's bit-width thresholds, and the global
 //! palette beyond them, over `SimpleBitStorage` words (values never span
-//! longs). One container type serves blocks (16^3 entries) and biomes (4^3).
+//! longs). One container type serves blocks (16^3 entries), 26.4's biomes
+//! (16^3, one per block) and noise biomes (4^3, one per quart cell).
 //!
 //! Growth follows `PalettedContainer.onResize`: a full palette asks for one
 //! more bit, the new configuration is built by re-adding the distinct values
@@ -20,8 +21,12 @@ pub enum Kind {
     /// `Strategy.createForBlockStates`: 4096 entries, linear palettes up to 4
     /// bits and hash-map palettes from 5 to 8.
     Blocks,
-    /// `Strategy.createForBiomes`: 64 entries, linear palettes up to 3 bits.
+    /// `Strategy.createForNoiseBiomes` (26.3's `createForBiomes`): 64 entries, one per quart
+    /// cell, linear palettes up to 3 bits.
     Biomes,
+    /// 26.4's `Strategy.createForBiomes`: 4096 entries, one per block, linear palettes up to 4
+    /// bits and hash-map palettes from 5 to 8, each exactly as wide as asked.
+    BlockBiomes,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Strategy {
@@ -50,9 +55,15 @@ impl Strategy {
             global_bits,
         }
     }
+    pub const fn block_biomes(global_bits: u8) -> Self {
+        Self {
+            kind: Kind::BlockBiomes,
+            global_bits,
+        }
+    }
     pub const fn entries(self) -> usize {
         match self.kind {
-            Kind::Blocks => 4096,
+            Kind::Blocks | Kind::BlockBiomes => 4096,
             Kind::Biomes => 64,
         }
     }
@@ -61,7 +72,7 @@ impl Strategy {
             (_, 0) => Config::Single,
             (Kind::Blocks, 1..=4) => Config::List(4),
             (Kind::Blocks, 5..=8) => Config::List(bits),
-            (Kind::Biomes, 1..=3) => Config::List(bits),
+            (Kind::Biomes, 1..=3) | (Kind::BlockBiomes, 1..=8) => Config::List(bits),
             _ => Config::Global,
         }
     }

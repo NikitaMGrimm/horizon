@@ -351,6 +351,16 @@ impl Session {
         )
     }
 
+    /// The hashed seed an older server zooms its biomes with (its last login or respawn); `None` on the
+    /// pinned release, whose chunks hold a biome per block.
+    pub fn biome_seed(&self) -> Option<i64> {
+        self.writer
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(QueuedWriter::biome_seed)
+    }
+
     /// Secure-chat enforcement synchronized later than login on older servers.
     pub fn legacy_secure_chat_enforcement(&self) -> Option<bool> {
         self.writer
