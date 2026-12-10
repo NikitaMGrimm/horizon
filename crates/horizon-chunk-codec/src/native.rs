@@ -243,12 +243,16 @@ impl ChunkCodec {
         } else {
             tail
         };
-        // SavedTick.filterTickListForChunk drops ticks outside the chunk.
+        // SavedTick.filterTickListForChunk drops ticks outside the chunk; a
+        // strict (conversion) read refuses them, as the strict Anvil decode does.
         let in_chunk =
             |tick: &SavedTick| (tick.pos.x >> 4, tick.pos.z >> 4) == (header.x, header.z);
         let mut block_ticks = tail.ticks(tables.blocks.0, false)?;
-        block_ticks.retain(in_chunk);
         let mut fluid_ticks = tail.ticks(tables.fluids.0, true)?;
+        if strict && !block_ticks.iter().chain(&fluid_ticks).all(in_chunk) {
+            return Err(invalid("native tick outside its chunk"));
+        }
+        block_ticks.retain(in_chunk);
         fluid_ticks.retain(in_chunk);
         let rest = tail.nbt()?;
         if rest.tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
