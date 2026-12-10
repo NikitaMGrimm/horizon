@@ -469,6 +469,46 @@ fn load_combat() -> bool {
     }
 }
 
+/// `server.toml`'s `[mod_http]` (docs/modding/src/how-to/world/http-requests.md): the hosts each mod may reach with
+/// `http_get`. None without the file or the section, and (with an error logged) when it is wrong: then no mod
+/// reaches anything.
+fn load_mod_http() -> horizon_server_files::mod_http::ModHttp {
+    use horizon_server_files::mod_http::ModHttp;
+    let Ok(text) = std::fs::read_to_string("server.toml") else {
+        return ModHttp::default();
+    };
+    let section = toml::from_str::<toml::Table>(&text)
+        .map_err(|e| e.to_string())
+        .and_then(|mut t| match t.remove("mod_http") {
+            Some(section) => section
+                .try_into::<ModHttp>()
+                .map_err(|e| format!("[mod_http]: {e}"))
+                .and_then(|rules| rules.check().map(|()| rules)),
+            None => Ok(ModHttp::default()),
+        });
+    match section {
+        Ok(rules) => {
+            for (id, rule) in &rules.0 {
+                log(
+                    "INFO",
+                    &format!(
+                        "mod {id} may reach {} host(s) with http_get (server.toml [mod_http.{id}])",
+                        rule.hosts.len()
+                    ),
+                );
+            }
+            rules
+        }
+        Err(e) => {
+            log(
+                "ERROR",
+                &format!("server.toml: {e}; no mod reaches the network"),
+            );
+            ModHttp::default()
+        }
+    }
+}
+
 /// `server.toml`'s `[entities]` (docs/server.md): `villager_lobotomize` and its check interval. Off without
 /// the file or the section, and (with an error logged) when the section is wrong.
 fn load_entities() {
@@ -1499,6 +1539,10 @@ impl Game<'_> {
                  turn on Velocity forwarding (forwarding.secret, docs/velocity-forwarding.md) or turn [transfer] off"
                 .into());
         }
+        let accept_older_clients = props
+            .raw
+            .get(horizon_client::lan::ACCEPT_OLDER_CLIENTS)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
         let net = NetConfig {
             bind: (!props.server_ip.is_empty())
                 .then(|| props.server_ip.parse().ok())
@@ -1542,11 +1586,10 @@ impl Game<'_> {
                 .raw
                 .get(horizon_client::lan::HORIZON_CLIENTS_ONLY)
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-            accept_older_clients: props
-                .raw
-                .get(horizon_client::lan::ACCEPT_OLDER_CLIENTS)
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-            older_clients_play: false,
+            accept_older_clients,
+            // The packets of every release from 1.20.5 to 26.2 are translated now, so a server that accepts
+            // older clients lets them play.
+            older_clients_play: accept_older_clients,
             lod_distance: horizon_client::lod_net::distance_property(
                 props.raw.get(horizon_client::lod_net::PROPERTY),
             ),
@@ -1620,6 +1663,7 @@ impl Game<'_> {
         self.set_pvp_legacy_rules(load_combat());
         self.read_runtime_level_cap(|key| props.raw.get(key));
         load_entities();
+        self.set_mod_http(load_mod_http());
         // Horizon's far ring (docs/hosting.md): server.toml's `max_view_distance`.
         let far = props
             .raw
@@ -1747,6 +1791,9 @@ impl Game<'_> {
         while !self.stop_now(&state) {
             self.server_tick_deadline = Some(next + self.clock.tick_duration());
             let tick_start = Instant::now();
+            // The parts of the tick outside `tick_server`, as top-level spans of a captured or slow tick
+            // (`server_prelude` with `server_console`, `server_after`; `tick_other` is the rest).
+            let stretch = horizon_client::server_perf::spans::Stretch::start();
             if let Some(watchdog) = &watchdog {
                 watchdog.tick_due(next, self.clock.tick_duration());
             }
@@ -1762,6 +1809,10 @@ impl Game<'_> {
                 crashed = Some(panic_message(payload.as_ref()));
                 break;
             }
+            let console_span = horizon_client::spans::Span {
+                depth: 1,
+                ..stretch.span("server_console")
+            };
             let players = self.lan.as_ref().map_or(0, |h| h.hub.online_count());
             // Vanilla reads pauseWhenEmptySeconds on every tick, so management changes take effect
             // without restarting the server.
@@ -1796,6 +1847,7 @@ impl Game<'_> {
             // MinecraftServer.tickServer: while paused only the connections run.
             // `MinecraftServer.runServer` catches what the tick throws, writes the crash
             // report and still stops the server (saves). A panic here does the same.
+            let prelude_span = stretch.span("server_prelude");
             let slow_ms = state.perf.slow_threshold_ms();
             let capturing = state.perf.capturing();
             let mut tick_detail = None;
@@ -1829,6 +1881,7 @@ impl Game<'_> {
                     break;
                 }
             }
+            let after = horizon_client::server_perf::spans::Stretch::start();
             if state.report.as_ref().is_some_and(report::Recording::done) {
                 self.finish_perf_capture(&mut state, StopReason::Normal);
             }
@@ -1850,9 +1903,17 @@ impl Game<'_> {
             }
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
             self.clock.record(tick_start.elapsed());
+            let whole = stretch.span("tick");
+            if let Some(detail) = tick_detail.as_mut() {
+                horizon_client::server_perf::spans::complete_tick(
+                    detail,
+                    whole,
+                    &[console_span, prelude_span, after.span("server_after")],
+                );
+            }
             state.perf.tick(
                 state.perf_epoch.elapsed().as_secs_f64(),
-                tick_start.elapsed().as_secs_f32() * 1000.0,
+                whole.ms,
                 tick_detail.take(),
                 || self.perf_world_counts(),
                 || self.wire_bytes(),

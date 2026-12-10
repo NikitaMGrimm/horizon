@@ -323,6 +323,8 @@ pub struct PlayerSender {
     /// The host and port the client typed in its handshake ([`typed_address`]), None for a
     /// connection that sent none.
     pub connect: Option<(Arc<str>, u16)>,
+    /// The older release the client is on, `None` for 26.3 (`Connection::older_client`).
+    pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
 }
 #[derive(Clone)]
 enum To {
@@ -398,6 +400,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     #[cfg(test)]
@@ -439,6 +442,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         };
         (sender, move || inspect.queued_contents())
     }
@@ -459,6 +463,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     /// The bytes received from and sent to the client on the wire so far.
@@ -592,6 +597,10 @@ impl PlayerSender {
     pub(crate) fn held_bodies(&self) -> Vec<Body> {
         self.held().clone()
     }
+    /// Whether the tick holds packets it has not handed to the network thread yet.
+    pub fn flush_pending(&self) -> bool {
+        !matches!(self.to, To::Disabled) && !self.held().is_empty()
+    }
     /// Several packets in order, as [`Self::send`] each: under one lock
     /// while the tick holds them. Shared bodies stay shared up to the wire.
     pub fn send_many<B: Into<Body>>(&self, bodies: impl IntoIterator<Item = B>) {
@@ -605,10 +614,29 @@ impl PlayerSender {
             return;
         }
         let mut held = self.held();
+        // Each body is projected and held, their charges are reserved as one sum, then they are counted: the
+        // same bodies in the same order and the same budget as one body at a time.
+        let start = held.len();
+        let mut cost = 0usize;
         for body in bodies {
             let Some(body) = cauldron_wire::project(body.into(), self.hidden_cauldron_kind) else {
                 continue;
             };
+            cost = cost.saturating_add(io_pool::charge(body.retained()));
+            held.push(body);
+        }
+        if self.reserve_body(cost) {
+            if super::packet_counts::counting() {
+                for body in &held[start..] {
+                    self.packet_counts.add_body(body);
+                }
+            }
+            return;
+        }
+        // A sum the budget does not take: reserve body by body, so the connection closes at the same body and
+        // keeps the ones before it.
+        let bodies: Vec<Body> = held.drain(start..).collect();
+        for body in bodies {
             if !self.reserve_body(io_pool::charge(body.retained())) {
                 self.close();
                 return;
@@ -1888,8 +1916,17 @@ fn login_and_configure(
     }
     send(c, cfg::Clientbound::UpdateTags(sync.tags.clone()))?;
     // addOptionalTasks: the code of conduct task comes first.
+    // A client before 1.21.9 has no such packet (its session drops it) and could never answer: it is skipped.
     if let Some(text) =
         super::code_of_conduct::pick(&shared.config.code_of_conducts, &info.language)
+        && c.older_client().is_none_or(|version| {
+            version
+                .clientbound_id_down(
+                    horizon_protocol::State::Configuration,
+                    horizon_protocol::ids::configuration::clientbound::CODE_OF_CONDUCT,
+                )
+                .is_some()
+        })
     {
         accept_code_of_conduct(
             c,
@@ -2396,6 +2433,7 @@ fn play(
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
         packet_counts: packet_counts.clone(),
         connect: typed,
+        older_client: c.older_client(),
     };
     let required_pack = shared
         .config
@@ -4706,6 +4744,7 @@ mod outgoing_budget_tests {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     #[test]
@@ -4841,6 +4880,52 @@ mod outgoing_budget_tests {
         s.send(Vec::with_capacity(io_pool::MAX_PENDING));
         assert!(!outbox(&s).alive());
         assert_eq!(outbox(&s).queued(), 0);
+    }
+    /// A held `send_many` holds the same bodies (a shared one still the one shared copy), in the same order and at
+    /// the same charge, with the sum reserved at once.
+    #[test]
+    fn a_held_send_many_holds_the_same_bodies_at_the_same_charge_in_bulk() {
+        let shared = Body::shared(vec![7, 1, 2]);
+        let s = sender(Framing::Network(None));
+        let _hold = Holding::start();
+        s.send_many([
+            Body::from(vec![1u8, 2]),
+            shared.clone(),
+            Body::from(Vec::<u8>::with_capacity(64)),
+        ]);
+        s.send_many([shared.clone()]);
+        s.send_many(Vec::<Body>::new());
+        let held = s.held_bodies();
+        assert_eq!(held.len(), 4);
+        assert_eq!(
+            s.pending.load(Ordering::Relaxed),
+            io_pool::charge(2) + io_pool::charge(3) + io_pool::charge(64) + io_pool::charge(3)
+        );
+        assert!(outbox(&s).alive());
+        let (Body::Shared(original), Body::Shared(kept)) = (&shared, &held[3]) else {
+            panic!("the shared body stays shared");
+        };
+        assert!(Arc::ptr_eq(original, kept), "the one shared copy");
+    }
+    /// Past the budget a held `send_many` closes the connection at the same body as body by body: the bodies
+    /// before it stay held and charged, the rest are dropped.
+    #[test]
+    fn a_held_send_many_past_the_budget_closes_at_the_same_body_in_bulk() {
+        let s = sender(Framing::Network(None));
+        // Room for two of the bodies below, not three.
+        s.pending.store(
+            io_pool::MAX_PENDING - 2 * io_pool::charge(100) - 1,
+            Ordering::Relaxed,
+        );
+        let _hold = Holding::start();
+        s.send_many((0..5u8).map(|i| {
+            let mut body = Vec::with_capacity(100);
+            body.push(i);
+            body
+        }));
+        assert_eq!(s.held_bodies(), [vec![0u8], vec![1]]);
+        assert_eq!(s.pending.load(Ordering::Relaxed), io_pool::MAX_PENDING - 1);
+        assert!(!outbox(&s).alive(), "past the budget the connection closes");
     }
 }
 
