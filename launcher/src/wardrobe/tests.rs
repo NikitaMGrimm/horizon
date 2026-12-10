@@ -66,12 +66,15 @@ fn route(m: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (u16
             }),
         ),
         ("POST", "/v1/auth/start") if m.sign_in_fails => (401, json!({"error": "no_session"})),
-        ("POST", "/v1/auth/start") => (200, json!({
-            "server_id": "chosen-by-service",
-            "nonce": "000102030405060708090a0b0c0d0e0f10111213",
-            "v": 2,
-            "expires_in": 120
-        })),
+        ("POST", "/v1/auth/start") => (
+            200,
+            json!({
+                "server_id": "chosen-by-service",
+                "nonce": "000102030405060708090a0b0c0d0e0f10111213",
+                "v": 2,
+                "expires_in": 120
+            }),
+        ),
         ("POST", "/v1/auth/finish") => {
             let v: Value = serde_json::from_str(body).unwrap();
             let nonce = v["nonce"].as_str().unwrap_or("");
