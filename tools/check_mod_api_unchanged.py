@@ -93,6 +93,8 @@ WIRE_RECORD = re.compile(r"\b__wire_record_(\d+)\b")
 HOST_IMPORT = re.compile(r'host_import!\("([^"]+)", \d+u32')
 PARTS_MODULE = re.compile(
     r'^\+\#\[path = "<repository>/crates/horizon-mod-api/src/parts/([A-Za-z0-9_]+)\.rs"\] mod \1;$')
+PARTS_REEXPORT = re.compile(
+    r'^\+\#\[allow\(unused_imports\)\] pub use ([A-Za-z0-9_]+)::\*;$')
 # A guest stub for a host call that has no wasm import (e.g. native-only methods guarded by cfg(not(wasm32))).
 GUEST_UNSUPPORTED = re.compile(r'^fn [a-zA-Z0-9_]+.*\{ crate::wire::guest::unsupported\("([^"]+)"\) \}\r?\n\Z')
 NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
@@ -398,24 +400,34 @@ def first_difference(head, base):
     return head.splitlines()[len(base.splitlines())] if len(head.splitlines()) > len(base.splitlines()) else "(end)"
 
 
-def added_parts_modules(base_root, head_root, diff):
+def added_parts_modules(base_root, head_root, diff, base_revision=None):
     """The new parts modules whose registration lines are the only changes in the generated file."""
     if base_root is None or head_root is None:
         return set()
-    changes = [line for line in diff if not line.startswith(("---", "+++", "@@"))]
-    if not changes or any(not line.startswith("+") for line in changes):
+    changes = [line for line in diff if line.startswith(("+", "-", " "))
+               and not line.startswith(("+++", "---"))]
+    additions = [line for line in changes if line.startswith("+")]
+    if not additions or any(line.startswith("-") for line in changes):
         return set()
-    modules = {match.group(1) for line in changes if (match := PARTS_MODULE.fullmatch(line))}
-    if not modules or len(modules) != len(changes):
+    modules = {match.group(1) for line in additions if (match := PARTS_MODULE.fullmatch(line))}
+    reexports = {match.group(1) for line in additions if (match := PARTS_REEXPORT.fullmatch(line))}
+    if not modules or modules != reexports or len(additions) != 2 * len(modules):
         return set()
     source = Path("crates/horizon-mod-api/src/parts")
-    if any((Path(base_root) / source / f"{name}.rs").exists()
-           or not (Path(head_root) / source / f"{name}.rs").is_file() for name in modules):
-        return set()
+    for name in modules:
+        if base_revision:
+            try:
+                git("cat-file", "-e", f"{base_revision}:{source / f'{name}.rs'}")
+            except RuntimeError:
+                return set()
+        elif (Path(base_root) / source / f"{name}.rs").exists():
+            return set()
+        if not (Path(head_root) / source / f"{name}.rs").is_file():
+            return set()
     return modules
 
 
-def explained_additions(base_dir, head_dir, diffs, base_root, head_root):
+def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
     """The additive generated changes the head explains, or three empty sets when it does not."""
     nothing = set(), set(), set()
     changed = {name for name, _ in diffs}
@@ -424,7 +436,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root):
     parts = set()
     if PARTS_REGISTRATION in changed:
         parts_diff = next(lines for name, lines in diffs if name == PARTS_REGISTRATION)
-        parts = added_parts_modules(base_root, head_root, parts_diff)
+        parts = added_parts_modules(base_root, head_root, parts_diff, base_revision)
         if not parts:
             return nothing
     hooks = added_catalog_hooks(base_dir, head_dir) if HOOK_CATALOG in changed else set()
@@ -652,7 +664,8 @@ def head_internal_keys(head_dir, head_root):
     return {(entry["path"], entry["kind"], entry.get("cfg") or "") for entry in entries if not entry.get("shape_only")}
 
 
-def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=None, listed=None):
+def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=None, listed=None,
+            base_revision=None):
     """Compare two snapshot folders, print the report and return the exit status. `listed` is the removal file's
     entries (default: tools/mod_api_removed_internals.txt)."""
     base_dir, head_dir = Path(base_dir), Path(head_dir)
@@ -686,7 +699,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
         hook_additions, call_additions, parts_additions = explained_additions(
-            base_dir, head_dir, diffs, base_root, head_root)
+            base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
         if call_additions:
@@ -1002,7 +1015,7 @@ def main(argv=None):
         head_compile, head_run = snapshot(ROOT, scratch / "head-out", target, "working tree")
         print(f"Mod API base snapshot: {route}; base {base_time}, working tree {head_compile + head_run:.0f} s "
               f"(compile {head_compile:.0f} s, generator {head_run:.0f} s).", flush=True)
-        return compare(base_dir, scratch / "head-out", args.allow_added, base_root, ROOT)
+        return compare(base_dir, scratch / "head-out", args.allow_added, base_root, ROOT, base_revision=base)
     except (RuntimeError, OSError, ValueError, KeyError) as error:
         print(f"Mod API check failed: {error}")
         return 2
