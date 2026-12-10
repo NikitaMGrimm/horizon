@@ -13,8 +13,10 @@ impl Game<'_> {
             PlayerRead::Acting { .. } => &self.adv.progress,
             PlayerRead::Guest(g) => &g.advancements,
         };
-        serde_json::to_string_pretty(&progress.to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION))
-            .ok()
+        serde_json::to_string_pretty(
+            &progress.to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION),
+        )
+        .ok()
     }
     /// `PlayerAdvancements.reload` from `json`, then a full advancement packet: the player's
     /// visible list is forgotten, so the next update resets the client's tree.
