@@ -30,10 +30,10 @@ rustPlatform.buildRustPackage {
   passthru.engine = horizon-engine;
 
   meta = {
-    description = "Host a Minecraft: Java Edition 26.3 server with Horizon, the game rewritten in Rust";
+    description = "Host a Minecraft: Java Edition 26.4 server with Horizon, the game rewritten in Rust";
     longDescription = ''
       Holds none of Mojang's files: the server reads the game files you prepare from your own copy of
-      Minecraft 26.3 with horizon-prepare (docs/hosting.md).
+      Minecraft 26.4 with horizon-prepare (docs/hosting.md).
     '';
     homepage = "https://playhorizon.dev";
     license = lib.licenses.lgpl3Plus;

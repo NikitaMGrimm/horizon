@@ -596,7 +596,7 @@ the API and the panel show the webhook as `(set)`. The letters are Pixelify Sans
 
 ### Tools written for vanilla's management protocol
 
-Vanilla 26.3 has its own management protocol, JSON-RPC over a WebSocket, and Horizon's server speaks it too, so a
+Vanilla 26.4 has its own management protocol, JSON-RPC over a WebSocket, and Horizon's server speaks it too, so a
 tool written for a vanilla server manages a Horizon one. It's off by default; turn it on in `server.toml`:
 
 ```toml

@@ -831,7 +831,7 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   game's `server-status`, read at most once a second, and a full stat is kept 5 seconds, as in vanilla. Differences,
   each one named in `query.rs`: nothing answers while the game isn't running, and a session id outside ASCII is
   echoed as lossy UTF-8.
-- **Vanilla's own management protocol.** Vanilla 26.3 has a server management protocol: JSON-RPC over a
+- **Vanilla's own management protocol.** Vanilla 26.4 has a server management protocol: JSON-RPC over a
   WebSocket, set up by the `management-server-*` keys in server.properties, so tools written for vanilla can
   manage a Horizon server too. The supervisor serves it (`management.rs`, the WebSocket in `websocket.rs`, std
   only like `http.rs`; TLS, on by default as in vanilla, through rustls in `management_tls.rs`, from a PKCS12
@@ -1001,7 +1001,7 @@ reproducible by anyone, and show the same gameplay on both sides.
 
 ## 10. Working version for 2026-10-23
 
-Goal: `horizon-server` installs with one command, starts from a clean config, serves Horizon and vanilla 26.3
+Goal: `horizon-server` installs with one command, starts from a clean config, serves Horizon and vanilla 26.4
 clients, backs up and restores, has a CLI and a basic web panel, and has a first published benchmark against
 vanilla.
 

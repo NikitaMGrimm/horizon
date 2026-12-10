@@ -10,7 +10,7 @@ Prints how many blocks differ, the most common (26.2 -> 26.3) pairs and
 which heights they are at. The server logs are checked for data pack and
 registry errors: a pack 26.3 refuses fails the run.
 
-Jars: `.local/vanilla-26.2/server.jar` and `.local/minecraft/26.4/jars/server.jar`
+Jars: `.local/vanilla-26.2/server.jar` and `.local/minecraft/26.3/jars/server.jar`
 (the bundler jars the player downloaded). Needs Java 25 on PATH or JAVA_HOME.
 
 usage: datapack_upgrade_fidelity.py [--old-pack P --new-pack Q] [--seed N]
@@ -34,7 +34,7 @@ except ImportError:  # running as a script
     import anvil_dump
     from test_dedicated_server_parity import Server, free_port
 
-JARS = {"26.2": ROOT / ".local/vanilla-26.2/server.jar", "26.3": ROOT / ".local/minecraft/26.4/jars/server.jar"}
+JARS = {"26.2": ROOT / ".local/vanilla-26.2/server.jar", "26.3": ROOT / ".local/minecraft/26.3/jars/server.jar"}
 # A pack/registry failure is logged as a diagnostic message, either at the start of the line or
 # behind a bracketed log prefix ([Server/ERROR]:, [DataFixerUpper/WARN]:, a timestamp, ...).
 # Anchoring the two looser phrases that way keeps ordinary console chat such as

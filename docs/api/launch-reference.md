@@ -74,7 +74,7 @@ Prints one JSON object on stdout and exits 0. `horizon` is the build's version; 
   ],
   "horizon": "<version>",
   "launch_api": "0.1.1",
-  "minecraft": "26.3",
+  "minecraft": "26.4",
   "options": [
     {
       "name": "--developer-single-player",

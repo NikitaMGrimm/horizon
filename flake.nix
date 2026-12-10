@@ -1,5 +1,5 @@
 {
-  description = "Horizon: Minecraft Java Edition 26.3 rewritten in Rust";
+  description = "Horizon: Minecraft Java Edition 26.4 rewritten in Rust";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";

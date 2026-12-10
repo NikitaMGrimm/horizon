@@ -1,6 +1,6 @@
 //! The Horizon mod API: the one crate a Horizon code mod depends on.
 //!
-//! Horizon is Minecraft: Java Edition 26.3 written in Rust. A code mod is a Rust crate that implements
+//! Horizon is Minecraft: Java Edition 26.4 written in Rust. A code mod is a Rust crate that implements
 //! [`Hooks`], built either natively by the Horizon launcher or to `mod.wasm` for the game's sandbox. Both
 //! targets use this same API; only the build differs. Add it to your mod's `Cargo.toml` as
 //! `horizon-mod-api` (the library name is `mod_api`).

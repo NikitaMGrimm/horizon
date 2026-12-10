@@ -36,7 +36,7 @@ class PreparedCacheTest(unittest.TestCase):
             target = work / "target/release"
             target.mkdir(parents=True)
             prepare = target / "horizon-prepare"
-            prepare.write_text('#!/bin/sh\nmkdir -p .local/horizon-client/26.4 .local/datagen\nprintf new > .local/horizon-client/26.4/generated\nprintf "{}" > .local/horizon-client/26.4/horizon-resources.json\n')
+            prepare.write_text('#!/bin/sh\nmkdir -p .local/horizon-client/26.3 .local/datagen\nprintf new > .local/horizon-client/26.3/generated\nprintf "{}" > .local/horizon-client/26.3/horizon-resources.json\n')
             prepare.chmod(0o755)
             binary = work / "bin"
             binary.mkdir()
@@ -51,12 +51,12 @@ class PreparedCacheTest(unittest.TestCase):
                 return subprocess.run(["bash", SCRIPT], cwd=work, env=env, text=True,
                                       capture_output=True, check=True).stdout
             self.assertIn("prepared key fixture stale", run())
-            self.assertFalse((work / ".local/horizon-client/26.4/extra").exists())
-            self.assertFalse((work / ".local/horizon-client/26.4/horizon-data.bin").exists())
-            self.assertEqual((work / ".local/horizon-client/26.4/assets/minecraft/sounds/fixture.ogg").read_bytes(), b"sound fixture")
-            self.assertEqual((work / ".local/horizon-client/26.4/generated").read_text(), "new")
+            self.assertFalse((work / ".local/horizon-client/26.3/extra").exists())
+            self.assertFalse((work / ".local/horizon-client/26.3/horizon-data.bin").exists())
+            self.assertEqual((work / ".local/horizon-client/26.3/assets/minecraft/sounds/fixture.ogg").read_bytes(), b"sound fixture")
+            self.assertEqual((work / ".local/horizon-client/26.3/generated").read_text(), "new")
             seeded = subprocess.check_output(["python3", ROOT / "tools/prepare_output.py", "digest",
-                                              work / ".local/horizon-client/26.4"], text=True).strip()
+                                              work / ".local/horizon-client/26.3"], text=True).strip()
             self.assertEqual((tmp / "export.digest").read_text().strip(), seeded)
             self.assertTrue(run().startswith("prepared key fixture fresh (manifest "))
             lock = cache / "prepared/.lock-file"

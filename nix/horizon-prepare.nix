@@ -1,4 +1,4 @@
-# horizon-prepare: builds the game files Horizon reads from the player's own Minecraft 26.3 and the
+# horizon-prepare: builds the game files Horizon reads from the player's own Minecraft 26.4 and the
 # server jar they downloaded themselves. Nothing of Mojang's is fetched or packaged here.
 #
 # It works in a "root": research-lock.json (the pinned jars' hashes), the exporters' Java sources it
@@ -48,7 +48,7 @@ rustPlatform.buildRustPackage {
   passthru.java = jdk25_headless;
 
   meta = {
-    description = "Prepare Horizon's game files from your own copy of Minecraft: Java Edition 26.3";
+    description = "Prepare Horizon's game files from your own copy of Minecraft: Java Edition 26.4";
     homepage = "https://playhorizon.dev";
     license = lib.licenses.lgpl3Plus;
     mainProgram = "horizon-prepare";

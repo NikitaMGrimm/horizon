@@ -3,7 +3,7 @@
 
 Vanilla 26.2's worldgen (from the 26.2 server jar the player downloaded
 themselves, `--jar-26-2`, default `.local/vanilla-26.2/server-game.jar`) is
-written out as a data pack, upgraded, and compared with vanilla 26.3's
+written out as a data pack, upgraded, and compared with vanilla 26.4's
 worldgen (`.local/minecraft/26.4/jars/server-game.jar`) file by file: the
 registries whose format changed and whose content did not must come out
 identical. Per registry it prints how many files match and the paths where

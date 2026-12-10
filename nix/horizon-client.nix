@@ -58,7 +58,7 @@ rustPlatform.buildRustPackage {
   '';
 
   meta = {
-    description = "Horizon, Minecraft: Java Edition 26.3 rewritten in Rust, and horizon-ctl";
+    description = "Horizon, Minecraft: Java Edition 26.4 rewritten in Rust, and horizon-ctl";
     homepage = "https://playhorizon.dev";
     license = lib.licenses.lgpl3Plus;
     mainProgram = "horizon-client";

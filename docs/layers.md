@@ -60,7 +60,7 @@ When Horizon needs something from the engine, the platform exposes it as public 
 
 ## Engine
 
-Vanilla Minecraft: Java Edition 26.3, and nothing else.
+Vanilla Minecraft: Java Edition 26.4, and nothing else.
 
 - **Belongs:** gameplay, world data and generation, block behaviour, mobs, items, commands, the network
   protocol, rendering, sound, vanilla's screens, saves, the integrated and dedicated servers. It also holds

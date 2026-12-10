@@ -15,7 +15,7 @@
         port = 25570;
         openFirewall = true;
         # An empty folder stands in for the prepared files, which a test can't have.
-        resources = "/srv/horizon/26.3";
+        resources = "/srv/horizon/26.4";
         init = {
           world = "test";
           seed = "12345";
@@ -28,7 +28,7 @@
           "server.max_players" = 7;
         };
       };
-      systemd.tmpfiles.rules = [ "d /srv/horizon/26.3 0755 root root -" ];
+      systemd.tmpfiles.rules = [ "d /srv/horizon/26.4 0755 root root -" ];
       virtualisation.memorySize = 1024;
     };
 
@@ -40,7 +40,7 @@
     machine.wait_until_succeeds("test -f /var/lib/horizon-server/server.toml")
     toml = machine.succeed("cat /var/lib/horizon-server/server.toml")
     for expected in ['port = 25570', 'name = "test"', 'seed = "12345"', 'difficulty = "hard"',
-                     'max_players = 7', 'online_mode = false', 'resources = "/srv/horizon/26.3"']:
+                     'max_players = 7', 'online_mode = false', 'resources = "/srv/horizon/26.4"']:
         assert expected in toml, f"{expected!r} not in server.toml:\n{toml}"
     machine.succeed("grep -qx 'eula=true' /var/lib/horizon-server/eula.txt")
 
