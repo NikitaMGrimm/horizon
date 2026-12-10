@@ -630,6 +630,24 @@ pub trait PlayersBackend {
     #[access(WorldOnly)]
     fn player_hidden(&self, player: PlayerRef) -> Option<Option<u8>>;
     /// Side: server.
+    /// The entity the player's view is on while they spectate (`ServerPlayer.getCamera`; Paper
+    /// `Player#getSpectatorTarget`): the target a spectator's click or `/spectate` chose, which
+    /// the view follows until they sneak, leave spectator mode, are teleported or the entity is
+    /// gone. The inner None is a player watching through their own eyes, and a camera the game
+    /// follows that has no entity handle (a dragon part, primed TNT, a falling block). The outer
+    /// None is a stale or offline player, a fake player and a client. `player_start_spectating_entity`
+    /// and `player_stop_spectating_entity` tell the changes.
+    #[access(WorldOnly)]
+    fn player_spectator_target(&self, player: PlayerRef) -> Option<Option<EntityRef>>;
+    /// Side: server.
+    /// Whether a terrain view a mod selected for that player (`player_set_terrain_view`) applies
+    /// to the level they are in now, so that blocks the view replaces are not what they are sent
+    /// (the engine's counterpart of Paper's anti-xray, which is built from terrain views). A mod
+    /// that copies or edits blocks for the player reads this to warn that what the client holds
+    /// is not the world. None for a stale, offline or fake player and on a client.
+    #[access(WorldOnly)]
+    fn player_anti_xray_active(&self, player: PlayerRef) -> Option<bool>;
+    /// Side: server.
     /// The nickname `player_set_nickname` shows in place of the player's name, None when they
     /// have none. The outer None is a stale or offline player, or no server list.
     #[access(WorldOnly)]
@@ -647,6 +665,13 @@ pub trait PlayersBackend {
         player: PlayerRef,
         state: BlockState,
     ) -> Option<bool>;
+    /// Side: server.
+    /// The packets waiting to leave the player's connection and their bytes: queued for the
+    /// network thread or held by the tick until it flushes. A queue that keeps growing tick
+    /// after tick is a client that cannot keep up. None for a stale or unavailable player, one
+    /// with no connection (a fake player), and on a client.
+    #[access(WorldOnly)]
+    fn player_outbound_queue(&self, player: PlayerRef) -> Option<OutboundQueue>;
 }
 /// The handles' client reads of the `players` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -754,6 +779,42 @@ pub trait PlayersBackendMut {
     /// stale or the player isn't online.
     #[access(WorldOnly)]
     fn player_set_sleep_ignored(&mut self, player: PlayerRef, ignored: bool) -> bool;
+    /// Side: server.
+    /// `Player#setCompassTarget`: points that player's compasses at the block `pos` in the level
+    /// they are in, by sending them the default spawn position (`ClientboundSetDefaultSpawnPositionPacket`).
+    /// Their recovery and lodestone compasses are not changed. The world's spawn replaces it
+    /// again whenever the game sends it to them (a respawn, a change of level, `/setworldspawn`),
+    /// so a mod that wants it to stay sends it again then; to point back at the spawn, send the spawn.
+    /// False for a stale or offline player, a player outside the Overworld (Horizon's client keeps
+    /// a spawn position only there) and on a client.
+    #[access(WorldOnly)]
+    fn player_set_compass_target(&mut self, player: PlayerRef, pos: [i32; 3]) -> bool;
+    /// Side: server.
+    /// `Player#setPlayerWeather`: that player's client shows `rain` and `thunder` (each clamped
+    /// to 0 to 1, rain above 0 is raining) whatever the level's weather does: it is sent at once
+    /// and the level's weather changes no longer reach the player, until `player_reset_weather`,
+    /// a change of level or the player leaving (a respawn in the same level keeps it). False for a value that is not finite, a stale,
+    /// offline or fake player, a player in another level than the one in place, and on a client.
+    #[access(WorldOnly)]
+    fn player_set_weather(&mut self, player: PlayerRef, rain: f32, thunder: f32) -> bool;
+    /// Side: server.
+    /// `Player#resetPlayerWeather`: that player is sent the level's weather again and follows it.
+    /// False as `player_set_weather`'s false.
+    #[access(WorldOnly)]
+    fn player_reset_weather(&mut self, player: PlayerRef) -> bool;
+    /// Side: server.
+    /// `Player#setPlayerTime`: that player's day clock reads `ticks` more than the level's clock
+    /// when `relative`, and stands still at `ticks` when not, whatever the level's clock does. The
+    /// clock is sent at once; the level's jumps (`/time set`) reach a relative player with their
+    /// offset and a fixed one not at all, until `player_reset_time`, a change of level or the
+    /// player leaving. False as `player_set_weather`'s false.
+    #[access(WorldOnly)]
+    fn player_set_time(&mut self, player: PlayerRef, ticks: i64, relative: bool) -> bool;
+    /// Side: server.
+    /// `Player#resetPlayerTime`: that player is sent the level's clock again and follows it.
+    /// False as `player_set_weather`'s false.
+    #[access(WorldOnly)]
+    fn player_reset_time(&mut self, player: PlayerRef) -> bool;
     /// Side: server.
     /// `ServerPlayer.setRespawnPosition`, as `/spawnpoint` sets it: the player's respawn point
     /// becomes `config`, or is forgotten for None (they then respawn at the world spawn). The
@@ -882,6 +943,33 @@ pub trait PlayersBackendMut {
         entity: EntityRef,
         data: EntityViewData,
     ) -> Result<(), EntityViewError>;
+    /// Side: server.
+    /// Opens the inventory screen of a horse, donkey, mule, llama, camel, nautilus or other mount
+    /// for the player (`ServerPlayer.openHorseInventory`): its saddle, armor and chest slots,
+    /// whether or not it is tamed and whether or not the player rides it. The open menu closes
+    /// first, as any menu does. False for a stale player or entity, a player with no connection, an
+    /// entity that is not such a mount, or when the open is refused (a menu the player cannot leave
+    /// or a `container_open` mod that cancels it).
+    #[access(WorldOnly)]
+    fn player_open_mount_inventory(&mut self, player: PlayerRef, entity: EntityRef) -> bool;
+    /// Side: server.
+    /// Keeps one viewer's version of an entity's data (`Some`), or lets go of it (`None`): the
+    /// data `player_send_entity_data` sends once, here sent again after every `SetEntityData` the
+    /// game sends that viewer for the entity (and with its pairing), so the entity's own changes
+    /// (a sneak changes the flags byte) never show the real value again. Each set field replaces
+    /// the entity's own, the whole flags byte included. It is sent now too, as
+    /// `player_send_entity_data` would. Only that viewer's client is touched and the server's
+    /// state stays; it is kept by the entity's UUID until released or the viewer leaves (a rejoin
+    /// starts with none). `None` sends nothing: the real values come back with the entity's
+    /// next data change or pairing. Returns whether a view was kept before. Refuses like
+    /// `player_send_entity_data`, and with `Empty` for `Some` with no field set.
+    #[access(WorldOnly)]
+    fn player_watch_entity_data(
+        &mut self,
+        viewer: PlayerRef,
+        entity: EntityRef,
+        data: Option<EntityViewData>,
+    ) -> Result<bool, EntityViewError>;
     /// Side: server.
     /// Opens a block entity's menu for a connected player (`ServerPlayer.openMenu`).
     /// Returns Stale for an invalidated entity; Ok(false) for a wrong-level player,

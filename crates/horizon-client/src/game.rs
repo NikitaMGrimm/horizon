@@ -26,6 +26,24 @@ macro_rules! world_items {
         }
     };
 }
+macro_rules! world_movement {
+    ($s:ident) => {
+        match (&$s.server_motion, &$s.world_tables) {
+            (Some(s), _) => &s.movement,
+            (None, Some(t)) => &t.movement,
+            (None, None) => &$s.motion.blocks,
+        }
+    };
+}
+macro_rules! world_climbing {
+    ($s:ident) => {
+        match (&$s.server_motion, &$s.world_tables) {
+            (Some(s), _) => &s.climbing,
+            (None, Some(t)) => &t.climbing,
+            (None, None) => &$s.motion.climbing,
+        }
+    };
+}
 macro_rules! world_recipes {
     ($s:ident) => {
         match &$s.world_tables {
@@ -182,6 +200,12 @@ use {
 
 /// A frame's finished meshes up to this many upload at once, unqueued.
 const AUTO_UPLOADS_AT_ONCE: usize = 8;
+#[cfg(test)]
+thread_local! {
+    /// A test sets this to run `Game::with_level_at_class` as plain `with_level`, the reference its
+    /// shortcut is compared with.
+    static BUILD_LEVEL_AT_ANY_BLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Playing,
@@ -415,6 +439,8 @@ struct GameLevel<'w> {
     spill: &'w mut spill::Spill,
     /// Where the chunk tickets let blocks tick.
     tickets: horizon_client::ticket_levels::Levels,
+    /// Restricts scheduled ticks to the command oracle's entity-ticking area.
+    command_harness_scheduled_tick_range: bool,
     random_tick_sections: &'w mut horizon_client::random_tick_sections::RandomTickSections,
     /// Players with each chest open (a trapped chest's signal), also what a
     /// recount of the openers replaces (`ContainerOpenersCounter.recheckOpeners`).
@@ -696,6 +722,13 @@ struct WorldTableInputs {
     recipes_use_class_tags: bool,
 }
 
+/// Movement and climbing state tables rebound from `server_items` (remote
+/// `ClientboundUpdateTagsPacket` overrides, matching `world_items!`).
+struct ServerMotionTables {
+    movement: horizon_world::movement_properties::BoundMovementProperties,
+    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+}
+
 /// The content tables a world's data packs change, loaded when the world
 /// opens and on `/reload`: `ReloadableServerResources` loads a server's
 /// recipes, loot tables and tags from the world's pack stack, over the
@@ -703,6 +736,8 @@ struct WorldTableInputs {
 /// while the world retains its own registry bindings.
 struct WorldTables {
     conditions: horizon_world::conditions::LoadConditions,
+    movement: horizon_world::movement_properties::BoundMovementProperties,
+    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
     suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
     /// The pack files the tables were built from (a native mod's among
     /// them), for the advancement tree reload and the loot data.
@@ -1017,6 +1052,9 @@ struct Game<'a> {
     /// `Streaming` cannot see columns the server has not sent yet.
     view_arriving: bool,
     options: Options,
+    /// Command parity uses the oracle's 5x5 ticking area for scheduled ticks too. Vanilla's
+    /// normal simulation ticket intentionally leaves scheduled ticks one chunk farther out.
+    command_harness_scheduled_tick_range: bool,
     player: Option<PlayerMotion>,
     spawn: Option<Vec3>,
     clock: FixedStep,
@@ -1341,6 +1379,8 @@ struct Game<'a> {
     /// `mobs` by network id, for the packets that name one (`game/mobs/mob_index.rs`).
     mob_index: mob_index::MobIndex,
     creatures: creatures::Creatures,
+    /// The block columns the arrows' boxes reach, for the pickup check (`lan_actions/pickups.rs`).
+    arrow_columns: crate::game::lan_actions::ArrowColumns,
     sculk: sculk::SculkState,
     raiding: raids::Raiding,
     attack_ticks: u32,
@@ -1494,6 +1534,9 @@ struct Game<'a> {
     /// Server-owned loot and item snapshots, independent of client preloads.
     server_loot: horizon_client::structure_blocks::LootSnapshot,
     server_items: Option<Arc<Items>>,
+    /// Movement and climbing state tables rebound against `server_items`
+    /// (remote `ClientboundUpdateTagsPacket` overrides, matching `world_items!`).
+    server_motion: Option<ServerMotionTables>,
     /// The world is superflat (`ServerLevel.isFlat`, for every dimension).
     world_flat: bool,
     /// The world is the Debug preset (`Level.isDebug`, for every dimension): its blocks
@@ -1602,7 +1645,7 @@ struct Game<'a> {
     maps: maps::Maps,
     /// The ender dragon fight (game/mobs/dragon.rs).
     fight: dragon::Fight,
-    dragon: native_entity_refs::dragon_parts_table::DragonSlot,
+    dragon: native_entity_refs::dragon_parts_table::DragonSet,
     crystals: horizon_client::join_seq::JoinList<dragon::Crystal>,
     breath_clouds: horizon_client::join_seq::ResidentList<dragon::Breath>,
     dragon_model: Option<horizon_client::mobs::Part>,
@@ -1667,6 +1710,8 @@ struct Game<'a> {
     hook: horizon_client::join_seq::ResidentSlot<fishing::Hook>,
     /// The other players' hooks a server tracks to this client.
     remote_hooks: Vec<fishing::RemoteHook>,
+    /// The bobbers mods cast for entities that are not players (`entity_launch_fishing_hook`).
+    npc_hooks: Vec<fishing::NpcHook>,
     tridents: horizon_client::join_seq::JoinList<trident::ThrownTrident>,
     rockets: horizon_client::join_seq::JoinList<fireworks::Rocket>,
     /// Ominous trial spawners' item spawners.
@@ -1724,6 +1769,11 @@ struct Game<'a> {
     pending_screenshot: Option<pending_screenshot::Pending>,
     /// `screenshot-sequence` while it runs.
     screenshot_sequence: Option<screenshot_sequence::Sequence>,
+    /// `panorama`: the capture whose faces the renderer is drawing, those being written, and the
+    /// tickets mods ask about (`runtime/panorama.rs`).
+    panorama: Option<panorama::Capture>,
+    panorama_writing: Vec<panorama::Writing>,
+    panorama_tickets: panorama::Tickets,
     export: Option<export::Session>,
     native_export: native_export::NativeExport,
     visual_offset: i64,
@@ -1774,6 +1824,8 @@ struct Game<'a> {
     async_particle_culler: RefCell<particle_culling::ParticleAsyncState>,
     /// A scripted flight from the control socket (`fly`).
     flight: Option<control::Flight>,
+    /// A view-only camera pose from the control socket (`camera pose`).
+    control_camera: Option<control::ControlCamera>,
     /// The running agent action from the control socket (game/runtime/agent/mod.rs).
     agent: agent::Agent,
     /// Widget commands waiting for the frame after a click (game/runtime/ui_control.rs).
@@ -1984,14 +2036,24 @@ struct Game<'a> {
     lan_guest_swaps: Vec<u32>,
     /// Outer vehicle(s) displaced by nested guest turns, outer first.
     lan_outer_ridings: Vec<Option<u32>>,
-    /// Guests whose last turn a panic ended after their state was written back and the outer
-    /// player restored (`as_guest_at`, `as_guest_messaged`, `leave_guest`), which hides the turn
-    /// from `lan_acting`: crash teardown keeps their last saved file (`keep_interrupted_players`).
+    /// Guests whose turn a panic inside its swap left open inside another turn: that turn's
+    /// restore forgets them while their record is still displaced (`leave_guest`), and crash
+    /// teardown keeps their last saved file (`keep_interrupted_players`).
     /// Cleared as each server tick starts: a panic something caught leaves a game that carried on.
     lan_interrupted_turns: Vec<u32>,
     /// Crash teardown left the integrated server's owner unplaced, or lost the hub: the save keeps
     /// the owner's player file, stats and advancements as last saved (`save_game_metadata`).
     keep_owner_files: bool,
+    /// The integrated tick loop failed and began its crash stop (`stop_after_crash`): the stop
+    /// the server's lifecycle runs after it is a crash's too, even if that one unwound.
+    tick_loop_crashed: bool,
+    /// Inside a server's stop: where each player is in its player phase (`StopSave`; a player
+    /// not here is unsaved). The stop's fallback skips the saved, and the world's save after
+    /// them writes no player file.
+    stop_players: Option<HashMap<u128, lan::StopSave>>,
+    /// Inside a server's stop: the players whose ender pearls the stop already took out of the
+    /// world into their record. A retry or the fallback writes those, and doesn't take again.
+    stop_pearls_taken: std::collections::HashSet<u128>,
     /// Live attachments and original snapshots retained during player replacement.
     player_state: original_player::PlayerState,
     /// The block the acting player is breaking (`break_block`): its destroy
@@ -2851,6 +2913,23 @@ impl Game<'_> {
         &mut self,
         f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
     ) -> R {
+        self.with_level_players(true, f)
+    }
+    /// [`with_level`](Self::with_level) for a question about the level alone (the weather, a biome, the
+    /// blocks) that reads no entity and writes nothing: the guests of the level are not listed (their boxes,
+    /// fire places, hooks and open menus stay empty). The rain check of every player each tick asked through
+    /// `with_level`, which walked every guest several times for each player.
+    pub(super) fn with_level_alone<R>(
+        &mut self,
+        f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
+    ) -> R {
+        self.with_level_players(false, f)
+    }
+    fn with_level_players<R>(
+        &mut self,
+        players: bool,
+        f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
+    ) -> R {
         self.ensure_stateful_entity_table();
         let darken = self.sky_darken();
         let (rain, thunder) = self.weather_levels(1.0);
@@ -2904,11 +2983,13 @@ impl Game<'_> {
                 (b.min_position().components(), b.max_position().components())
             })
             .collect();
-        let guest_boxes = self.lan_block_trigger_boxes();
-        let building_player_boxes = self
-            .lan_acting
-            .is_some()
-            .then(|| self.lan_building_boxes.boxes(self.dim));
+        let guest_boxes = if players {
+            self.lan_block_trigger_boxes()
+        } else {
+            Default::default()
+        };
+        let building_player_boxes =
+            (players && self.lan_acting.is_some()).then(|| self.lan_building_boxes.boxes(self.dim));
         let dimension = self.dim.level();
         let rules = self.level_rules();
         let fire_players: Vec<[f64; 3]> = self
@@ -2916,7 +2997,7 @@ impl Game<'_> {
             .iter()
             .filter(|_| !spectator)
             .map(|p| [p.position.x, p.position.y, p.position.z])
-            .chain(self.lan.iter().flat_map(|h| {
+            .chain(self.lan.iter().filter(|_| players).flat_map(|h| {
                 h.hub
                     .guests
                     .simulation_iter()
@@ -2929,7 +3010,9 @@ impl Game<'_> {
             .iter()
             .map(|h| (h.bounds(), h.applies_block_effects()))
             .collect();
-        self.lan_hook_triggers(&mut trigger_hooks);
+        if players {
+            self.lan_hook_triggers(&mut trigger_hooks);
+        }
         // EntityType.LIGHTNING_BOLT: 0 x 0.
         let trigger_extras: Vec<Aabb> = self
             .bolts
@@ -2947,6 +3030,7 @@ impl Game<'_> {
         for key in self.container.into_iter().filter(|_| !spectator).chain(
             self.lan
                 .iter()
+                .filter(|_| players)
                 .flat_map(|h| {
                     h.hub
                         .guests
@@ -3031,6 +3115,7 @@ impl Game<'_> {
             pending: &mut self.pending,
             spill: &mut self.spill,
             tickets: self.tickets.levels(),
+            command_harness_scheduled_tick_range: self.command_harness_scheduled_tick_range,
             random_tick_sections: &mut self.random_tick_sections,
             lid_openers: &mut self.lid_openers,
             open_containers: &open_containers,
@@ -3056,6 +3141,40 @@ impl Game<'_> {
             self.flush_native_sounds();
         }
         result
+    }
+    /// [`with_level`](Self::with_level) for a callback that does something only at a block of `class`
+    /// (a bell's, a big dripleaf's or a target block's projectile hit: each answers `false` or `None` at
+    /// any other block, which is `R::default()`). The block is read first, and the level (with every
+    /// player of it listed, each time) is built only when the block is of that class. Where the call is
+    /// left out, what `with_level` does around its callback is done all the same: the stateful entity
+    /// table before, the spill and the queued particles and sounds after.
+    pub(super) fn with_level_at_class<R: Default>(
+        &mut self,
+        pos: [i32; 3],
+        class: horizon_world::level::classes::Class,
+        f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
+    ) -> R {
+        #[cfg(test)]
+        let build_always = BUILD_LEVEL_AT_ANY_BLOCK.get();
+        #[cfg(not(test))]
+        let build_always = false;
+        if !build_always {
+            let state = self.world.block(pos[0], pos[1], pos[2]);
+            if !self.res.behaviours().data(state).is(class) {
+                self.skip_level_call();
+                return R::default();
+            }
+        }
+        self.with_level(f)
+    }
+    /// What [`with_level`](Self::with_level) does besides building the level and running the callback.
+    fn skip_level_call(&mut self) {
+        self.ensure_stateful_entity_table();
+        self.flush_spill();
+        if self.lan.is_some() {
+            self.flush_lan_particles();
+            self.flush_native_sounds();
+        }
     }
     pub(super) fn native_block_ignite_allowed(
         &mut self,
@@ -5973,7 +6092,13 @@ impl Game<'_> {
             // and disables their per-section GPU cache. Shader packs still need
             // per-entity span marks, so they keep the callback path.
             let block_entities = out.len();
-            if has_pack {
+            // A Horizon pack naming block entities in `[[entity_materials]]` needs them marked one
+            // by one too (`mark_block_entity`), so they skip the GPU cache.
+            let marked = self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.native_block_entity_materials());
+            if has_pack || marked {
                 let section_revision = |pos| r.block_entity_section_revision(pos);
                 static_block_entity_stats = if let Some(shadow_only_at) = &shadow_only_at {
                     let visible = camera_list.into_iter().chain(shadow_only.iter().copied());
@@ -6134,6 +6259,8 @@ impl Game<'_> {
             let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
             let start = out.len();
             self.mark_motion(start, Self::MOTION_OBJECT | u64::from(f.id));
+            // Each its own run: the group's mark above reaches only the first.
+            self.mark_entity_material(start, "minecraft:falling_block", false);
             self.falling_model_vertices(f.state, f.start_pos, o, packed, &mut out);
             let tint = horizon_client::mobs::render::abgr(tint);
             for vertex in &mut out[start..] {
@@ -6289,6 +6416,8 @@ impl Game<'_> {
                         glint_uv: [0.0, 0.0],
                     });
                 }
+                // Each orb is a run of its own: the group's mark reaches only the first.
+                self.mark_entity_material(out.len() - 4, "minecraft:experience_orb", false);
                 self.lit_entity(out.len() - 4..out.len());
             }
         }
@@ -6432,12 +6561,24 @@ impl Game<'_> {
         let (eye, dir) = self.aim()?;
         let mut best: Option<(usize, f64, [f64; 3])> = None;
         let skipped = [self.riding, self.remote_camera_id()];
+        // Conservative rejection before computing pose/dims/bounds and ray-AABB intersection:
+        // every vanilla unscaled mob fits well within 16 blocks of `m.position`.
+        let cheap_limit = reach + 16.0;
         for (i, m) in self.mobs.iter().enumerate() {
             // ProjectileUtil.getEntityHitResult skips the mob the player rides (it shares
             // the root vehicle) and the camera entity the pick starts from. CAN_BE_PICKED
             // is isPickable, `!isRemoved` rather than alive (a health-0 fake player still
             // answers a click), and NO_SPECTATORS skips a player in spectator mode.
             if m.removed || m.extra.spectator || skipped.contains(&Some(m.id)) {
+                continue;
+            }
+            if m.extra.model_scale <= 1.0
+                && m.extra.size == 0
+                && m.size_answer.is_none()
+                && ((m.position.x - eye[0]).abs() > cheap_limit
+                    || (m.position.z - eye[2]).abs() > cheap_limit
+                    || (m.position.y - eye[1]).abs() > cheap_limit)
+            {
                 continue;
             }
             if let Some(t) = ray_box(eye, dir, reach, m.bounds())
@@ -6748,6 +6889,25 @@ impl Game<'_> {
         self.native_world_opened(dim);
         self.open_saved_portal_levels()
     }
+    /// The world's memory went back to the allocator with it, but mimalloc hands a heap's free
+    /// pages back only when that heap's own thread collects (`heap.c:191`: `mi_collect` collects
+    /// the calling thread's heap and no other's), and nothing asks a worker that is between jobs.
+    /// A quit to the title therefore kept the closed world's pages: measured on this machine,
+    /// +576 MB of committed memory over a fresh title, of which the heap census could name only
+    /// 2.4 MB — the pages were free and nobody's thread had looked at them.
+    ///
+    /// Asked at the close: every worker gives back what its own heap holds free within
+    /// `horizon_threads::RELEASE_POLL`, and this thread's forced collect frees the free spans of
+    /// the arenas and the segments the exited server thread left behind. Measured effect on the
+    /// same run: +449 MB instead of +576 (three runs each, spread under 5 MB).
+    ///
+    /// Asking again later, once the title is up, measured *worse* (+583 MB with a repeat every
+    /// three seconds, +593 with one repeat after ten): the forced collect on this thread pulls
+    /// the abandoned segments into its own heap, where they stop being reclaimable. One ask, at
+    /// the close, is both the cheaper and the better point.
+    fn give_back_memory_after_world_close(&mut self) {
+        horizon_threads::release_everywhere();
+    }
     fn finish_close_world(&mut self) -> Result<()> {
         self.ambience.clear(&mut self.audio);
         // updateLevelInEngines(null): every sound stops; the music manager
@@ -6761,7 +6921,7 @@ impl Game<'_> {
         // The save screen has finished every write before releasing storage.
         self.ui.dispatcher = Default::default();
         self.server_loot.set(None);
-        self.server_items = None;
+        self.set_server_items(None);
         self.session_lock = None;
         self.clear_world_parts();
         self.world_adopted = false;
@@ -6791,6 +6951,9 @@ impl Game<'_> {
         if let Some(r) = self.renderer.as_mut() {
             r.clear_sections(self.world.layout());
         }
+        horizon_client::lan::conn::forget_shared_frames();
+        horizon_client::structure_blocks::forget_loot_data();
+        horizon_client::vanillagen::forget_shared_data();
         // Clear sync data (registries, dialog tags) so dialogs don't leak
         // between worlds.
         lan::sync::forget_sync_data();
@@ -6802,6 +6965,7 @@ impl Game<'_> {
         title.skip_multiplayer_warning = self.settings.file.bool("skipMultiplayerWarning");
         self.show_title(title);
         self.capture(false);
+        self.give_back_memory_after_world_close();
         Ok(())
     }
     /// Let go of every entity of the level (saved first): the next world
@@ -8999,6 +9163,10 @@ impl Game<'_> {
             }
             _ => None,
         };
+        // A panorama looks from the camera entity's eye, also in a third-person view.
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| !title) {
+            renderer.set_cube_capture_eye(eye.map_or(camera, |e| e.0));
+        }
         self.view_frustum =
             self.world_view_frustum(camera, [fov_degrees, yaw, pitch], bob * spin, depth_far);
         // The world is jittered by the player's TAA or by a pack's `[frame] jitter`.
@@ -10356,12 +10524,8 @@ impl Game<'_> {
                                     Err(b)
                                         if !self.shared_default_acts(b, Some(input.as_str())) => {}
                                     Err(b) => self.mouse_mapping(b, pressed, Source::Keyboard)?,
-                                    Ok(k) if pressed => {
-                                        self.keys.insert(k);
-                                        self.key_pressed(k, k)?;
-                                    }
                                     Ok(k) => {
-                                        self.keys.remove(&k);
+                                        self.mapped_key(k, pressed, false, k, Source::Keyboard)?;
                                     }
                                 }
                             }
@@ -10978,6 +11142,7 @@ impl Game<'_> {
                     }
                     self.clock.end_frame(self.pause);
                     self.poll_screenshot_writes();
+                    self.poll_panorama();
                     let mut consumed = !self.ui.screenshot_messages.is_empty();
                     let finished = self
                         .renderer
@@ -11250,6 +11415,7 @@ impl<'a> Game<'a> {
             view_arrival: Default::default(),
             view_arriving: false,
             options,
+            command_harness_scheduled_tick_range: false,
             player: None,
             spawn: None,
             clock: FixedStep::default(),
@@ -11433,6 +11599,7 @@ impl<'a> Game<'a> {
             stand_states: Default::default(),
             mob_index: Default::default(),
             creatures: Default::default(),
+            arrow_columns: Default::default(),
             sculk: Default::default(),
             raiding: Default::default(),
             attack_ticks: 100,
@@ -11610,6 +11777,7 @@ impl<'a> Game<'a> {
             mount_menu: Default::default(),
             hook: Default::default(),
             remote_hooks: Vec::new(),
+            npc_hooks: Vec::new(),
             tridents: Default::default(),
             rockets: Default::default(),
             ominous_spawners: Default::default(),
@@ -11645,12 +11813,16 @@ impl<'a> Game<'a> {
             perf: Default::default(),
             pending_screenshot: None,
             screenshot_sequence: None,
+            panorama: None,
+            panorama_writing: Vec::new(),
+            panorama_tickets: Default::default(),
             export: None,
             native_export: native_export::NativeExport::default(),
             visual_offset: 0,
             pending_render_capture: None,
             pending_bench: None,
             flight: None,
+            control_camera: None,
             ui_wait: Default::default(),
             events: Default::default(),
             input_trace: Default::default(),
@@ -11779,6 +11951,9 @@ impl<'a> Game<'a> {
             lan_outer_ridings: Vec::new(),
             lan_interrupted_turns: Vec::new(),
             keep_owner_files: false,
+            tick_loop_crashed: false,
+            stop_players: None,
+            stop_pearls_taken: Default::default(),
             player_state: Default::default(),
             lan_break_pos: None,
             break_collect: None,
@@ -11806,6 +11981,7 @@ impl<'a> Game<'a> {
             world_tables: None,
             server_loot: Default::default(),
             server_items: None,
+            server_motion: None,
             cmds: Default::default(),
             reload_resources: Default::default(),
             ui: chat::UiState::new(),
@@ -12030,7 +12206,7 @@ pub(crate) fn run_with(
     if options.execution_role.is_client() {
         if unclean_start_recovery(&mut early_settings) {
             log::warn!(
-                "Detected unexpected shutdown during last game startup: resetting fullscreen mode"
+                "Detected unexpected shutdown during last game startup: resetting fullscreen mode and MSAA"
             );
         }
         early_settings.file.set(

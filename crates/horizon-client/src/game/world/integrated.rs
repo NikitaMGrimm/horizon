@@ -610,7 +610,12 @@ impl Game<'_> {
             &self.pack.additional_data,
         ));
         self.world_biomes_base = self.world_biomes.clone();
-        let (res, pack, settings) = (self.res.clone(), self.pack.clone(), self.settings.clone());
+        let (res, pack, settings, command_harness_scheduled_tick_range) = (
+            self.res.clone(),
+            self.pack.clone(),
+            self.settings.clone(),
+            self.command_harness_scheduled_tick_range,
+        );
         horizon_client::parallel::set_setting(settings.horizon.parallel_tick);
         let flags = Arc::new(Flags::default());
         flags
@@ -640,6 +645,7 @@ impl Game<'_> {
                 options,
                 settings,
                 launch,
+                command_harness_scheduled_tick_range,
                 server_flags.clone(),
                 server_tasks,
                 &ready_tx,
@@ -972,16 +978,20 @@ impl Game<'_> {
                     super::dedicated::panic_message(payload.as_ref())
                 );
             }
+            self.tick_loop_crashed = true;
             let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.stop_after_crash(&error)
             }));
             match stopped {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => log::error!("Horizon: crash shutdown: {e}"),
-                Err(payload) => log::error!(
-                    "Horizon: crash shutdown panicked: {}",
-                    super::dedicated::panic_message(payload.as_ref())
-                ),
+                Err(payload) => {
+                    log::error!(
+                        "Horizon: crash shutdown panicked: {}",
+                        super::dedicated::panic_message(payload.as_ref())
+                    );
+                    self.settle_interrupted_players();
+                }
             }
             return Err(error.into());
         }
@@ -1150,11 +1160,10 @@ impl Game<'_> {
         self.native_players_leaving();
         // IntegratedServer.stopServer: teardownPublishedState.
         self.stop_serving();
-        // PlayerList.removeAll: the owner and every guest leave the game.
-        if !crashed {
-            self.award_leave_game_to_all();
-            self.save_leaving_guests();
-        }
+        // PlayerList.removeAll: the owner and every guest leave the game, after a crash too,
+        // before the world's save (see `stop_dedicated`).
+        self.award_leave_game_to_all();
+        self.save_leaving_guests();
         if let Some(host) = self.lan.as_mut() {
             let conns: Vec<u32> = host.hub.guests.iter().map(|g| g.conn).collect();
             for conn in conns {
@@ -1254,17 +1263,18 @@ impl Game<'_> {
             let entered = theirs == back || self.enter_level(theirs).is_ok();
             if entered && let Some(swap) = self.enter_guest_in_dimension(conn, back) {
                 let command = command.strip_prefix('/').unwrap_or(command).to_owned();
-                let lines = self.as_console(|g| {
-                    g.chat_capture = Some(Vec::new());
-                    // A command a native mod registered goes to the mods
-                    // first, as the owner's own chat does (the console is
-                    // level 4, so every registered usage is allowed).
-                    if !g.perform_native_command(conn, 4, command.trim()) {
-                        g.run_command(&command);
-                    }
-                    g.chat_capture.take().unwrap_or_default()
+                let lines = self.in_entered_turn(swap, |game| {
+                    game.as_console(|g| {
+                        g.chat_capture = Some(Vec::new());
+                        // A command a native mod registered goes to the mods
+                        // first, as the owner's own chat does (the console is
+                        // level 4, so every registered usage is allowed).
+                        if !g.perform_native_command(conn, 4, command.trim()) {
+                            g.run_command(&command);
+                        }
+                        g.chat_capture.take().unwrap_or_default()
+                    })
                 });
-                self.leave_guest(swap);
                 if let Some(host) = self.lan.as_mut() {
                     host.hub.sync_all_effects();
                 }
@@ -1518,6 +1528,7 @@ fn serve(
     options: Options,
     settings: Settings,
     launch: Launch,
+    command_harness_scheduled_tick_range: bool,
     flags: Arc<Flags>,
     tasks: Receiver<Task>,
     ready: &Sender<Ready>,
@@ -1562,6 +1573,9 @@ fn serve(
             return Err(e);
         }
     };
+    // The command-parity radius is set on the window Game before integrated startup, but the
+    // server has its own Game on this thread. Carry the test-only scheduled-tick bound across.
+    server.command_harness_scheduled_tick_range = command_harness_scheduled_tick_range;
     server.run_integrated(launch, flags, tasks, ready, opening)
 }
 
@@ -1920,6 +1934,89 @@ pub(super) mod tests {
             assert_eq!(flags.published.load(Ordering::Relaxed), 0);
             assert!(game.session_lock.is_none());
             std::fs::remove_dir_all(&root).ok();
+        });
+    }
+
+    /// A server's run whose first integrated tick panics: the tick loop's own crash stop, then
+    /// the lifecycle's. Returns the run's result.
+    pub(in crate::game) fn run_a_failing_integrated_tick(
+        game: &mut crate::game::Game<'_>,
+    ) -> horizon_client::Result<()> {
+        let flags = Arc::new(Flags::default());
+        flags.fail_tick.store(true, Ordering::Relaxed);
+        let (_sender, tasks) = channel();
+        game.serving = Some(Serving {
+            flags: flags.clone(),
+            tasks,
+            owner: 1,
+            pending: None,
+            load: LoadPhase::default(),
+        });
+        game.run_server_lifecycle(false, |game, began| {
+            *began = true;
+            game.integrated_tick_loop(&flags)
+        })
+    }
+
+    /// A failed tick's own crash stop can unwind, here in a config listener: the stop the
+    /// lifecycle runs after it is a crash's too, which leaves the beds as they are.
+    #[test]
+    #[ignore = "daily"]
+    fn an_unwound_crash_stop_is_finished_as_a_crash() {
+        struct ConfigPanic;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for ConfigPanic {
+            fn register_configs(
+                &self,
+                _: mod_api::HostSide,
+                e: &mut mod_api::RegisterConfigsEvent<'_>,
+            ) {
+                e.configs.push(mod_api::Config::new(
+                    "crash",
+                    mod_api::ConfigKind::Server,
+                    "",
+                ));
+            }
+            fn config_unloading(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                _: &mut mod_api::ConfigUnloadingEvent<'_>,
+            ) {
+                panic!("config unloading listener");
+            }
+        }
+        let mods = vec![mod_api::ModEntry::new("crash", Box::new(ConfigPanic))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let root = tempfile::tempdir().unwrap();
+                game.world_root = root.path().to_path_buf();
+                game.save = Arc::new(horizon_client::save::SaveDir::new(
+                    root.path().to_path_buf(),
+                    horizon_client::save::LevelShape::OVERWORLD,
+                ));
+                game.session_lock =
+                    Some(horizon_client::save::SessionLock::acquire(root.path()).unwrap());
+                game.world_adopted = true;
+                game.native_configs_server_start(root.path(), false);
+                game.player_beds.push((Dim::Overworld, [0, 64, 0]));
+                let flags = Arc::new(Flags::default());
+                flags.fail_tick.store(true, Ordering::Relaxed);
+                let (_sender, tasks) = channel();
+                game.serving = Some(Serving {
+                    flags: flags.clone(),
+                    tasks,
+                    owner: 1,
+                    pending: None,
+                    load: LoadPhase::default(),
+                });
+                let result = game.run_server_lifecycle(false, |game, began| {
+                    *began = true;
+                    game.integrated_tick_loop(&flags)
+                });
+                assert!(result.is_err());
+                assert!(!game.world_adopted, "the stop finished");
+                assert_eq!(game.player_beds.len(), 1, "a crash's stop leaves the beds");
+            });
         });
     }
 

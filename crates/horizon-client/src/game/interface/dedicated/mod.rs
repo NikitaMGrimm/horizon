@@ -469,6 +469,46 @@ fn load_combat() -> bool {
     }
 }
 
+/// `server.toml`'s `[mod_http]` (docs/modding/src/how-to/world/http-requests.md): the hosts each mod may reach with
+/// `http_get`. None without the file or the section, and (with an error logged) when it is wrong: then no mod
+/// reaches anything.
+fn load_mod_http() -> horizon_server_files::mod_http::ModHttp {
+    use horizon_server_files::mod_http::ModHttp;
+    let Ok(text) = std::fs::read_to_string("server.toml") else {
+        return ModHttp::default();
+    };
+    let section = toml::from_str::<toml::Table>(&text)
+        .map_err(|e| e.to_string())
+        .and_then(|mut t| match t.remove("mod_http") {
+            Some(section) => section
+                .try_into::<ModHttp>()
+                .map_err(|e| format!("[mod_http]: {e}"))
+                .and_then(|rules| rules.check().map(|()| rules)),
+            None => Ok(ModHttp::default()),
+        });
+    match section {
+        Ok(rules) => {
+            for (id, rule) in &rules.0 {
+                log(
+                    "INFO",
+                    &format!(
+                        "mod {id} may reach {} host(s) with http_get (server.toml [mod_http.{id}])",
+                        rule.hosts.len()
+                    ),
+                );
+            }
+            rules
+        }
+        Err(e) => {
+            log(
+                "ERROR",
+                &format!("server.toml: {e}; no mod reaches the network"),
+            );
+            ModHttp::default()
+        }
+    }
+}
+
 /// `server.toml`'s `[entities]` (docs/server.md): `villager_lobotomize` and its check interval. Off without
 /// the file or the section, and (with an error logged) when the section is wrong.
 fn load_entities() {
@@ -1499,6 +1539,10 @@ impl Game<'_> {
                  turn on Velocity forwarding (forwarding.secret, docs/velocity-forwarding.md) or turn [transfer] off"
                 .into());
         }
+        let accept_older_clients = props
+            .raw
+            .get(horizon_client::lan::ACCEPT_OLDER_CLIENTS)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
         let net = NetConfig {
             bind: (!props.server_ip.is_empty())
                 .then(|| props.server_ip.parse().ok())
@@ -1542,11 +1586,10 @@ impl Game<'_> {
                 .raw
                 .get(horizon_client::lan::HORIZON_CLIENTS_ONLY)
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-            accept_older_clients: props
-                .raw
-                .get(horizon_client::lan::ACCEPT_OLDER_CLIENTS)
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-            older_clients_play: false,
+            accept_older_clients,
+            // The packets of every release from 1.20.5 to 26.2 are translated now, so a server that accepts
+            // older clients lets them play.
+            older_clients_play: accept_older_clients,
             lod_distance: horizon_client::lod_net::distance_property(
                 props.raw.get(horizon_client::lod_net::PROPERTY),
             ),
@@ -1620,6 +1663,7 @@ impl Game<'_> {
         self.set_pvp_legacy_rules(load_combat());
         self.read_runtime_level_cap(|key| props.raw.get(key));
         load_entities();
+        self.set_mod_http(load_mod_http());
         // Horizon's far ring (docs/hosting.md): server.toml's `max_view_distance`.
         let far = props
             .raw
@@ -1747,6 +1791,9 @@ impl Game<'_> {
         while !self.stop_now(&state) {
             self.server_tick_deadline = Some(next + self.clock.tick_duration());
             let tick_start = Instant::now();
+            // The parts of the tick outside `tick_server`, as top-level spans of a captured or slow tick
+            // (`server_prelude` with `server_console`, `server_after`; `tick_other` is the rest).
+            let stretch = horizon_client::server_perf::spans::Stretch::start();
             if let Some(watchdog) = &watchdog {
                 watchdog.tick_due(next, self.clock.tick_duration());
             }
@@ -1762,6 +1809,10 @@ impl Game<'_> {
                 crashed = Some(panic_message(payload.as_ref()));
                 break;
             }
+            let console_span = horizon_client::spans::Span {
+                depth: 1,
+                ..stretch.span("server_console")
+            };
             let players = self.lan.as_ref().map_or(0, |h| h.hub.online_count());
             // Vanilla reads pauseWhenEmptySeconds on every tick, so management changes take effect
             // without restarting the server.
@@ -1796,6 +1847,7 @@ impl Game<'_> {
             // MinecraftServer.tickServer: while paused only the connections run.
             // `MinecraftServer.runServer` catches what the tick throws, writes the crash
             // report and still stops the server (saves). A panic here does the same.
+            let prelude_span = stretch.span("server_prelude");
             let slow_ms = state.perf.slow_threshold_ms();
             let capturing = state.perf.capturing();
             let mut tick_detail = None;
@@ -1829,6 +1881,7 @@ impl Game<'_> {
                     break;
                 }
             }
+            let after = horizon_client::server_perf::spans::Stretch::start();
             if state.report.as_ref().is_some_and(report::Recording::done) {
                 self.finish_perf_capture(&mut state, StopReason::Normal);
             }
@@ -1850,9 +1903,17 @@ impl Game<'_> {
             }
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
             self.clock.record(tick_start.elapsed());
+            let whole = stretch.span("tick");
+            if let Some(detail) = tick_detail.as_mut() {
+                horizon_client::server_perf::spans::complete_tick(
+                    detail,
+                    whole,
+                    &[console_span, prelude_span, after.span("server_after")],
+                );
+            }
             state.perf.tick(
                 state.perf_epoch.elapsed().as_secs_f64(),
-                tick_start.elapsed().as_secs_f32() * 1000.0,
+                whole.ms,
                 tick_detail.take(),
                 || self.perf_world_counts(),
                 || self.wire_bytes(),
@@ -2306,10 +2367,10 @@ impl Game<'_> {
                 if super::chat_filter::MUTE_COMMANDS.contains(&command)
                     && self.lan.as_ref().is_some_and(|h| h.hub.chat_filter_on()) =>
             {
-                if let Some(mut host) = self.lan.take() {
-                    let words: Vec<&str> = [command].into_iter().chain(rest).collect();
-                    let replies = self.mute_command(&mut host, &words, "Server");
-                    self.lan = Some(host);
+                let words: Vec<&str> = [command].into_iter().chain(rest).collect();
+                let replies =
+                    self.with_lan_lifted(|game, host| game.mute_command(host, &words, "Server"));
+                if let Some(replies) = replies {
                     for reply in replies {
                         self.console_reply(reply.text());
                     }
@@ -2317,10 +2378,10 @@ impl Game<'_> {
             }
             // Horizon's temporary ban (game/administration/tempban.rs), as an operator's `/tempban`.
             command if super::tempban::TEMPBAN_COMMANDS.contains(&command) => {
-                if let Some(mut host) = self.lan.take() {
-                    let words: Vec<&str> = [command].into_iter().chain(rest).collect();
-                    let replies = self.tempban_command(&mut host, &words, "Server");
-                    self.lan = Some(host);
+                let words: Vec<&str> = [command].into_iter().chain(rest).collect();
+                let replies =
+                    self.with_lan_lifted(|game, host| game.tempban_command(host, &words, "Server"));
+                if let Some(replies) = replies {
                     for reply in replies {
                         self.console_reply(reply.text());
                     }
@@ -2696,11 +2757,12 @@ impl Game<'_> {
         log("INFO", "Stopping server");
         self.native_players_leaving();
         log("INFO", "Saving players");
-        // PlayerList.removeAll: each player's file, with the vehicle it
-        // alone rides, then its records.
-        if !crashed {
-            self.save_leaving_guests();
-        }
+        // PlayerList.removeAll: each player leaves (the leave stat) and is saved, their file
+        // with the vehicle they alone ride, then their records. A crash's too: the world is
+        // saved next, and no player after it, so what a player takes along is in exactly one
+        // of the two. A player the crash interrupted is unplaced and keeps their last file.
+        self.award_leave_game_to_all();
+        self.save_leaving_guests();
         if let Some(h) = self.lan.as_mut() {
             let conns: Vec<u32> = h.hub.guests.iter().map(|g| g.conn).collect();
             for conn in conns {
@@ -2722,17 +2784,82 @@ impl Game<'_> {
 
 /// `tools/test_dedicated_crash_save.py`'s fixture: with `HORIZON_CRASH_FIXTURE` naming `point`
 /// (`guest`: during a placed guest's turn, `hub`: in the network tick, with the hub out of the
-/// game and a player in),
-/// the tick panics there, to see what crash teardown keeps.
+/// game and a player in, `resume`: as the packets resume after a raw message, the hub out too,
+/// `leave`: as a guest's turn ends, before their state is back in their record),
+/// the tick panics there, once, as a crash does, to see what crash teardown keeps. `point*2`
+/// panics there again in the teardown: a double fault. With `HORIZON_CRASH_FIXTURE_AFTER`, only
+/// once that file exists.
 /// `armed` is asked only when the variable names `point`, so the tick pays one
 /// load of a `OnceLock` without it.
 pub(super) fn crash_fixture(point: &str, armed: impl FnOnce() -> bool) {
-    static FIXTURE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let fixture = FIXTURE.get_or_init(|| std::env::var("HORIZON_CRASH_FIXTURE").ok());
-    if fixture.as_deref() == Some(point) && armed() {
+    #[cfg(test)]
+    if TEST_CRASH_FIXTURE.with(|fixture| {
+        fixture
+            .get()
+            .is_some_and(|(name, n)| name == point && n > 0)
+    }) {
+        if armed() {
+            TEST_CRASH_FIXTURE.with(|fixture| {
+                fixture.set(fixture.get().map(|(name, n)| (name, n - 1)));
+            });
+            panic!("crash fixture at {point}");
+        }
+        return;
+    }
+    #[cfg(test)]
+    {
+        let mut any = TEST_CRASH_FIXTURE_ANY_THREAD.lock().unwrap();
+        if let Some((name, n)) = *any
+            && name == point
+            && n > 0
+        {
+            if armed() {
+                *any = Some((name, n - 1));
+                drop(any);
+                panic!("crash fixture at {point}");
+            }
+            return;
+        }
+    }
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    type Fixture = (String, AtomicU32, Option<std::path::PathBuf>);
+    static FIXTURE: std::sync::OnceLock<Option<Fixture>> = std::sync::OnceLock::new();
+    let fixture = FIXTURE.get_or_init(|| {
+        let value = std::env::var("HORIZON_CRASH_FIXTURE").ok()?;
+        let (name, times) = value.split_once('*').unwrap_or((&value, "1"));
+        // Armed only once this file exists: a test changes what it checks first.
+        let after = std::env::var_os("HORIZON_CRASH_FIXTURE_AFTER").map(Into::into);
+        Some((
+            name.to_owned(),
+            AtomicU32::new(times.parse().unwrap_or(1)),
+            after,
+        ))
+    });
+    if let Some((name, left, after)) = fixture
+        && name == point
+        && after.as_ref().is_none_or(|file| file.exists())
+        && armed()
+        && left
+            .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+    {
         panic!("crash fixture at {point}");
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// `crash_fixture` for a test, on its own thread: the point and how many times it panics.
+    pub(in crate::game) static TEST_CRASH_FIXTURE: std::cell::Cell<Option<(&'static str, u32)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// `TEST_CRASH_FIXTURE` on every thread, the integrated server's too: only for a test that runs
+/// in a process of its own (`run_fresh_cases`).
+#[cfg(test)]
+pub(in crate::game) static TEST_CRASH_FIXTURE_ANY_THREAD: std::sync::Mutex<
+    Option<(&'static str, u32)>,
+> = std::sync::Mutex::new(None);
 
 /// The text of a panic payload (`panic!("..")` is a `&str`, a formatted one a `String`).
 pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
@@ -2762,6 +2889,7 @@ fn console_level(active: super::Dim) -> Option<super::Dim> {
 
 impl Game<'_> {
     pub(super) fn stop_after_crash(&mut self, message: &str) -> Result<()> {
+        self.stop_players.get_or_insert_default();
         // Single player's server thread (`integrated.rs`) has no console: it logs to the game's log.
         let integrated = self.serving.is_some();
         let warn = |message: &str| {
@@ -2785,11 +2913,16 @@ impl Game<'_> {
             return self.stop_integrated(true);
         }
         self.native_lifecycle.begin_close();
+        // The players leave and are saved before the world, as in `stop_dedicated`.
+        self.native_players_leaving();
+        self.award_leave_game_to_all();
+        self.save_leaving_guests();
         log("INFO", "Saving worlds");
         self.save_game()?;
         self.log_saved_levels();
         self.native_lifecycle_world_closed();
-        self.lan_close(false);
+        self.friends_lan_closed();
+        self.lan_disconnect(false);
         Err(format!("the server thread panicked: {message}").into())
     }
 }

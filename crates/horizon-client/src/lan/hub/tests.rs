@@ -6,10 +6,13 @@ mod collision_exclusion_tests;
 mod effect_meta_tests;
 #[path = "far_tests.rs"]
 mod far_tests;
+mod floating_kick_tests;
+mod glide_landing_tests;
 mod glide_motion_tests;
 mod gravity_floating_tests;
 mod ground_claim_tests;
 mod impulse_grace_tests;
+mod latency_tick_tests;
 mod live_player_limit_tests;
 mod main_hand_tests;
 mod may_fly_float_tests;
@@ -19,6 +22,7 @@ mod ordered_inbox_tests;
 mod pending_move_bound_tests;
 mod pending_move_scope_tests;
 mod pending_move_tests;
+mod player_override_respawn_tests;
 mod pong_tests;
 mod skin_outer_layer_tests;
 mod sound_tests;
@@ -1513,7 +1517,7 @@ fn equipment_is_converted_again_only_when_a_stack_changes() {
     let mut component_stack = ItemStack::new("minecraft:stone", 3);
     let mut data = crate::item_data::StackData::default();
     data.repair_cost = 7;
-    component_stack.extra = Some(Box::new(data));
+    component_stack.extra = Some(std::sync::Arc::new(data));
     hub.guests
         .update(0, |g| g.inventory[0] = Some(component_stack.clone()));
     assert!(
@@ -1794,7 +1798,7 @@ fn a_new_chat_session_waits_behind_chat_the_mods_hold() {
             unsigned_content: None,
         }),
         bound: Box::new(play::ChatTypeBound {
-            chat_type: 0,
+            chat_type: play::ChatTypeHolder::Registry(0),
             name: horizon_core::nbt::Tag::String("Bob".into()),
             target: None,
         }),
@@ -3752,4 +3756,53 @@ fn a_moves_turn_still_counts_while_a_teleport_awaits() {
     assert_eq!(turned(&hub), (10.0, 20.0));
     assert!(hub.guests[0].awaiting_teleport.is_some());
     assert!(hub.guests[0].left_reason.is_empty());
+}
+
+/// `online_players_named` lists what `online_players` filtered by name lists, in the same order, for every name in
+/// any case, with the players not placed and the fake players left out, and for names nobody has.
+#[test]
+fn online_players_named_is_online_players_filtered_by_name() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| g.placed = true);
+    let rows = [
+        // name, placed, fake
+        ("alice", true, false),
+        ("BOB", true, false),
+        ("Carol", false, false),
+        ("carol", true, false),
+        ("Dave", true, true),
+        ("Alice", true, false),
+        ("bob", true, false),
+    ];
+    for (n, (name, placed, fake)) in rows.into_iter().enumerate() {
+        let conn = n as u32 + 2;
+        let (mut other, _rx) = hub_with_a_guest();
+        let mut guest = other.guests.remove(0);
+        guest.conn = conn;
+        guest.uuid = u128::from(conn);
+        guest.entity_id = conn as i32;
+        guest.name = name.into();
+        guest.placed = placed;
+        if fake {
+            guest.kind = super::super::guest::GuestKind::Fake;
+        }
+        hub.guests.push(guest);
+    }
+    for name in [
+        "bob", "BOB", "Bob", "alice", "ALICE", "carol", "dave", "nobody", "",
+    ] {
+        let named: Vec<u32> = hub.online_players_named(name).map(|g| g.conn).collect();
+        let walked: Vec<u32> = hub
+            .online_players()
+            .filter(|g| g.name.eq_ignore_ascii_case(name))
+            .map(|g| g.conn)
+            .collect();
+        assert_eq!(named, walked, "{name}");
+    }
+    let conns =
+        |name: &str| -> Vec<u32> { hub.online_players_named(name).map(|g| g.conn).collect() };
+    assert_eq!(conns("bob"), [1, 3, 8]);
+    assert_eq!(conns("alice"), [2, 7]);
+    assert_eq!(conns("carol"), [5]);
+    assert!(conns("dave").is_empty());
 }

@@ -53,7 +53,8 @@ impl Game<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.server_items = self.server_items(&registries);
+        let items = self.server_items(&registries);
+        self.set_server_items(items);
         if let Some(r) = self.remote.as_mut() {
             r.enchantments = enchantments;
             let bits = ceil_log2(biomes.len());
@@ -298,7 +299,7 @@ impl Game<'_> {
         self.streaming.forget_columns(&mut self.world, gone);
         if keep_terrain && let Some(lod) = &mut self.lod {
             for chunk in &freed {
-                lod.observe(chunk.clone(), self.res.facts());
+                lod.observe(chunk, self.res.facts());
             }
         }
         if let Some(renderer) = self.renderer.as_mut() {
