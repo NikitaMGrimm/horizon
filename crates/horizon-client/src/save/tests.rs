@@ -1159,6 +1159,10 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
         panic!("no WORLD_SURFACE");
     };
     assert_eq!(surface[0] & 0xfff, 2065);
+    // 26.3's chunk shape under 26.3's DataVersion until 26.4's format is ported (#21350).
+    assert_eq!(number(saved.tag.get("DataVersion")), Some(5023));
+    assert!(saved.tag.get("Status").is_some() && saved.tag.get("status").is_none());
+    assert!(sections.iter().all(|s| s.get("biomes").is_some() && s.get("noise_biomes").is_none()));
     let back = decode_with(
         &saved,
         assets.registry,
@@ -1918,17 +1922,42 @@ fn older_worlds_are_upgraded_on_opening() {
         super::write_dat(&dir.join("level.dat"), level(old)).unwrap();
         assert!(super::needs_world_upgrade(&dir));
         super::upgrade_older_world(&dir).unwrap();
-        assert_eq!(version(&dir), Some(i64::from(super::DATA_VERSION)));
+        assert_eq!(version(&dir), Some(i64::from(super::WORLD_DATA_VERSION)));
         assert!(!super::needs_world_upgrade(&dir));
     }
     // 1.21.1: upgraded to the current version.
     super::write_dat(&dir.join("level.dat"), level(3955)).unwrap();
     assert!(super::needs_world_upgrade(&dir));
     super::upgrade_older_world(&dir).unwrap();
-    assert_eq!(version(&dir), Some(i64::from(super::DATA_VERSION)));
+    assert_eq!(version(&dir), Some(i64::from(super::WORLD_DATA_VERSION)));
     assert!(!super::needs_world_upgrade(&dir));
     super::upgrade_older_world(&dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+/// Until 26.4's world format is ported (#21350), Horizon saves 26.3's DataVersion, opens 26.3
+/// worlds as they are and refuses a world vanilla 26.4 saved with a message instead of misreading it.
+#[test]
+fn worlds_stay_at_26_3s_data_version_and_26_4_worlds_are_refused() {
+    assert_eq!(super::WORLD_DATA_VERSION, 5023);
+    let dir = tempfile::tempdir().unwrap();
+    let mut level = super::Level::default();
+    level.write(dir.path()).unwrap();
+    let data = super::read_dat(&dir.path().join("level.dat")).unwrap();
+    let data = data.get("Data").unwrap();
+    assert_eq!(super::number(data.get("DataVersion")), Some(5023));
+    assert_eq!(
+        super::number(data.get("Version").and_then(|v| v.get("Id"))),
+        Some(5023)
+    );
+    assert!(!super::needs_world_upgrade(dir.path()));
+    super::upgrade_older_world(dir.path()).unwrap();
+    let level = |v: i32| Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(v))]))]);
+    super::write_dat(&dir.path().join("level.dat"), level(5136)).unwrap();
+    let refused = super::upgrade_older_world(dir.path()).unwrap_err().to_string();
+    assert!(refused.contains("26.4's world format"), "{refused}");
+    let after = super::read_dat(&dir.path().join("level.dat"))
+        .and_then(|r| super::number(r.get("Data")?.get("DataVersion")));
+    assert_eq!(after, Some(5136));
 }
 #[test]
 fn region_files_kept_open_stay_under_vanillas_cache_size() {
@@ -4664,7 +4693,7 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
     let chunk = save.raw_chunk(0, 0).expect("the chunk reads");
     assert_eq!(
         number(chunk.tag.get("DataVersion")),
-        Some(i64::from(DATA_VERSION))
+        Some(i64::from(WORLD_DATA_VERSION))
     );
     let Some(Tag::List(sections)) = chunk.tag.get("sections") else {
         panic!("no sections: {:?}", chunk.tag);
@@ -4754,7 +4783,7 @@ fn old_chunks_are_found_in_the_saved_records_and_old_poi_upgrade() {
     let current = Record::Tag(Arc::new(NamedTag {
         name: "".into(),
         tag: Tag::compound([
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ("xPos", Tag::Int(1)),
             ("zPos", Tag::Int(0)),
             ("yPos", Tag::Int(0)),
@@ -4792,7 +4821,7 @@ fn old_chunks_are_found_in_the_saved_records_and_old_poi_upgrade() {
     assert!(poi.tag.get("Sections").and_then(|s| s.get("0")).is_some());
     assert_eq!(
         number(poi.tag.get("DataVersion")),
-        Some(i64::from(DATA_VERSION))
+        Some(i64::from(WORLD_DATA_VERSION))
     );
     let _ = std::fs::remove_dir_all(&world);
 }
@@ -4984,14 +5013,14 @@ fn far_terrain_reads_and_keeps_bobby_chunks() {
     let region = bobby.join("r.-1.0.mca");
     let mut file = RegionFile::open_writable(&region, true).unwrap();
     let record = ChunkRecord::from_nbt(
-        &chunk(DATA_VERSION),
+        &chunk(WORLD_DATA_VERSION),
         Compression::Zlib,
         0,
         Limits::default(),
     );
     file.write(ChunkPos::new(-2, 5), &record.unwrap()).unwrap();
     let record = ChunkRecord::from_nbt(
-        &chunk(DATA_VERSION - 1),
+        &chunk(WORLD_DATA_VERSION - 1),
         Compression::Zlib,
         0,
         Limits::default(),

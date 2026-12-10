@@ -194,7 +194,7 @@ pub(super) fn write_random_sequences(world_root: &std::path::Path, data: &mut Ra
         ("data", data),
         (
             "DataVersion",
-            horizon_core::nbt::Tag::Int(horizon_world::DATA_VERSION),
+            horizon_core::nbt::Tag::Int(horizon_world::WORLD_DATA_VERSION),
         ),
     ]);
     if let Err(e) = horizon_client::save::write_dat(&random_sequences_file(world_root), tag) {

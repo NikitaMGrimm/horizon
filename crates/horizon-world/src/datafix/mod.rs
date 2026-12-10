@@ -40,8 +40,9 @@ pub use single::{
 };
 pub use tables::{available as tables_available, set_resources};
 
-/// The DataVersion of the game.
-pub const CURRENT: i32 = crate::DATA_VERSION;
+/// The DataVersion saved data is upgraded to: the world's, which stays at 26.3's until the
+/// 26.4 world format is ported (#21350).
+pub const CURRENT: i32 = crate::WORLD_DATA_VERSION;
 /// Data saved before this DataVersion needs fixes that are not ported. Every
 /// server fix is, down to the saves of 1.8, which have no DataVersion (read as -1).
 pub const OLDEST_SUPPORTED: i32 = -1;

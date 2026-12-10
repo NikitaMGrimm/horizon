@@ -14,7 +14,7 @@ fn write_newer(f: &Fixture, folder: &str) {
             "Data",
             Tag::compound([
                 ("LevelName", Tag::String(folder.into())),
-                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
                 (
                     "Version",
                     Tag::compound([

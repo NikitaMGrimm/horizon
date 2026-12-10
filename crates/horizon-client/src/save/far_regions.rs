@@ -153,7 +153,7 @@ mod tests {
         Record::Tag(Arc::new(NamedTag {
             name: "".into(),
             tag: Tag::compound([
-                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
                 ("xPos", Tag::Int(x)),
                 ("zPos", Tag::Int(z)),
                 ("version", Tag::Int(version)),

@@ -759,7 +759,7 @@ impl Game<'_> {
             &self.schedule_path(),
             Tag::compound([
                 ("data", Tag::compound([("events", Tag::List(list))])),
-                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
             ]),
         );
     }

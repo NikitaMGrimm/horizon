@@ -1814,7 +1814,7 @@ impl Game<'_> {
             "advancements",
             &guest
                 .advancements
-                .to_json(&self.adv.tree, horizon_world::DATA_VERSION),
+                .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION),
         )?;
         if let Some(play) = host.play.get(&guest.conn) {
             write("stats", &play.stats.to_json())?;
