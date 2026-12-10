@@ -255,7 +255,7 @@ the wire to Minecraft servers: which players use Horizon comes from the cosmetic
 same cached `/v1/worn` answers as what they wear (no request of its own, nothing per frame).
 
 - **Who is reported**: a player whose game said "I play Horizon" lately. While *Show me as
-  Horizon* is on, the game signs in (Mojang's `join`, as for *My cosmetics*) and sends
+  Horizon* is on, the game signs in with the v2 challenge (Mojang's `join`, as for *My cosmetics*) and sends
   `POST /v1/presence {"listed": true}` at start, then every hour (`account::PRESENCE_EVERY`); the
   service reports them for 3 hours after the last time (`COSMETICS_PRESENCE_WINDOW`). Off, the game
   sends `{"listed": false}` and the service forgets them at once: it never reports them again until
@@ -396,8 +396,8 @@ owns, its purchase history, what each slot wears and whether other players see i
 on the website: the launcher's Shop tab starts the checkout and opens https://playhorizon.dev/shop/pay
 in the browser; no card is ever typed into the launcher.
 
-- **Who the player is**: the service hands out a one-time server id (`POST /v1/auth/start`), the
-  launcher tells Mojang's session server that the account joins it
+- **Who the player is**: the service hands out a one-time challenge (`POST /v1/auth/start`), the
+  launcher derives the v2 value and tells Mojang's session server that the account joins it
   (`account::session::join_server`, the call a client makes before joining an online-mode server),
   and the service asks Mojang (`hasJoined`) before it answers `POST /v1/auth/finish` with a
   session of its own. The Minecraft token goes to Mojang only; the service never sees it.
