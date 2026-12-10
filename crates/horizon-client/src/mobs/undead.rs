@@ -423,8 +423,8 @@ fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let xd = t.position.x - m.position.x;
     let zd = t.position.z - m.position.z;
     // target.getY(0.3333333333333333).
-    let aim_y =
-        t.position.y + (t.bounds.max_position().y - t.bounds.min_position().y) * 0.333_333_333_333_333_3;
+    let aim_y = t.position.y
+        + (t.bounds.max_position().y - t.bounds.min_position().y) * 0.333_333_333_333_333_3;
     // Projectile.getTrajectoryCorrectionFactor: 0.03 gravity * 4.
     let yd = aim_y - start.y + (xd * xd + zd * zd).sqrt() * 0.12;
     let mut ball = crate::items::ItemStack::new("minecraft:ice_ball", 1);

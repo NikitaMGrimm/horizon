@@ -18,9 +18,10 @@ pub fn apply_connection_options(
     response: &[u8],
 ) -> Result<()> {
     let compression = if options & OPTION_COMPRESSION != 0 {
-        Some(pending_compression.ok_or_else(|| {
-            crate::Error::new("compression was enabled without a threshold")
-        })?)
+        Some(
+            pending_compression
+                .ok_or_else(|| crate::Error::new("compression was enabled without a threshold"))?,
+        )
     } else {
         None
     };
