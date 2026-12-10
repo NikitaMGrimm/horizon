@@ -881,14 +881,6 @@ impl PlayerMotion {
             .map_err(attribute_error)?;
         Ok(())
     }
-    /// `Entity.isPassenger`: this body rides a vehicle.
-    pub fn is_passenger(&self) -> bool {
-        self.is_passenger
-    }
-    /// `Entity.isSprinting`: the sprint flag (shared flag 3).
-    pub fn is_sprinting(&self) -> bool {
-        self.sprinting
-    }
     pub fn set_sprinting(&mut self, sprinting: bool) -> Result<()> {
         self.sprinting = sprinting;
         self.set_sprint_modifier(sprinting)

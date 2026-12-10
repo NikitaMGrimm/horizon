@@ -107,13 +107,11 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
         );
         Ok(speed)
     }
-    /// `Player.getFlyingSpeed`: the ability speed, doubled while sprinting,
-    /// when flying and not riding; otherwise 0.026 while sprinting and 0.02 on
-    /// foot.
     fn flying_speed(&mut self) -> Result<f32> {
-        let mut speed = if self.player.flying && !self.player.is_passenger() {
-            self.player.flying_speed * if self.player.is_sprinting() { 2.0 } else { 1.0 }
-        } else if self.player.is_sprinting() {
+        let mut speed = if self.player.flying {
+            // Player.getFlyingSpeed: abilities speed, doubled when sprinting.
+            self.player.flying_speed * if self.player.sprinting { 2.0 } else { 1.0 }
+        } else if self.player.sprinting {
             0.025999999
         } else {
             0.02
