@@ -5524,7 +5524,7 @@ impl Level {
             (
                 "Version",
                 Tag::compound([
-                    ("Name", string(VERSION_NAME)),
+                    ("Name", string(horizon_world::WORLD_VERSION_NAME)),
                     ("Id", Tag::Int(WORLD_DATA_VERSION)),
                     ("Snapshot", Tag::Byte(0)),
                     ("Series", string("main")),
