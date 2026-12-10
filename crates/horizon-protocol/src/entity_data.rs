@@ -1049,7 +1049,10 @@ mod tests {
             for (pinned, expected) in [
                 (particle_type::DRAGON_BREATH, ParticleData::Scalar(1.0)),
                 (particle_type::EFFECT, ParticleData::ColorPower(-1, 1.0)),
-                (particle_type::INSTANT_EFFECT, ParticleData::ColorPower(-1, 1.0)),
+                (
+                    particle_type::INSTANT_EFFECT,
+                    ParticleData::ColorPower(-1, 1.0),
+                ),
                 (particle_type::FLASH, ParticleData::Color(-1)),
             ] {
                 let mut w = Writer::new();
