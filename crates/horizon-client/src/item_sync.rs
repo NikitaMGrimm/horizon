@@ -1778,6 +1778,7 @@ mod tests {
             let mut w = Writer::new();
             w.f32(1.6);
             w.varint(id);
+            w.bool(true);
             w.varint(0);
             w.string("minecraft:entity.generic.eat");
             w.bool(false);
@@ -1799,6 +1800,7 @@ mod tests {
             let mut w = Writer::new();
             w.f32(1.6);
             w.varint(id);
+            w.bool(true);
             w.varint(0);
             w.string("minecraft:entity.generic.eat");
             w.bool(false);
@@ -1864,6 +1866,7 @@ mod tests {
         let mut r = horizon_protocol::buf::Writer::new();
         r.f32(1.6);
         r.varint(2); // Drink
+        r.bool(true); // a sound (26.4: optional)
         r.varint(1); // Registered sound holder (id 0 + 1)
         r.bool(true); // particles
         r.varint(2); // 2 effects
@@ -3255,8 +3258,8 @@ mod tests {
     fn a_painting_keeps_its_variant_across_the_wire() {
         use horizon_protocol::buf::{Codec, Reader, Writer};
         use horizon_protocol::item::Slot;
-        let mut components = vec![String::new(); 110];
-        components[109] = "minecraft:painting/variant".into();
+        let mut components = vec![String::new(); 111];
+        components[110] = "minecraft:painting/variant".into();
         let items = ["minecraft:air", "minecraft:painting"];
         let builtin = Builtin {
             registries: [
@@ -3281,8 +3284,8 @@ mod tests {
             ..Default::default()
         };
         // ItemStack.OPTIONAL_STREAM_CODEC: count 1, the painting, one added
-        // component (109: the reference to kebab, its id plus one), none removed.
-        let vanilla = [1u8, 1, 1, 0, 109, 2];
+        // component (110: the reference to kebab, its id plus one), none removed.
+        let vanilla = [1u8, 1, 1, 0, 110, 2];
         let stack = Slot::read(&mut Reader::new(&vanilla)).unwrap().unwrap();
         let back = from_network(&stack, &builtin, &dynamic);
         let variant = |s: &ItemStack| {
@@ -3407,9 +3410,9 @@ mod tests {
     fn a_signs_text_crosses_the_wire() {
         use horizon_protocol::buf::{Reader, Writer};
         use horizon_protocol::item::Slot;
-        let mut components = vec![String::new(); 120];
-        components[118] = "minecraft:sign_text_front".into();
-        components[119] = "minecraft:sign_text_back".into();
+        let mut components = vec![String::new(); 121];
+        components[119] = "minecraft:sign_text_front".into();
+        components[120] = "minecraft:sign_text_back".into();
         let items = ["minecraft:air", "minecraft:oak_sign"];
         let builtin = Builtin {
             registries: [
