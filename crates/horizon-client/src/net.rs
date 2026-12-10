@@ -19,7 +19,7 @@ use horizon_protocol::{
     buf::Codec,
     connection::{ConnReader, Connection, Counters},
     crypto::{
-        KeyExchange, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, Side, generate_secret,
+        KeyExchange, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, generate_secret,
         offline_uuid, public_key_from_der, server_hash,
     },
     packets::{Empty, configuration as cfg, handshake, login, play},
@@ -1070,11 +1070,6 @@ fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersio
     ServerVersion::from_protocol(protocol).filter(|v| *v != ServerVersion::Current)
 }
 
-/// `Connection.exceptionCaught`: a read that timed out ends with
-/// `disconnect.timeout`, any other failure with `disconnect.genericReason`
-/// ("Internal Exception: ...") and the exception kept for its report
-/// (`ClientCommonPacketListenerImpl.createDisconnectionInfo`); a stream the server closed ends
-/// with `disconnect.endOfStream` (`Connection.channelInactive`).
 /// `ClientHandshakePacketListenerImpl.applyConnectionOptions`: each option bit
 /// applies inbound, then the acknowledgement goes out, then the outbound half.
 /// `ApplyOptions` and `LoginFinished` both use it.
@@ -1082,7 +1077,7 @@ fn apply_connection_options(
     c: &mut Connection,
     options: u8,
     pending_compression: &Option<i32>,
-    pending_keys: &mut Option<(SessionKeys, [u8; 32])>,
+    pending_keys: &mut Option<SessionKeys>,
     response: &[u8],
     lang: &Language,
 ) -> Result<(), Reason> {
@@ -1091,17 +1086,21 @@ fn apply_connection_options(
     } else {
         None
     };
-    horizon_protocol::login_server::apply_connection_options(
+    horizon_protocol::login_client::apply_connection_options(
         c,
         options,
         *pending_compression,
-        keys.as_ref().map(|(keys, digest)| (keys, digest)),
-        Side::B,
+        keys.as_ref(),
         response,
     )
     .map_err(|e| connection_lost(e, lang))
 }
 
+/// `Connection.exceptionCaught`: a read that timed out ends with
+/// `disconnect.timeout`, any other failure with `disconnect.genericReason`
+/// ("Internal Exception: ...") and the exception kept for its report
+/// (`ClientCommonPacketListenerImpl.createDisconnectionInfo`); a stream the server closed ends
+/// with `disconnect.endOfStream` (`Connection.channelInactive`).
 fn connection_lost(e: horizon_protocol::Error, lang: &Language) -> Reason {
     if e.is_timed_out() {
         Reason::plain(tr(lang, "disconnect.timeout"))
@@ -1227,7 +1226,7 @@ fn run(
     .map_err(e)?;
     let adapted = c.older_server();
     let mut pending_compression: Option<i32> = None;
-    let mut pending_keys: Option<(SessionKeys, [u8; 32])> = None;
+    let mut pending_keys: Option<SessionKeys> = None;
     let profile = loop {
         let (id, payload) = c.recv().map_err(e)?;
         // Disconnect, CustomQuery and CookieRequest have the same layout in
@@ -1269,22 +1268,21 @@ fn run(
                 _ => {}
             }
         }
-        if adapted.is_some() {
-            // An older server's login: the pre-26.4 RSA key exchange, compression packet and
-            // login finished, decoded from its own layout (the adapter only renumbers ids).
+        if let Some(version) = adapted {
+            // An older server's login: the pre-26.4 RSA key exchange and compression packet in its
+            // own layout, and the login finished in 26.3's (profile, then session id).
             use horizon_protocol::buf::{Codec, Reader, Writer};
             let mut r = Reader::new(&payload);
             match id {
                 horizon_protocol::ids::login::clientbound::KEY => {
                     status(send, &tr(lang, "connect.authorizing"));
-                    let server_id = r.string(20).map_err(e)?;
-                    let public_key = r.byte_array(r.remaining()).map_err(e)?;
-                    let challenge = r.byte_array(r.remaining()).map_err(e)?;
-                    let should_authenticate = if r.remaining() == 1 {
-                        r.bool().unwrap_or(true)
-                    } else {
-                        true
-                    };
+                    let horizon_protocol::adapter::session::LegacyHello {
+                        server_id,
+                        public_key,
+                        challenge,
+                        should_authenticate,
+                    } = horizon_protocol::adapter::session::LegacyHello::read(version, &payload)
+                        .map_err(e)?;
                     let key = RsaPublicKey::from_der(&public_key)
                         .map_err(|err| Reason::plain(format!("Protocol error: {err}")))?;
                     let secret = generate_secret().map_err(e)?;
@@ -1400,7 +1398,7 @@ fn run(
                     .encode(),
                 )
                 .map_err(e)?;
-                pending_keys = Some((keys, digest));
+                pending_keys = Some(keys);
             }
             // ClientboundApplyOptionsPacket: the server switches encryption on at a packet boundary.
             login::Clientbound::ApplyOptions(p) => {
@@ -4386,7 +4384,7 @@ mod tests {
                     login::Serverbound::OptionsApplied(_)
                 ));
                 let (inbound, outbound) = session.stream_keys(horizon_protocol::crypto::Side::A);
-                let (server_to_client, client_to_server) = session.iv_pair(&reply.signature);
+                let (server_to_client, client_to_server) = session.iv_pair();
                 server.enable_encryption_keys(
                     (&inbound, &client_to_server),
                     (&outbound, &server_to_client),

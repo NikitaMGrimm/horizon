@@ -353,10 +353,36 @@ impl SkinPatch {
     }
 }
 impl Component {
+    /// The components that hold stacks, read here; every other one in [`Self::read_flat`]. This frame is on
+    /// every nesting level of a stack, and a debug build reserves room for every local of every arm, so the
+    /// long match stays off the recursion ([`MAX_NESTING`] levels must fit the network threads' stack).
     pub(crate) fn read(kind: i32, r: &mut Reader) -> Result<Self> {
         if kind == component::CONTAINER && ids::quirks().count_first_templates {
             return Ok(Self::Raw(read_legacy_container(r)?));
         }
+        if matches!(
+            kind,
+            component::CHARGED_PROJECTILES | component::BUNDLE_CONTENTS
+        ) {
+            let n = r.count(1024)?;
+            return Ok(Self::Stacks(
+                (0..n).map(|_| Template::read(r)).collect::<Result<_>>()?,
+            ));
+        }
+        // A block predicate's exact component matchers hold components, these among them.
+        if matches!(kind, component::CAN_PLACE_ON | component::CAN_BREAK) {
+            if let Some(bytes) = v1_21_5::read(kind, r)? {
+                return Ok(Self::Raw(bytes));
+            }
+            let start = r.position();
+            skip::component(kind, r)?;
+            return Ok(Self::Raw(r.since(start).to_vec()));
+        }
+        Self::read_flat(kind, r)
+    }
+
+    #[inline(never)]
+    fn read_flat(kind: i32, r: &mut Reader) -> Result<Self> {
         if kind == component::PROFILE && ids::quirks().optional_profile_fields {
             return read_optional_profile(r).map(Self::Profile);
         }
@@ -400,10 +426,6 @@ impl Component {
                     resolved: r.bool()?,
                 })
             }
-            CHARGED_PROJECTILES | BUNDLE_CONTENTS => {
-                let n = r.count(1024)?;
-                Self::Stacks((0..n).map(|_| Template::read(r)).collect::<Result<_>>()?)
-            }
             DYED_COLOR => Self::Int(r.i32()?),
             UNBREAKABLE | CREATIVE_SLOT_LOCK => Self::Unit,
             ENCHANTMENT_GLINT_OVERRIDE => Self::Bool(r.bool()?),
@@ -411,7 +433,6 @@ impl Component {
             CUSTOM_DATA => Self::Nbt(r.nbt()?),
             // `item_model` and `tooltip_style` (which names the style's
             // `tooltip/<path>_background` and `_frame` sprites): an `Identifier`.
-            // One arm: each arm adds to this recursive function's debug frame.
             ITEM_MODEL | TOOLTIP_STYLE => Self::Ident(r.string(32767)?),
             LORE => {
                 let n = r.count(256)?;
@@ -1029,6 +1050,26 @@ enum Older {
 /// `minecraft:brick` (26.4): an older pot's undecorated side.
 const BRICK: i32 = 1166;
 
+/// A newer server's four optional pot sides, rewritten with their items' pinned ids. Kept out of
+/// [`older_layout`]: that frame is on every nesting level of a stack, and a debug build reserves room for
+/// every local of every arm.
+#[inline(never)]
+fn pot_templates(r: &mut Reader, w: &mut Writer) -> Result<()> {
+    for _ in 0..4 {
+        let side = if r.bool()? {
+            Some(Template::read(r)?)
+        } else {
+            None
+        };
+        w.bool(side.is_some());
+        if let Some(side) = side {
+            let _pinned = ids::pinned();
+            Template::write(&side, w);
+        }
+    }
+    Ok(())
+}
+
 /// Reads the start of a component `kind` (a pinned id) whose layout changed since the version of the
 /// server whose packet is read on this thread ([`ids::quirks`]).
 fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
@@ -1087,18 +1128,7 @@ fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
                     }
                 }
             } else {
-                for _ in 0..4 {
-                    let side = if r.bool()? {
-                        Some(Template::read(r)?)
-                    } else {
-                        None
-                    };
-                    w.bool(side.is_some());
-                    if let Some(side) = side {
-                        let _pinned = ids::pinned();
-                        Template::write(&side, &mut w);
-                    }
-                }
+                pot_templates(r, &mut w)?;
             }
             Older::Rewritten(w.data)
         }

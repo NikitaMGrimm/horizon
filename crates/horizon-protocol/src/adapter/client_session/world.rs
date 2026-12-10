@@ -604,10 +604,11 @@ mod tests {
             data: Some(ParticleData::State(5543)),
         };
         assert_eq!(send(block.clone()), block);
-        // 44 is new in 26.3: it shows as its stand-in, 41.
+        // orange_poplar_leaves (45 in 26.4) is new in 26.3: it comes back as its stand-in,
+        // cherry_leaves (42 in 26.4).
         assert_eq!(
-            send(Particle { id: 44, data: None }),
-            Particle { id: 41, data: None }
+            send(Particle { id: 45, data: None }),
+            Particle { id: 42, data: None }
         );
     }
 
