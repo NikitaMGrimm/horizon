@@ -1698,6 +1698,10 @@ fn write_consumable(
             .get("animation")
             .map_or(Some("eat".to_owned()), tag_text)?,
     )?);
+    // 26.4's `Optional<Holder<SoundEvent>>`: always present here, since a saved
+    // form without one still means the generic eat sound (26.3's default)
+    // until the 26.4 datafix that writes it out is ported.
+    w.bool(true);
     match value.get("sound") {
         Some(sound) => write_sound(sound, ids, w)?,
         None => write_sound(&Tag::String("minecraft:entity.generic.eat".into()), ids, w)?,
@@ -2992,6 +2996,7 @@ mod tests {
         let mut w = horizon_protocol::buf::Writer::new();
         w.f32(3.2);
         w.varint(8);
+        w.bool(true);
         w.varint(301);
         w.bool(false);
         w.varint(1);
