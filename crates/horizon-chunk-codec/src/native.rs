@@ -243,8 +243,13 @@ impl ChunkCodec {
         } else {
             tail
         };
-        let block_ticks = tail.ticks(tables.blocks.0, false)?;
-        let fluid_ticks = tail.ticks(tables.fluids.0, true)?;
+        // SavedTick.filterTickListForChunk drops ticks outside the chunk.
+        let in_chunk =
+            |tick: &SavedTick| (tick.pos.x >> 4, tick.pos.z >> 4) == (header.x, header.z);
+        let mut block_ticks = tail.ticks(tables.blocks.0, false)?;
+        block_ticks.retain(in_chunk);
+        let mut fluid_ticks = tail.ticks(tables.fluids.0, true)?;
+        fluid_ticks.retain(in_chunk);
         let rest = tail.nbt()?;
         if rest.tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
             return Err(invalid("native chunk Minecraft data version mismatch"));
@@ -254,6 +259,10 @@ impl ChunkCodec {
             || rest.tag.get("yPos") != Some(&Tag::Int(context.shape.min_section()))
         {
             return Err(invalid("native rest NBT disagrees with the chunk position"));
+        }
+        if save::text(rest.tag.get("Status")).is_some_and(|s| s != "minecraft:full" && s != "full")
+        {
+            return Err(invalid("native rest NBT is not a full chunk"));
         }
         if strict {
             save::decode_rest_strict(&rest, &mut chunk, context)
