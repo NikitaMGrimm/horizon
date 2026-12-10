@@ -180,12 +180,6 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
         let (id, payload) = c.recv()?;
         seen.lock().unwrap().config.push((id, payload));
         if id == ids::configuration::serverbound::FINISH_CONFIGURATION {
-            // A second LoginAcknowledged reads as FinishConfiguration here: the
-            // client's brand and information must come first.
-            assert!(
-                seen.lock().unwrap().config.len() > 1,
-                "FinishConfiguration arrived before any configuration packet"
-            );
             break;
         }
     }
@@ -329,6 +323,15 @@ fn a_player_joins_chats_and_the_game_sees_who_they_are() {
     assert!(seen.config.iter().any(|(id, p)| *id
         == ids::configuration::serverbound::CLIENT_INFORMATION
         && p == &[1, 2, 3]));
+    // One acknowledgement only: a second LoginAcknowledged would reach the game as a
+    // FinishConfiguration before the client's information.
+    assert_eq!(
+        seen.config.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [
+            ids::configuration::serverbound::CLIENT_INFORMATION,
+            ids::configuration::serverbound::FINISH_CONFIGURATION
+        ]
+    );
     assert_eq!(seen.play.last().unwrap(), &(ECHO, b"hello".to_vec()));
     let _ = std::fs::remove_dir_all(&dir);
 }
