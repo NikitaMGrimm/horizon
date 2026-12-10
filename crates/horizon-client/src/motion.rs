@@ -1963,8 +1963,14 @@ impl MotionWorld<'_, '_, '_> {
             .damage
             .id("minecraft:freeze")
             .ok_or("missing freeze damage type")?;
+        // LivingEntity.aiStep: the freezing effect makes freeze damage 1.5.
+        let amount = if self.player.status.freezing {
+            1.5
+        } else {
+            1.0
+        };
         self.player.events.push(MotionEvent::Health(
-            crate::health::HealthEvent::FreezeDamage(1.0),
+            crate::health::HealthEvent::FreezeDamage(amount),
         ));
         let rules = self.scene.health_rules;
         self.player.hurt(
@@ -1978,11 +1984,7 @@ impl MotionWorld<'_, '_, '_> {
             self.health,
             rules,
             id,
-            if self.player.status.freezing {
-                1.5
-            } else {
-                1.0
-            },
+            amount,
         )?;
         Ok(())
     }

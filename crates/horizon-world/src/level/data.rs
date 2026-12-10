@@ -878,12 +878,15 @@ fn build_with_gameplay<G: GameplayStateSource>(
                 flags |= bit;
             }
         }
-        let fluid = exported_fluid(
-            int(2),
-            int(3) as u8,
-            row.get(4).and_then(Value::as_bool).unwrap_or(false),
-        )
-        .ok_or_else(|| fail("invalid exported fluid"))?;
+        // The fluid's 26.4 registry id, its amount and whether it falls: a source has the full amount
+        // and doesn't fall (FlowingFluid.isFalling).
+        let amount = int(3) as u8;
+        let falling = row.get(4).and_then(Value::as_bool).unwrap_or(false);
+        let fluid_kind = u8::try_from(int(2))
+            .ok()
+            .and_then(|id| FluidKind::from_registry_id(id, amount == 8 && !falling))
+            .ok_or_else(|| fail("invalid exported fluid"))?;
+        let fluid = FluidState::new(fluid_kind, amount, falling);
         let fluid = registry
             .state(BlockStateId(id as u32))
             .map(crate::fluid::mod_fluid_of_block)

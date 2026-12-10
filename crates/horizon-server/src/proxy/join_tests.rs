@@ -193,6 +193,19 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
     }
 }
 
+/// LoginAcknowledged, with the compression LoginFinished's options turn on applied around it as the
+/// client does.
+fn acknowledge(c: &mut Connection, options: u8, threshold: Option<i32>) {
+    super::wire::login_client::apply_connection_options(
+        c,
+        options,
+        threshold,
+        None,
+        &login::Serverbound::LoginAcknowledged(wire::Empty).encode(),
+    )
+    .unwrap();
+}
+
 /// A client's whole join through the proxy at `port`, up to the game's Login packet; the connection is kept.
 /// The player's end of login: LoginFinished names the connection options (26.4), which the
 /// client switches on around its LoginAcknowledged, as `login_client` does for a real client.
@@ -245,7 +258,19 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
         .encode(),
     )
     .unwrap();
-    finish_login(&mut c, Some(name));
+    let mut threshold = None;
+    let options = loop {
+        let (id, payload) = c.recv().unwrap();
+        match login::Clientbound::decode(id, &payload).unwrap() {
+            login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+            login::Clientbound::LoginFinished(done) => {
+                assert_eq!(done.profile.name, name);
+                break done.options;
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    acknowledge(&mut c, options, threshold);
     for (id, payload) in said {
         c.send(&body(*id, payload)).unwrap();
     }
@@ -527,7 +552,16 @@ impl Player {
             .encode(),
         )
         .unwrap();
-        finish_login(&mut c, None);
+        let mut threshold = None;
+        let options = loop {
+            let (id, payload) = c.recv().unwrap();
+            match login::Clientbound::decode(id, &payload).unwrap() {
+                login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+                login::Clientbound::LoginFinished(done) => break done.options,
+                other => panic!("{other:?}"),
+            }
+        };
+        acknowledge(&mut c, options, threshold);
         Self {
             c,
             state: Phase::Config,

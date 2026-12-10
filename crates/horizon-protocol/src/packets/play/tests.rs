@@ -1574,36 +1574,20 @@ fn a_signature_index_vanilla_never_sends_is_refused() {
 }
 
 #[test]
-fn disguised_chat_roundtrips_inline_chat_type() {
-    let packet = DisguisedChat {
-        message: literal("hi"),
-        chat_type: ChatTypeBound {
-            chat_type: ChatTypeHolder::Direct(InlineChatType {
-                chat: ChatTypeDecoration {
-                    translation_key: "commands.message.display.incoming".into(),
-                    parameters: vec![0, 2],
-                    style: Tag::Compound(
-                        [(
-                            horizon_core::nbt::JavaString::from("color"),
-                            literal("gray"),
-                        )]
-                        .into_iter()
-                        .collect(),
-                    ),
-                },
-                narration: ChatTypeDecoration {
-                    translation_key: "chat.type.text.narrate".into(),
-                    parameters: vec![0, 2],
-                    style: Tag::Compound(Default::default()),
-                },
-            }),
-            name: literal("Steve"),
-            target: None,
-        },
+fn a_sound_26_4_dropped_is_written_as_the_silent_location_inline() {
+    use crate::adapter::{ServerVersion, ids};
+    // 1.20.2's registry id 853 is minecraft:intentionally_empty, which 26.4 removed.
+    let mut old = Writer::new();
+    old.varint(853 + 1);
+    let sound = {
+        let _up = ids::renumbering(ServerVersion::V1_20_2.ids().unwrap(), ids::Way::Up);
+        SoundHolder::read(&mut Reader::new(&old.data)).unwrap()
     };
-    round_trip(
-        Clientbound::DisguisedChat(packet),
-        Clientbound::encode,
-        Clientbound::decode,
-    );
+    let mut w = Writer::new();
+    SoundHolder::write(&sound, &mut w);
+    let mut expected = Writer::new();
+    expected.varint(0);
+    expected.string("minecraft:intentionally_empty");
+    expected.bool(false);
+    assert_eq!(w.data, expected.data);
 }

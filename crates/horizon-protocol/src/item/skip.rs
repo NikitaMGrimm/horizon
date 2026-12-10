@@ -51,7 +51,7 @@ pub(super) fn component(kind: i32, r: &mut Reader) -> Result<()> {
         24 => {
             f32(r)?;
             varint(r)?;
-            if ids::active().is_some() {
+            if ids::reading_older() {
                 sound(r)?;
             } else {
                 optional(r, sound)?;
@@ -389,7 +389,7 @@ fn tool(r: &mut Reader) -> Result<()> {
 /// shearingSound. Releases through 26.3 wrote both sounds without the flag.
 fn equippable(r: &mut Reader) -> Result<()> {
     varint(r)?;
-    if ids::active().is_some() {
+    if ids::reading_older() {
         sound(r)?;
     } else {
         optional(r, sound)?;
@@ -398,7 +398,7 @@ fn equippable(r: &mut Reader) -> Result<()> {
     optional(r, ident)?;
     optional(r, holder_set)?;
     (0..5).try_for_each(|_| boolean(r))?;
-    if ids::active().is_some() {
+    if ids::reading_older() {
         sound(r)
     } else {
         optional(r, sound)
@@ -451,4 +451,23 @@ fn firework_explosion(r: &mut Reader) -> Result<()> {
     list(r, i32)?;
     boolean(r)?;
     boolean(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::ServerVersion;
+
+    #[test]
+    fn pinned_matchers_keep_the_optional_sound_while_an_older_client_is_written() {
+        // One exact matcher: consumable (24) in 26.4's Consumable.STREAM_CODEC, 1.6 s, eat, a present
+        // sound holder 0, particles on, no effects; then no partial predicates.
+        let pinned = [
+            0x01, 0x18, 0x3f, 0xcc, 0xcc, 0xcd, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00,
+        ];
+        let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), ids::Way::Down);
+        let mut r = Reader::new(&pinned);
+        component_matchers(&mut r).unwrap();
+        assert_eq!(r.remaining(), 0);
+    }
 }

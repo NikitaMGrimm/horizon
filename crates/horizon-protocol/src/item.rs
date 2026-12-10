@@ -696,13 +696,7 @@ impl Component {
     pub(crate) fn write(&self, kind: i32, w: &mut Writer) {
         match self {
             Self::Raw(bytes) => {
-                let legacy = if kind == component::CONTAINER
-                    && matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates)
-                {
-                    write_legacy_container(bytes).ok()
-                } else {
-                    v1_21_5::write(kind, bytes).or_else(|| v26_3::write(kind, bytes))
-                };
+                let legacy = raw_for_client(kind, bytes).ok().flatten();
                 w.bytes(legacy.as_deref().unwrap_or(bytes));
             }
             // Nothing renumbered (a 26.3 client): written as they are, as the enchantments below.
@@ -1416,11 +1410,33 @@ fn value_down(kind: i32, quirks: ids::Quirks, pinned: &[u8]) -> Result<Vec<u8>> 
 }
 
 /// A stack's components, without those an older client being written for lacks.
+/// A raw component's bytes for the client being written: `Ok(None)` when they
+/// go as they are, an error when the value has no form on its side.
+fn raw_for_client(kind: i32, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    if kind == component::CONTAINER
+        && matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.count_first_templates)
+    {
+        return Ok(write_legacy_container(bytes).ok());
+    }
+    if let Some(bytes) = v1_21_5::write(kind, bytes) {
+        return Ok(Some(bytes));
+    }
+    v26_3::write(kind, bytes).transpose()
+}
+
+/// Whether an added component can be written for the client: its id exists
+/// there, and a raw value converts (one that doesn't is left out of the patch).
+fn writable(kind: i32, c: &Component) -> bool {
+    ids::component(kind) >= 0
+        && !(matches!(ids::active(), Some((_, ids::Way::Down)))
+            && matches!(c, Component::Raw(bytes) if raw_for_client(kind, bytes).is_err()))
+}
+
 fn write_patch(s: &Stack, w: &mut Writer) {
     let has = |kind: i32| ids::component(kind) >= 0;
-    w.varint(s.added.iter().filter(|(k, _)| has(*k)).count() as i32);
+    w.varint(s.added.iter().filter(|(k, c)| writable(*k, c)).count() as i32);
     w.varint(s.removed.iter().filter(|k| has(**k)).count() as i32);
-    for (kind, c) in s.added.iter().filter(|(k, _)| has(*k)) {
+    for (kind, c) in s.added.iter().filter(|(k, c)| writable(*k, c)) {
         w.varint(ids::component(*kind));
         write_value(*kind, c, w);
     }
@@ -1532,7 +1548,7 @@ impl Codec<Option<Stack>> for DelimitedSlot {
             return;
         }
         let has = |kind: i32| ids::component(kind) >= 0;
-        let added: Vec<_> = s.added.iter().filter(|(k, _)| has(*k)).collect();
+        let added: Vec<_> = s.added.iter().filter(|(k, c)| writable(*k, c)).collect();
         let removed: Vec<_> = s.removed.iter().filter(|k| has(**k)).collect();
         w.varint(added.len() as i32);
         w.varint(removed.len() as i32);

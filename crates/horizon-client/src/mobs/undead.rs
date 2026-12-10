@@ -393,7 +393,8 @@ fn frostbite_should_ranged(m: &mut Mob, ranged: bool, cx: &mut Cx) -> bool {
     if d2 > 16.0 * 16.0 {
         return false;
     }
-    let threshold = if ranged { 9.0 } else { 25.0 };
+    // RangedZombie.shouldDoRangedAttack: MELEE_MODE_DISTANCE_SQR while the ranged goal runs.
+    let threshold = if m.ai.ranged { 9.0 } else { 25.0 };
     if d2 >= threshold {
         return true;
     }
@@ -419,14 +420,13 @@ fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let Some(t) = cx.w.target_info(who) else {
         return;
     };
-    let start = Vec3::new(m.position.x, m.eye_y() - 0.1, m.position.z);
+    let start = Vec3::new(m.position.x, m.eye_y() - f64::from(0.1_f32), m.position.z);
     let xd = t.position.x - m.position.x;
     let zd = t.position.z - m.position.z;
-    // target.getY(0.3333333333333333).
-    let aim_y = t.position.y
-        + (t.bounds.max_position().y - t.bounds.min_position().y) * 0.333_333_333_333_333_3;
+    // RangedZombie.performRangedAttack aims a third of the way up the target (`getY(1/3)`);
     // Projectile.getTrajectoryCorrectionFactor: 0.03 gravity * 4.
-    let yd = aim_y - start.y + (xd * xd + zd * zd).sqrt() * 0.12;
+    let third = (t.bounds.max_position().y - t.bounds.min_position().y) / 3.0;
+    let yd = t.position.y + third - start.y + (xd * xd + zd * zd).sqrt() * 0.12;
     let mut ball = crate::items::ItemStack::new("minecraft:ice_ball", 1);
     if m.extra.main_hand_id() == Some("minecraft:ice_ball")
         && let Some(g) = super::gear::gear(m)
@@ -443,13 +443,11 @@ fn frostbite_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
         ranged_attack_uncertainty(cx.w.difficulty.id),
     );
     cx.events.push(MobEvent::Projectile(p));
+    // RangedZombie.performRangedAttack: the pitch is drawn even for a silent mob; Entity.playSound
+    // plays at its feet.
     let pitch = 0.4 / (m.random.next_float() * 0.4 + 0.8);
-    cx.events.push(MobEvent::Sound(
-        "entity.frostbite.throw",
-        m.center(),
-        1.0,
-        pitch,
-    ));
+    cx.events
+        .extend(m.play_sound("entity.frostbite.throw", 1.0, pitch));
     m.swing_for_attack(false);
 }
 /// `RangedZombie.RangedZombieRangedAttackGoal`: the base goal, gated on
@@ -481,12 +479,12 @@ impl Goal for FrostbiteRangedAttack {
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         self.base.start(m, cx);
         m.ai.aggressive = true;
-        self.ranged = true;
+        m.ai.ranged = true;
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
         self.base.stop(m, cx);
         m.ai.aggressive = false;
-        self.ranged = false;
+        m.ai.ranged = false;
     }
     fn every_tick(&self) -> bool {
         self.base.every_tick()

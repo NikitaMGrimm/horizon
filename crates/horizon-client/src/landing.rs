@@ -73,13 +73,12 @@ pub fn load(root: &Path, properties: &MovementProperties<'_>) -> Result<BlockLan
             },
             "SlimeBlock" => FallDefinition::Slime,
             "PowderSnowBlock" => FallDefinition::PowderSnow,
-            "PointedDripstoneBlock" => FallDefinition::PointedDripstone,
+            // IcicleBlock.fallOn is SpeleothemBlock.fallOnDamage too: an upward tip is a stalagmite.
+            "PointedDripstoneBlock" | "IcicleBlock" => FallDefinition::PointedDripstone,
             "FarmlandBlock" => FallDefinition::Farmland {
                 base_block: d["base"].as_str().ok_or("missing farmland base")?.into(),
             },
             "TurtleEggBlock" => FallDefinition::TurtleEgg,
-            // 26.4: icicles break on landing; the drop itself is the default fall.
-            "IcicleBlock" => FallDefinition::Default,
             _ => return Err("unsupported landing family".into()),
         };
         definitions.insert(

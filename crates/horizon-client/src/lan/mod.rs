@@ -205,10 +205,9 @@ pub struct OnlineMode {
     pub public_der: Vec<u8>,
     /// prevent-proxy-connections: the session service also checks the address.
     pub prevent_proxy: bool,
-    /// The RSA key pair and its X.509 encoding a client before 26.4 encrypts its secret with
-    /// (`horizon-accept-older-clients`), made when the first one joins.
-    pub older_key:
-        std::sync::OnceLock<Result<(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>), String>>,
+    /// The RSA key pair (and its X.509 encoding) older clients (accept-older-clients) still log in with,
+    /// made when the first of them does.
+    legacy: std::sync::OnceLock<Option<(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>)>>,
 }
 
 impl OnlineMode {
@@ -220,22 +219,18 @@ impl OnlineMode {
             public_der: key.public_key_der().to_vec(),
             key,
             prevent_proxy,
-            older_key: std::sync::OnceLock::new(),
+            legacy: std::sync::OnceLock::new(),
         })
     }
-    /// The RSA key pair for clients before 26.4 (`MinecraftServer.initializeKeyPair` before 26.4).
-    pub fn older_key(&self) -> Result<&(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>), String> {
-        self.older_key
+    /// The RSA key pair a client before 26.4 is sent (MinecraftServer.initializeKeyPair as it was).
+    pub fn legacy_key(&self) -> Option<&(horizon_protocol::rsa::RsaPrivateKey, Vec<u8>)> {
+        self.legacy
             .get_or_init(|| {
-                horizon_protocol::rsa::RsaPrivateKey::generate(1024)
-                    .map(|key| {
-                        let der = key.public_der();
-                        (key, der)
-                    })
-                    .map_err(|e| format!("Failed to generate key pair: {e}"))
+                let key = horizon_protocol::rsa::RsaPrivateKey::generate(1024).ok()?;
+                let der = key.public_der();
+                Some((key, der))
             })
             .as_ref()
-            .map_err(Clone::clone)
     }
     /// IntegratedServer.initServer (`setUsesAuthentication(true)`): a LAN or
     /// friends world authenticates its guests when the host is signed in;
@@ -338,10 +333,11 @@ pub struct NetConfig {
     /// `horizon-accept-older-clients` (off): a client of 1.20.5 to 26.2 joins too, its packets translated
     /// (horizon_protocol::adapter::ClientSession). Off, it is turned away as vanilla turns it away.
     pub accept_older_clients: bool,
-    /// Lets an older client past configuration into play. A dedicated server sets it with
-    /// `accept_older_clients` (every release from 1.20.5 to 26.2 is translated); a LAN host leaves it off.
-    /// False, such a client is told [`OLDER_CLIENTS_UNFINISHED`] before any registry data, tag or play
-    /// packet would reach it.
+    /// Lets an older client past configuration although only its packet ids are translated yet
+    /// (#10404's later parts translate the registry ids and the packets whose layout changed): for tests
+    /// of the id renumbering, never in server.toml. False, such a client is told
+    /// [`OLDER_CLIENTS_UNFINISHED`] before any registry data, tag or play packet would reach it in 26.4's
+    /// ids and layouts.
     pub older_clients_play: bool,
     /// `horizon-lod-distance` (Horizon's own server.properties key, 64): how
     /// far, in chunks, the server samples far terrain for Horizon clients

@@ -1776,8 +1776,8 @@ fn write_consume_effect(
 }
 
 /// `Consumable.STREAM_CODEC` from `Consumable.CODEC`'s saved form. A field the
-/// stack leaves out is written at its codec default: 1.6 seconds, eat, the
-/// generic eat sound, particles, no effects.
+/// stack leaves out is written at its codec default: 1.6 seconds, eat, no
+/// sound, particles, no effects.
 fn write_consumable(
     value: &horizon_core::nbt::Tag,
     ids: &dyn Fn(&str, &str) -> Option<i32>,
@@ -1796,13 +1796,10 @@ fn write_consumable(
             .get("animation")
             .map_or(Some("eat".to_owned()), tag_text)?,
     )?);
-    // 26.4's `Optional<Holder<SoundEvent>>`: always present here, since a saved
-    // form without one still means the generic eat sound (26.3's default)
-    // until the 26.4 datafix that writes it out is ported.
-    w.bool(true);
-    match value.get("sound") {
-        Some(sound) => write_sound(sound, ids, w)?,
-        None => write_sound(&Tag::String("minecraft:entity.generic.eat".into()), ids, w)?,
+    // 26.4's sound is optional (`optionalFieldOf("sound")`): one the stack leaves out is none.
+    w.bool(value.get("sound").is_some());
+    if let Some(sound) = value.get("sound") {
+        write_sound(sound, ids, w)?;
     }
     w.bool(
         value
@@ -3099,6 +3096,7 @@ mod tests {
         let mut w = horizon_protocol::buf::Writer::new();
         w.f32(3.2);
         w.varint(8);
+        // 26.4's optional sound: present, then its holder.
         w.bool(true);
         w.varint(301);
         w.bool(false);

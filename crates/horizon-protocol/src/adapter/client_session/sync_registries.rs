@@ -38,6 +38,7 @@ pub mod v1_20_2 {
             "minecraft:worldgen/biome",
             &[
                 "minecraft:dappled_forest",
+                "minecraft:ice_caves",
                 "minecraft:pale_garden",
                 "minecraft:sulfur_caves",
             ],
@@ -96,6 +97,7 @@ pub mod v1_20_4 {
             "minecraft:worldgen/biome",
             &[
                 "minecraft:dappled_forest",
+                "minecraft:ice_caves",
                 "minecraft:pale_garden",
                 "minecraft:sulfur_caves",
             ],
@@ -152,6 +154,7 @@ pub mod v1_20_6 {
             "minecraft:worldgen/biome",
             &[
                 "minecraft:dappled_forest",
+                "minecraft:ice_caves",
                 "minecraft:pale_garden",
                 "minecraft:sulfur_caves",
             ],
@@ -208,6 +211,7 @@ pub mod v1_21_1 {
             "minecraft:worldgen/biome",
             &[
                 "minecraft:dappled_forest",
+                "minecraft:ice_caves",
                 "minecraft:pale_garden",
                 "minecraft:sulfur_caves",
             ],
@@ -228,6 +232,7 @@ pub mod v1_21_1 {
             "minecraft:jukebox_song",
             &[
                 "minecraft:bounce",
+                "minecraft:flurry",
                 "minecraft:lava_chicken",
                 "minecraft:tears",
             ],
@@ -263,6 +268,7 @@ pub mod v1_21_3 {
             "minecraft:worldgen/biome",
             &[
                 "minecraft:dappled_forest",
+                "minecraft:ice_caves",
                 "minecraft:pale_garden",
                 "minecraft:sulfur_caves",
             ],
@@ -278,6 +284,7 @@ pub mod v1_21_3 {
             "minecraft:jukebox_song",
             &[
                 "minecraft:bounce",
+                "minecraft:flurry",
                 "minecraft:lava_chicken",
                 "minecraft:tears",
             ],
@@ -311,7 +318,11 @@ pub mod v1_21_4 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         ("minecraft:painting_variant", &["minecraft:dennis"]),
         (
@@ -323,6 +334,7 @@ pub mod v1_21_4 {
             "minecraft:jukebox_song",
             &[
                 "minecraft:bounce",
+                "minecraft:flurry",
                 "minecraft:lava_chicken",
                 "minecraft:tears",
             ],
@@ -348,7 +360,11 @@ pub mod v1_21_5 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         ("minecraft:painting_variant", &["minecraft:dennis"]),
         (
@@ -360,6 +376,7 @@ pub mod v1_21_5 {
             "minecraft:jukebox_song",
             &[
                 "minecraft:bounce",
+                "minecraft:flurry",
                 "minecraft:lava_chicken",
                 "minecraft:tears",
             ],
@@ -384,7 +401,11 @@ pub mod v1_21_6 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         ("minecraft:painting_variant", &["minecraft:dennis"]),
         (
@@ -394,7 +415,11 @@ pub mod v1_21_6 {
         ("minecraft:enchantment", &["minecraft:lunge"]),
         (
             "minecraft:jukebox_song",
-            &["minecraft:bounce", "minecraft:lava_chicken"],
+            &[
+                "minecraft:bounce",
+                "minecraft:flurry",
+                "minecraft:lava_chicken",
+            ],
         ),
     ];
 }
@@ -416,14 +441,21 @@ pub mod v1_21_8 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         (
             "minecraft:damage_type",
             &["minecraft:spear", "minecraft:sulfur_cube_hot"],
         ),
         ("minecraft:enchantment", &["minecraft:lunge"]),
-        ("minecraft:jukebox_song", &["minecraft:bounce"]),
+        (
+            "minecraft:jukebox_song",
+            &["minecraft:bounce", "minecraft:flurry"],
+        ),
     ];
 }
 
@@ -444,14 +476,21 @@ pub mod v1_21_9 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         (
             "minecraft:damage_type",
             &["minecraft:spear", "minecraft:sulfur_cube_hot"],
         ),
         ("minecraft:enchantment", &["minecraft:lunge"]),
-        ("minecraft:jukebox_song", &["minecraft:bounce"]),
+        (
+            "minecraft:jukebox_song",
+            &["minecraft:bounce", "minecraft:flurry"],
+        ),
     ];
 }
 
@@ -472,14 +511,21 @@ pub mod v1_21_10 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         (
             "minecraft:damage_type",
             &["minecraft:spear", "minecraft:sulfur_cube_hot"],
         ),
         ("minecraft:enchantment", &["minecraft:lunge"]),
-        ("minecraft:jukebox_song", &["minecraft:bounce"]),
+        (
+            "minecraft:jukebox_song",
+            &["minecraft:bounce", "minecraft:flurry"],
+        ),
     ];
 }
 
@@ -498,10 +544,17 @@ pub mod v1_21_11 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         ("minecraft:damage_type", &["minecraft:sulfur_cube_hot"]),
-        ("minecraft:jukebox_song", &["minecraft:bounce"]),
+        (
+            "minecraft:jukebox_song",
+            &["minecraft:bounce", "minecraft:flurry"],
+        ),
     ];
 }
 
@@ -515,10 +568,17 @@ pub mod v26_1_2 {
     pub const LACKING: &[(&str, &[&str])] = &[
         (
             "minecraft:worldgen/biome",
-            &["minecraft:dappled_forest", "minecraft:sulfur_caves"],
+            &[
+                "minecraft:dappled_forest",
+                "minecraft:ice_caves",
+                "minecraft:sulfur_caves",
+            ],
         ),
         ("minecraft:damage_type", &["minecraft:sulfur_cube_hot"]),
-        ("minecraft:jukebox_song", &["minecraft:bounce"]),
+        (
+            "minecraft:jukebox_song",
+            &["minecraft:bounce", "minecraft:flurry"],
+        ),
     ];
 }
 
@@ -528,11 +588,22 @@ pub mod v26_2 {
         "minecraft:decorated_pot_pattern",
         "minecraft:worldgen/block_state_provider",
     ];
-    pub const LACKING: &[(&str, &[&str])] =
-        &[("minecraft:worldgen/biome", &["minecraft:dappled_forest"])];
+    pub const LACKING: &[(&str, &[&str])] = &[
+        (
+            "minecraft:worldgen/biome",
+            &["minecraft:dappled_forest", "minecraft:ice_caves"],
+        ),
+        ("minecraft:sulfur_cube_archetype", &["minecraft:cold"]),
+        ("minecraft:jukebox_song", &["minecraft:flurry"]),
+    ];
 }
 
 pub mod v26_3 {
     pub const ABSENT: &[&str] = &[];
-    pub const LACKING: &[(&str, &[&str])] = &[];
+    pub const LACKING: &[(&str, &[&str])] = &[
+        ("minecraft:worldgen/biome", &["minecraft:ice_caves"]),
+        ("minecraft:sulfur_cube_archetype", &["minecraft:cold"]),
+        ("minecraft:jukebox_song", &["minecraft:flurry"]),
+        ("minecraft:block_transformer", &["minecraft:honeycomb"]),
+    ];
 }
