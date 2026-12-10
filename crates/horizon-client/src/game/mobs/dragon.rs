@@ -1407,7 +1407,7 @@ impl Game<'_> {
         data.extend(respawn_crystals_to_nbt(&f.respawn_crystals));
         let tag = Tag::compound([
             ("data", Tag::compound(data)),
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
         ]);
         if horizon_client::save::write_dat(&self.fight_path(), tag).is_ok() {
             self.fight.dirty = false;

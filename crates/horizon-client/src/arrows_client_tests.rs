@@ -101,7 +101,7 @@ fn run_in(
         })
         .collect();
     let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
         ("states", Tag::List(states.clone())),
         (
             "defaults",
@@ -131,7 +131,7 @@ fn run_in(
     let facts = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     let table = Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+        ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
         ("states", Tag::List(states)),
         (
             "shapes",

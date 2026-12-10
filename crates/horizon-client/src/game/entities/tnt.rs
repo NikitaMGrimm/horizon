@@ -675,7 +675,7 @@ mod tests {
             ),
         ]);
         let registry = BlockRegistry::from_nbt(&Tag::compound([
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
             (
                 "states",
                 Tag::List(vec![

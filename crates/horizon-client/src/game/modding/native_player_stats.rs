@@ -290,7 +290,7 @@ mod tests {
             let read: serde_json::Value =
                 serde_json::from_str(&game.player_statistics(b).unwrap()).unwrap();
             assert_eq!(read["stats"]["minecraft:custom"]["minecraft:jump"], 7);
-            assert_eq!(read["DataVersion"], horizon_world::DATA_VERSION);
+            assert_eq!(read["DataVersion"], horizon_world::WORLD_DATA_VERSION);
             let json = r#"{"stats":{"minecraft:custom":{"minecraft:jump":9},"minecraft:killed":{"minecraft:zombie":1}},"DataVersion":4000}"#;
             assert!(game.player_set_statistics(b, json));
             assert_eq!(game.player_stat(b, StatType::Custom, "jump"), Some(9));

@@ -321,7 +321,7 @@ impl Game<'_> {
             ("data", self.raiding.raids.to_nbt()),
             (
                 "DataVersion",
-                horizon_core::nbt::Tag::Int(horizon_world::DATA_VERSION),
+                horizon_core::nbt::Tag::Int(horizon_world::WORLD_DATA_VERSION),
             ),
         ]);
         if horizon_client::save::write_dat(&self.raids_path(dim), tag).is_ok() {

@@ -115,7 +115,7 @@ impl Game<'_> {
                             serde_json::json!({"conn":g.conn,"name":g.name,
                                 "uuid":horizon_protocol::crypto::uuid_string(g.uuid),
                                 "game_time":self.world.game_time,
-                                "progress":g.advancements.to_json(&self.adv.tree, horizon_world::DATA_VERSION)})
+                                "progress":g.advancements.to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION)})
                         );
                     }
                     self.player_autosaves.enqueue(g, &self.world_root);

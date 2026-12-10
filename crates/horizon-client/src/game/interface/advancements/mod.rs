@@ -663,7 +663,7 @@ impl Game<'_> {
         let json = self
             .adv
             .progress
-            .to_json(&self.adv.tree, horizon_world::DATA_VERSION);
+            .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION);
         if let Err(e) = super::stats::write_player_json(&path, &json) {
             log::warn!("{e}");
         }
