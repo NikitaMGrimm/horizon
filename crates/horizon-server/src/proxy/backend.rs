@@ -93,12 +93,11 @@ pub fn login(game: SocketAddr, secret: &[u8], who: &Identity) -> Result<Backend,
                     horizon_platform::protocol::packets::Empty,
                 )
                 .encode();
-                super::wire::login_server::apply_connection_options(
+                super::wire::login_client::apply_connection_options(
                     &mut c,
                     p.options,
                     pending_compression,
                     None,
-                    horizon_platform::protocol::crypto::Side::B,
                     &ack,
                 )
                 .map_err(|e| Failure::Protocol(e.to_string()))?;
