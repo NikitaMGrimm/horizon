@@ -1993,14 +1993,10 @@ impl Projectile {
         let alive = self.position.y >= w.below_world_y();
         (alive, Hit::None)
     }
-    /// `Entity.getDeltaMovement`: the motion this projectile carries.
-    pub fn delta_movement(&self) -> Vec3 {
-        self.velocity
-    }
     /// `IceBall.getDamage`: `ceil(clamp(speed * 1.3, 0, 2.1474836E9))`, the
     /// speed and the product in float as vanilla computes them.
     pub fn ice_ball_damage(&self) -> f32 {
-        let v = self.delta_movement();
+        let v = self.velocity;
         let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f32;
         (speed * 1.3).clamp(0.0, 2.147_483_6e9).ceil()
     }
