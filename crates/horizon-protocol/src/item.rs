@@ -389,19 +389,7 @@ impl Component {
         if let Some(bytes) = v1_21_5::read(kind, r)? {
             return Ok(Self::Raw(bytes));
         }
-        // A stack held in a stack, or a block predicate matching one, recurses through this frame, up to
-        // `MAX_NESTING` levels on a network thread's stack: the other layouts are read in `read_value`, whose
-        // unoptimised frame is tens of KiB.
-        match kind {
-            component::CHARGED_PROJECTILES | component::BUNDLE_CONTENTS => {
-                let n = r.count(1024)?;
-                Ok(Self::Stacks(
-                    (0..n).map(|_| Template::read(r)).collect::<Result<_>>()?,
-                ))
-            }
-            component::CAN_PLACE_ON | component::CAN_BREAK => Self::read_raw(kind, r),
-            _ => Self::read_value(kind, r),
-        }
+        Self::read_value(kind, r)
     }
 
     /// A component kept as its bytes, read past by its layout.
