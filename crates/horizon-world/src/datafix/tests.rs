@@ -164,10 +164,19 @@ fn move_noise_biomes_updates_chunk_status_and_retrogen() {
     );
 }
 
+/// `MoveNoiseBiomesFix.renameBiomesToNoiseBiomes`: 26.3's `biomes` stage is 26.4's
+/// `noise_biomes`, which has no biomes to rerun, so no retrogen is added.
+#[test]
+fn a_chunk_saved_at_the_biomes_stage_moves_to_noise_biomes_without_retrogen() {
+    let mut chunk = snbt("{Status: \"biomes\"}");
+    update(Ty::Chunk, &mut chunk, 5023, 5136);
+    assert_eq!(chunk, snbt("{status: \"minecraft:noise_biomes\"}"));
+}
+
 #[test]
 fn blending_data_5122_uses_the_new_chunk_fields() {
     let mut chunk =
-        snbt("{status: \"minecraft:noise\", __context: {dimension: \"minecraft:overworld\"}}");
+        snbt("{status: \"minecraft:features\", __context: {dimension: \"minecraft:overworld\"}}");
     update(Ty::Chunk, &mut chunk, 5116, 5136);
     assert_eq!(
         chunk.get("blending_data"),
@@ -187,12 +196,14 @@ fn blending_data_5122_uses_the_new_chunk_fields() {
 #[test]
 fn fluid_tick_names_drop_the_flowing_variants() {
     let mut chunk = snbt(
-        "{fluid_ticks: [{i: \"minecraft:flowing_water\"}, {i: \"minecraft:flowing_lava\"}], UpgradeData: {neighbor_fluid_ticks: [{i: \"minecraft:flowing_water\"}]}}",
+        "{fluid_ticks: [{i: \"minecraft:flowing_water\"}, {i: \"flowing_lava\"}, {i: \"water\"}], UpgradeData: {neighbor_fluid_ticks: [{i: \"minecraft:flowing_water\"}]}}",
     );
     update(Ty::Chunk, &mut chunk, 5122, 5136);
     assert_eq!(
         chunk.get("fluid_ticks"),
-        Some(&snbt("[{i: \"minecraft:water\"}, {i: \"minecraft:lava\"}]")),
+        Some(&snbt(
+            "[{i: \"minecraft:water\"}, {i: \"minecraft:lava\"}, {i: \"minecraft:water\"}]"
+        )),
     );
     assert_eq!(
         chunk
@@ -217,6 +228,21 @@ fn default_component_sounds_are_added_without_overwriting_values() {
     assert_eq!(
         components.get("minecraft:consumable"),
         Some(&snbt("{sound: \"minecraft:entity.generic.eat\"}")),
+    );
+}
+
+/// V5121 types an ice ball's `Item` as an item stack, so 5125 reaches its components.
+#[test]
+fn an_ice_ball_s_item_gets_the_default_component_sounds() {
+    let mut ice_ball = snbt(
+        "{id: \"minecraft:ice_ball\", Item: {id: \"minecraft:snowball\", count: 1, components: {\"minecraft:consumable\": {}}}}",
+    );
+    update(Ty::Entity, &mut ice_ball, 5121, 5136);
+    assert_eq!(
+        ice_ball.get("Item").and_then(|i| i.get("components")),
+        Some(&snbt(
+            "{\"minecraft:consumable\": {sound: \"minecraft:entity.generic.eat\"}}"
+        )),
     );
 }
 

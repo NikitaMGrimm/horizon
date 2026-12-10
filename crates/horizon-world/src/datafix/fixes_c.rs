@@ -141,6 +141,8 @@ pub(super) fn register(out: &mut Vec<(Key, FixFn)>) {
             set(be, "sherds", unpack_pot_decorations(sherds));
         });
     }));
+    // 26.4 moved this fix to 5122; it stays while worlds save at 5023, and 5122 drops
+    // its output first, so updating past 5122 gives vanilla's result.
     out.push((key(4997, 0), |cx| cx.each_out(Ty::Chunk, blending_data)));
     out.push((key(5002, 0), |cx| {
         cx.block_entity("minecraft:sign", |be| {
@@ -930,7 +932,13 @@ fn move_noise_biomes(c: &mut Tag) {
         }
     }
 
-    rename(c, "Status", "status");
+    // 26.3's `biomes` stage is 26.4's `noise_biomes` (`renameBiomesToNoiseBiomes`).
+    rename_and_fix(c, "Status", "status", |v| {
+        Some(match as_str(Some(&v)) {
+            Some(id) if namespaced(&id) == "minecraft:biomes" => string("minecraft:noise_biomes"),
+            _ => v,
+        })
+    });
     rename(c, "below_zero_retrogen", "retrogen");
 
     let status = namespaced(&as_string(c.get("status"), "minecraft:empty"));
@@ -1039,14 +1047,21 @@ fn blending_data_5122(c: &mut Tag) {
 }
 
 fn rename_fluid_ticks(c: &mut Tag) {
+    // V5123 types these ids as namespaced strings, so the WriteAndReadFix before the
+    // rename also prefixes bare ids (`NamespacedSchema.ensureNamespaced`).
     let rename_fluid = |v: &mut Tag| {
         if let Some(id) = as_str(Some(v)) {
-            let id = namespaced(&id);
-            if id == "minecraft:flowing_water" {
-                *v = string("minecraft:water");
-            } else if id == "minecraft:flowing_lava" {
-                *v = string("minecraft:lava");
-            }
+            let id = match id.find(':') {
+                _ if id == "DUMMY" => id,
+                Some(0) => format!("minecraft{id}"),
+                Some(_) => id,
+                None => format!("minecraft:{id}"),
+            };
+            *v = string(match id.as_str() {
+                "minecraft:flowing_water" => "minecraft:water",
+                "minecraft:flowing_lava" => "minecraft:lava",
+                _ => &id,
+            });
         }
     };
     let rename_list = |list: &mut Tag| {
