@@ -89,11 +89,11 @@ pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+/// The Anvil path's saved-chunk node and depth bounds under the record byte cap.
 fn nbt_limits() -> Limits {
     Limits {
         max_bytes: MAX_BYTES,
-        max_nodes: 1 << 20,
-        max_depth: 128,
+        ..Limits::saved()
     }
 }
 

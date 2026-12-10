@@ -530,3 +530,63 @@ fn malformed_payloads_with_valid_checksum_rejected() {
     let nbt_lz4 = with_checksum(vec![NBT_LZ4, 0xff, 0xff, 0xff, 0xff, 0]);
     assert_error(&codec, &nbt_lz4, "LZ4 output exceeds the size limit");
 }
+
+#[test]
+fn saved_nbt_past_the_default_caps_round_trips() {
+    let mut deep = Tag::Int(7);
+    for _ in 0..200 {
+        deep = Tag::List(vec![deep]);
+    }
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::Compound(Compound::from([
+            ("wide".into(), Tag::List(vec![Tag::Int(1); 1_100_000])),
+            ("deep".into(), deep),
+        ])),
+    };
+    let codec = ChunkCodec::new(context(), Codec::None).unwrap();
+    let record = encode_tag(&tag, Codec::None).unwrap();
+    let BackendChunk::Tag(decoded) = codec.decode_chunk(&record).unwrap() else {
+        panic!("NBT record was returned as a full chunk");
+    };
+    assert_eq!(nbt_bytes(&decoded), nbt_bytes(&tag));
+}
+
+#[test]
+fn ticks_outside_the_chunk_are_dropped() {
+    let ctx = context();
+    let mut chunk = chest_chunk();
+    let expected = nbt_bytes(&export(&chunk));
+    let extras = Arc::make_mut(chunk.saved.as_mut().unwrap());
+    extras.block_ticks.push(SavedTick {
+        kind: TickTypeId(1),
+        pos: BlockPos::new(64, ctx.shape.min_y, -31),
+        delay: 3,
+        priority: TickPriority::Normal,
+    });
+    extras.fluid_ticks.push(SavedTick {
+        kind: TickTypeId(FluidKind::FlowingWater.tick_id()),
+        pos: BlockPos::new(50, ctx.shape.min_y, -33),
+        delay: 2,
+        priority: TickPriority::Normal,
+    });
+    let codec = ChunkCodec::new(context(), Codec::None).unwrap();
+    let record = codec.encode_chunk(&chunk, None).unwrap();
+    assert_eq!(nbt_bytes(&export(&full(&codec, &record))), expected);
+}
+
+#[test]
+fn rest_nbt_that_is_not_a_full_chunk_rejected() {
+    let codec = ChunkCodec::new(context(), Codec::None).unwrap();
+    let record = codec.encode_chunk(&empty(), None).unwrap();
+    let mut rest = read_tag(&record).unwrap();
+    let old = nbt_bytes(&rest);
+    let start = record.len() - 8 - old.len();
+    assert_eq!(&record[start..record.len() - 8], old);
+    *rest.tag.get_mut("Status").unwrap() = Tag::String("minecraft:features".into());
+    let new = nbt_bytes(&rest);
+    let mut damaged = record[..start - 4].to_vec();
+    damaged.extend((new.len() as u32).to_le_bytes());
+    damaged.extend(new);
+    assert_error(&codec, &with_checksum(damaged), "not a full chunk");
+}
