@@ -307,7 +307,7 @@ impl FluidState {
             .get("properties")
             .and_then(serde_json::Value::as_object)
         {
-            // 26.4 names the source/flowing split source; older states used alling.
+            // 26.4 names the source/flowing split `source`; older states used `falling`.
             if let Some(source) = properties
                 .get("source")
                 .and_then(serde_json::Value::as_str)
@@ -747,7 +747,8 @@ mod mod_fluid_tests {
         assert_eq!(oil("test:again", "test:flowing_again"), first);
         let state = FluidState::new(FluidKind::ModFlowing(first), 3, false);
         let json = state.to_json().unwrap();
-        assert!(json.contains("test:flowing_again"));
+        // 26.4 has one registry entry per fluid: flowing is `source` false under the fluid's id.
+        assert!(json.contains(r#""id":"test:again""#) && json.contains(r#""source":"false""#));
         assert_eq!(FluidState::from_json(&json).unwrap(), state);
         let bytes = postcard::to_allocvec(&FluidKind::Mod(first)).unwrap();
         assert_eq!(
