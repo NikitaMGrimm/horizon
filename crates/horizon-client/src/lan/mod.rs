@@ -1601,7 +1601,7 @@ mod tests {
             lan.shared
                 .status_for(775, 775, None, "play.example.org")
                 .unwrap(),
-            r#"{"description":"Status","players":{"max":8,"online":0},"version":{"name":"26.3","protocol":775}}"#
+            r#"{"description":"Status","players":{"max":8,"online":0},"version":{"name":"26.4","protocol":775}}"#
         );
         assert!(lan.shared.take_status_asks().is_empty());
     }
@@ -1634,7 +1634,7 @@ mod tests {
         ask.reply.send(Some(parts)).unwrap();
         assert_eq!(
             asker.join().unwrap().unwrap(),
-            r#"{"description":"Hello","players":{"max":100,"online":3,"sample":[{"id":"12345678-9abc-def0-1234-56789abcdef0","name":"Alice"}]},"version":{"name":"26.3","protocol":775}}"#
+            r#"{"description":"Hello","players":{"max":100,"online":3,"sample":[{"id":"12345678-9abc-def0-1234-56789abcdef0","name":"Alice"}]},"version":{"name":"26.4","protocol":775}}"#
         );
     }
 
@@ -1646,7 +1646,7 @@ mod tests {
         parts.hide_players = true;
         assert_eq!(
             lan.shared.render_status(&parts, 775),
-            r#"{"description":"Status","version":{"name":"26.3","protocol":775}}"#
+            r#"{"description":"Status","version":{"name":"26.4","protocol":775}}"#
         );
         lan.shared.set_status_hook(true);
         let shared = lan.shared.clone();
