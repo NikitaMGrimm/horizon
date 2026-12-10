@@ -18,9 +18,81 @@ pub struct CommandNode {
     pub name: String,
     /// Pinned argument parser registry id and its property bytes.
     pub parser: Option<(i32, Vec<u8>)>,
-    /// Custom suggestion provider (`minecraft:ask_server`).
-    pub suggestions: Option<String>,
+    /// The node's suggestion provider (`ArgumentNodeStubWithSuggestion`).
+    pub suggestions: Option<NodeSuggestions>,
 }
+
+/// A `SerializableCustomSuggestion`: a type of the `minecraft:command_suggestion_type` registry
+/// and its fields. Before 26.4 the node carried only the provider's name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeSuggestions {
+    /// A provider without fields by name (`minecraft:ask_server`, `minecraft:available_sounds`, ...).
+    Provider(String),
+    /// `minecraft:literal` (`SuggestLiteralString`): fixed strings, e.g. `/tick rate`'s.
+    Literal(Vec<String>),
+}
+impl NodeSuggestions {
+    pub const ASK_SERVER: &str = "minecraft:ask_server";
+    pub fn ask_server() -> Self {
+        Self::Provider(Self::ASK_SERVER.to_owned())
+    }
+    /// The provider's name, as 26.4 registers it and older releases sent it.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Provider(name) => name,
+            Self::Literal(_) => "minecraft:literal",
+        }
+    }
+    /// `SerializableSuggestionTypes.STREAM_CODEC`; an older server's name (`renumbering_up`) as is.
+    fn read(r: &mut Reader) -> Result<Self> {
+        if crate::adapter::ids::renumbering_up() {
+            return Ok(Self::Provider(r.string(32767)?));
+        }
+        let id = r.varint()?;
+        match usize::try_from(id)
+            .ok()
+            .and_then(|i| SUGGESTION_TYPES.get(i))
+        {
+            Some(&"minecraft:literal") => {
+                let n = r.count(r.remaining())?;
+                let values = (0..n).map(|_| r.string(32767)).collect::<Result<_>>()?;
+                Ok(Self::Literal(values))
+            }
+            Some(name) => Ok(Self::Provider((*name).to_owned())),
+            None => Err(crate::Error::new("Unknown command suggestion type")),
+        }
+    }
+    /// 26.4's layout. A provider 26.4 lacks (an older server's `minecraft:all_recipes`) asks the server.
+    fn write(&self, w: &mut Writer) {
+        let id = SUGGESTION_TYPES
+            .iter()
+            .position(|t| *t == self.name())
+            .unwrap_or(0);
+        w.varint(id as i32);
+        if let Self::Literal(values) = self {
+            w.varint(values.len() as i32);
+            values.iter().for_each(|v| w.string(v));
+        }
+    }
+    /// Before 26.4 (`SuggestionProviders.getName`): the provider's name. A client before 26.4 knows no
+    /// literal provider, so its strings come from the server.
+    pub fn write_before_26_4(&self, w: &mut Writer) {
+        match self {
+            Self::Provider(name) => w.string(name),
+            Self::Literal(_) => w.string(Self::ASK_SERVER),
+        }
+    }
+}
+
+/// The `minecraft:command_suggestion_type` registry of 26.4 in id order
+/// (`SerializableSuggestionTypes.bootstrap`).
+pub const SUGGESTION_TYPES: &[&str] = &[
+    "minecraft:ask_server",
+    "minecraft:available_sounds",
+    "minecraft:summonable_entities",
+    "minecraft:post_effects",
+    "minecraft:literal",
+];
 /// The `minecraft:command_argument_type` registry of 26.4 in id order
 /// (`SerializableArgumentTypes.bootstrap`).
 pub const ARGUMENT_TYPES: &[&str] = &[
@@ -334,7 +406,7 @@ impl Codec<Commands> for Commands {
                 let (id, properties) = read_argument_parser(r, raw_id)?;
                 parser = Some((id, properties));
                 if flags & 16 != 0 {
-                    suggestions = Some(r.string(32767)?);
+                    suggestions = Some(NodeSuggestions::read(r)?);
                 }
             }
             nodes.push(CommandNode {
@@ -364,8 +436,17 @@ impl Codec<Commands> for Commands {
         Ok(Self { nodes, root })
     }
     fn write(v: &Self, w: &mut Writer) {
-        w.varint(v.nodes.len() as i32);
-        for n in &v.nodes {
+        v.write_suggesting(w, NodeSuggestions::write);
+    }
+}
+impl Commands {
+    /// The tree for a client before 26.4, whose nodes name their suggestion providers.
+    pub fn write_before_26_4(&self, w: &mut Writer) {
+        self.write_suggesting(w, NodeSuggestions::write_before_26_4);
+    }
+    fn write_suggesting(&self, w: &mut Writer, suggestions: fn(&NodeSuggestions, &mut Writer)) {
+        w.varint(self.nodes.len() as i32);
+        for n in &self.nodes {
             let mut flags = n.kind & 3;
             if n.executable {
                 flags |= 4;
@@ -393,11 +474,11 @@ impl Codec<Commands> for Commands {
                 w.varint(id);
                 w.bytes(&props);
                 if let Some(s) = &n.suggestions {
-                    w.string(s);
+                    suggestions(s, w);
                 }
             }
         }
-        w.varint(v.root);
+        w.varint(self.root);
     }
 }
 
@@ -423,6 +504,18 @@ impl crate::retained::OwnedHeap for CommandNode {
             .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
             .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(parser))
             .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(suggestions))
+    }
+}
+impl crate::retained::OwnedHeap for NodeSuggestions {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Provider(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Literal(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
     }
 }
 impl crate::retained::OwnedHeap for ArgumentProperties {
@@ -616,7 +709,7 @@ mod tests {
             w.string("value");
             w.varint(parser);
             w.bytes(&properties);
-            w.string("minecraft:ask_server");
+            w.varint(0); // minecraft:ask_server
         }
         w.varint(0);
         let tree = Commands::read(&mut Reader::new(&w.data)).unwrap();
@@ -625,8 +718,61 @@ mod tests {
         assert!(
             tree.nodes[1..]
                 .iter()
-                .all(|node| node.suggestions.as_deref() == Some("minecraft:ask_server"))
+                .all(|node| node.suggestions == Some(NodeSuggestions::ask_server()))
         );
+    }
+
+    /// 26.4's nodes carry `SerializableSuggestionTypes.STREAM_CODEC`: a `command_suggestion_type`
+    /// id (registries report: available_sounds 1, literal 4) and the type's fields, where a client
+    /// before 26.4 reads the provider's name.
+    #[test]
+    fn suggestions_are_registry_ids_with_their_fields_and_names_for_older_clients() {
+        let node = |w: &mut Writer, suggestion: &[u8]| {
+            w.u8(2 | 16);
+            w.varint(0);
+            w.string("a");
+            w.varint(id("minecraft:bool"));
+            w.bytes(suggestion);
+        };
+        let tree = |suggestion: &[u8]| {
+            let mut w = Writer::new();
+            w.varint(2);
+            w.u8(0);
+            w.varint(1);
+            w.varint(1);
+            node(&mut w, suggestion);
+            w.varint(0);
+            w.data
+        };
+        let mut literal = Writer::new();
+        literal.varint(4);
+        literal.varint(2);
+        literal.string("1s");
+        literal.string("3s");
+        for (wire, expected, older) in [
+            (
+                vec![1],
+                NodeSuggestions::Provider("minecraft:available_sounds".into()),
+                "minecraft:available_sounds",
+            ),
+            (
+                literal.data.clone(),
+                NodeSuggestions::Literal(vec!["1s".into(), "3s".into()]),
+                "minecraft:ask_server",
+            ),
+        ] {
+            let bytes = tree(&wire);
+            let read = Commands::read(&mut Reader::new(&bytes)).unwrap();
+            assert_eq!(read.nodes[1].suggestions, Some(expected));
+            let mut w = Writer::new();
+            Commands::write(&read, &mut w);
+            assert_eq!(w.data, bytes);
+            let mut name = Writer::new();
+            name.string(older);
+            let mut w = Writer::new();
+            read.write_before_26_4(&mut w);
+            assert_eq!(w.data, tree(&name.data));
+        }
     }
 
     #[test]

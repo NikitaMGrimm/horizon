@@ -9,7 +9,9 @@
 //! (another server's or a mod's) gets the type its parser and properties
 //! describe.
 use super::{ArgType, Dispatcher, Node, NodeKind, Suggests};
-use horizon_protocol::packets::play::{ARGUMENT_TYPES, ArgumentProperties, Commands};
+use horizon_protocol::packets::play::{
+    ARGUMENT_TYPES, ArgumentProperties, Commands, NodeSuggestions,
+};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{Mutex, OnceLock},
@@ -93,7 +95,7 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
         };
         // The server's providers, as the client knows them
         // (ArgumentNodeStub.build): its own custom ones arrive as `ask_server`.
-        let suggests = node.suggestions.as_deref().and_then(provider).or_else(|| {
+        let suggests = node.suggestions.as_ref().and_then(provider).or_else(|| {
             // ClientSuggestionProvider.suggestRegistryElements: reloadable loot tables
             // are not in the client's registry access, so request the server's IDs.
             matches!(
@@ -122,11 +124,16 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
     d
 }
 
-/// SuggestionProviders by id (`SuggestionProviders.getProvider`).
-fn provider(id: &str) -> Option<Suggests> {
-    match id {
-        "minecraft:ask_server" => Some(Suggests::AskServer),
+/// The client's provider for a node's (`SerializableCustomSuggestion.createClientProvider`). The
+/// sounds, post effects and literal strings the client would list itself come from the server's
+/// own provider instead, which lists the same.
+fn provider(suggestions: &NodeSuggestions) -> Option<Suggests> {
+    match suggestions.name() {
         "minecraft:summonable_entities" => Some(Suggests::SummonableEntities),
+        "minecraft:ask_server"
+        | "minecraft:available_sounds"
+        | "minecraft:post_effects"
+        | "minecraft:literal" => Some(Suggests::AskServer),
         _ => None,
     }
 }
@@ -370,7 +377,7 @@ mod tests {
             redirect: None,
             name: name.into(),
             parser: Some((id, props)),
-            suggestions: Some("minecraft:ask_server".into()),
+            suggestions: Some(NodeSuggestions::ask_server()),
         }
     }
 

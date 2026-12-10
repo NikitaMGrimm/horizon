@@ -10,7 +10,7 @@
 use super::{command_order::ORDER, command_suggestions::SUGGESTIONS};
 use horizon_protocol::{
     buf::Writer,
-    packets::play::{CommandNode, Commands},
+    packets::play::{CommandNode, Commands, NodeSuggestions},
     registry::Builtin,
 };
 use serde_json::Value;
@@ -244,7 +244,7 @@ impl CommandTree {
                         let id = argument_types.and_then(|t| t.id(parser)).unwrap_or(0);
                         (id, properties(parser, props))
                     }),
-                    suggestions: node.suggestions.clone(),
+                    suggestions: node.suggestions.clone().map(NodeSuggestions::Provider),
                 }
             })
             .collect();
@@ -662,10 +662,7 @@ mod tests {
         let tree = CommandTree { root: Value::Null };
         let packet = tree.packet_with(0, true, &builtin, &mods);
         let mode_node = packet.nodes.iter().find(|n| n.name == "mode").unwrap();
-        assert_eq!(
-            mode_node.suggestions.as_deref(),
-            Some("minecraft:ask_server")
-        );
+        assert_eq!(mode_node.suggestions, Some(NodeSuggestions::ask_server()));
         let (id, properties) = mode_node.parser.as_ref().unwrap();
         assert_eq!(
             horizon_protocol::packets::play::ARGUMENT_TYPES[*id as usize],
