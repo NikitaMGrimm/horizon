@@ -137,7 +137,6 @@ pub mod menu_extra_net;
 pub mod merchant;
 pub mod mobs;
 pub mod mod_content;
-pub mod mod_fetch;
 pub mod mod_registry;
 pub mod modgen;
 pub mod motion;

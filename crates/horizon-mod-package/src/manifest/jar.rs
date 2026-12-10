@@ -130,8 +130,6 @@ pub struct MissingJar {
     pub owners: Vec<String>,
     pub jar: JarRef,
     pub path: PathBuf,
-    /// The address its owners pinned, when they pinned one.
-    pub url: Option<String>,
 }
 
 impl fmt::Display for MissingJar {
@@ -292,7 +290,6 @@ pub fn missing_jars(
                     owners: requirement.owners.clone(),
                     jar: requirement.jar.clone(),
                     path,
-                    url: requirement.url.clone(),
                 })
             }
             Err(error) => {

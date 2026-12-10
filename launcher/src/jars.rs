@@ -123,7 +123,7 @@ fn prepare_with(
     jars: &[JarRequirement],
     permission: Permission<'_>,
     mut lookup: impl FnMut(&[&JarRef]) -> Result<BTreeMap<String, String>, String>,
-    mut download: impl FnMut(&str, &JarRef, &Path) -> Result<(), String>,
+    mut download: impl FnMut(&str, &str, &JarRef, &Path) -> Result<(), String>,
 ) -> Result<(), PrepareError> {
     let cache = home.join("jars");
     let mut missing = Vec::new();
@@ -162,7 +162,6 @@ fn prepare_with(
                 owners: requirement.owners.clone(),
                 jar: requirement.jar.clone(),
                 path: requirement.jar.cache_path(&cache),
-                url: requirement.url.clone(),
             })
             .collect()
     };
@@ -171,16 +170,7 @@ fn prepare_with(
             missing: missing_entries(),
         });
     }
-    // A jar whose manifest names a `url` (a CurseForge file) is the game's to fetch at startup;
-    // the launcher looks up and supplies only the jars that name none.
-    let missing_refs: Vec<_> = missing
-        .iter()
-        .filter(|requirement| requirement.url.is_none())
-        .map(|requirement| &requirement.jar)
-        .collect();
-    if missing_refs.is_empty() {
-        return Ok(());
-    }
+    let missing_refs: Vec<_> = missing.iter().map(|requirement| &requirement.jar).collect();
     if let Permission::Ask(ask) = permission {
         if !ask(&missing_refs) {
             return Err(PrepareError::Refused {
@@ -188,31 +178,55 @@ fn prepare_with(
             });
         }
     }
-    let urls = lookup(&missing_refs).map_err(|reason| PrepareError::Lookup {
-        missing: missing_entries(),
-        reason,
-    })?;
-    let downloads: Vec<(&str, &JarRef, PathBuf)> = missing
+    // A jar whose manifest names a `url` (a CurseForge file) is downloaded from that address; the
+    // rest are looked up by their SHA-512 on Modrinth, and only those can be missing from it.
+    let unpinned: Vec<&JarRef> = missing
         .iter()
         .filter(|requirement| requirement.url.is_none())
+        .map(|requirement| &requirement.jar)
+        .collect();
+    let urls = if unpinned.is_empty() {
+        BTreeMap::new()
+    } else {
+        lookup(&unpinned).map_err(|reason| PrepareError::Lookup {
+            missing: missing_entries(),
+            reason,
+        })?
+    };
+    let downloads: Vec<(String, &str, &JarRef, PathBuf)> = missing
+        .iter()
         .map(|requirement| {
             let jar = &requirement.jar;
             let path = jar.cache_path(&cache);
-            urls.get(jar.sha512())
-                .map(|url| (url.as_str(), jar, path.clone()))
-                .ok_or_else(|| PrepareError::Download {
-                    jar: Box::new(jar.clone()),
-                    path,
-                    reason: tr("no exact file on Modrinth").into(),
-                })
+            let url = match requirement.url.as_ref().or_else(|| urls.get(jar.sha512())) {
+                Some(url) => url.clone(),
+                None => {
+                    return Err(PrepareError::Download {
+                        jar: Box::new(jar.clone()),
+                        path,
+                        reason: tr("no exact file on Modrinth").into(),
+                    });
+                }
+            };
+            let host = match requirement.url.as_deref() {
+                Some(pinned) => horizon_port_pack::net::host_of(pinned).ok_or_else(|| {
+                    PrepareError::Download {
+                        jar: Box::new(jar.clone()),
+                        path: path.clone(),
+                        reason: tr("the pinned address has no host").into(),
+                    }
+                })?,
+                None => horizon_port_pack::fetch::CDN_HOST,
+            };
+            Ok((url, host, jar, path))
         })
         .collect::<Result<_, _>>()?;
     fs::create_dir_all(&cache).map_err(|source| PrepareError::Io {
         path: cache.clone(),
         source,
     })?;
-    for (url, jar, path) in downloads {
-        download(url, jar, &path).map_err(|reason| PrepareError::Download {
+    for (url, host, jar, path) in downloads {
+        download(&url, host, jar, &path).map_err(|reason| PrepareError::Download {
             jar: Box::new(jar.clone()),
             path,
             reason,
