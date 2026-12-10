@@ -75,6 +75,7 @@ impl Game<'_> {
     pub(super) fn clear_lod_for_world_entry(&mut self) {
         self.clear_lod();
         self.lod_first_load = true;
+        self.lod_cache_invalidated = false;
     }
     pub(super) fn prepare_lod(&mut self) {
         let in_world = self.renderer.is_some() && self.player.is_some() && self.title.is_none();
@@ -100,7 +101,10 @@ impl Game<'_> {
         {
             self.clear_lod_for_world_entry();
         }
-        if self.lod_source_attempted || self.export_server_calls_blocked() {
+        if self.lod_cache_invalidated
+            || self.lod_source_attempted
+            || self.export_server_calls_blocked()
+        {
             return;
         }
         self.lod_source_attempted = true;
@@ -163,7 +167,11 @@ impl Game<'_> {
                         });
                     terrain::Bobby::new(bobby, decode, self.res.facts())
                 });
-                terrain::ServerTerrain::with_bobby(dir, bobby) as _
+                terrain::ServerTerrain::with_bobby_and_validation(
+                    dir,
+                    bobby,
+                    remote.hashed_seed == 0,
+                ) as _
             }),
             _ => Some(self.streaming.lod_source()),
         };
@@ -205,6 +213,10 @@ impl Game<'_> {
             self.all_sections_changed();
         }
         horizon_client::spans::time("prepare_lod", || self.prepare_lod());
+        if self.lod.as_ref().is_some_and(|lod| lod.source_invalidated()) {
+            self.lod_cache_invalidated = true;
+            self.clear_lod();
+        }
         // The columns the single-player server changed in bulk without sending them, which far terrain still drew
         // as this window last saw them: summarized again (taken every tick, far terrain on or off, so none waits).
         if self.remote.is_some() {

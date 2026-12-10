@@ -2835,6 +2835,7 @@ fn summarize_observed(
 /// bounded set of visited summaries are retained.
 pub struct Lod {
     shared: Arc<Shared>,
+    source: Option<Arc<dyn LodSource>>,
     thread: Option<thread::JoinHandle<()>>,
     mesh_threads: Vec<thread::JoinHandle<()>>,
     results: mpsc::Receiver<Done>,
@@ -2967,6 +2968,11 @@ impl Lod {
     pub fn new(source: Arc<dyn LodSource>, context: Arc<WorkerContext>) -> Self {
         Self::assemble(Some(source), Some(context), true)
     }
+    pub fn source_invalidated(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.invalidated())
+    }
     /// Scheduler-only instance for tests: no worker threads, so a test can
     /// pop the jobs it queued and finish samples itself.
     #[cfg(test)]
@@ -2981,6 +2987,7 @@ impl Lod {
         let keeps_observed = source
             .as_ref()
             .is_some_and(|source| source.keeps_observed());
+        let source_for_status = source.clone();
         let cores = horizon_threads::worker_count();
         let shared = Arc::new(Shared {
             jobs: Mutex::new(VecDeque::new()),
@@ -3221,6 +3228,7 @@ impl Lod {
 
         Self {
             shared,
+            source: source_for_status,
             thread: handle,
             mesh_threads,
             results,
