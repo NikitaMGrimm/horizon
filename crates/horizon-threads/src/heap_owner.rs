@@ -313,4 +313,3 @@ mod tests {
         std::hint::black_box(&small);
     }
 }
-
