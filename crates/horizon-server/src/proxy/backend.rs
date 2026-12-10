@@ -150,7 +150,6 @@ pub fn status_json(game: SocketAddr) -> Result<String, Failure> {
     }
 }
 
-/// LoginAcknowledged: the game starts its configuration.
 /// The login query answer: the signature over the data, then the data (version 1: address, UUID, name,
 /// properties). The same layout the game checks in lan/forwarding.rs.
 fn forwarded(secret: &[u8], who: &Identity) -> Vec<u8> {
