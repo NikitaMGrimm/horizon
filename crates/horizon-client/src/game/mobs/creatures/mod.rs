@@ -6115,12 +6115,8 @@ impl Game<'_> {
                 self.item_burst(atp, "minecraft:ice_ball");
                 // ThrowableBallProjectile.onHit after onHitEntity: the break sound.
                 let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
-                self.audio.play(
-                    "minecraft:entity.ice_ball.break",
-                    Some(atp),
-                    0.5,
-                    pitch,
-                );
+                self.audio
+                    .play("minecraft:entity.ice_ball.break", Some(atp), 0.5, pitch);
             }
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
