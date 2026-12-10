@@ -33,6 +33,7 @@ mod terrain_cmds;
 mod test_locate;
 mod test_runs;
 mod text_commands;
+mod tp_motion;
 mod world_cmds;
 
 use super::{Dim, Game, Screen, chat::PLAYER_NAME, vehicle_teleport::TeleportMotion};
@@ -1474,7 +1475,7 @@ impl Game<'_> {
             target_entity_mut!(g, t, e => *e.velocity_mut() = Vec3::ZERO);
             // The dragon's flight builds on the motion it carries.
             if let Target::Dragon(id) = t
-                && let Some(d) = g.dragon.as_mut().filter(|d| d.id == id)
+                && let Some(d) = g.dragon.get_mut(id)
             {
                 d.teleport_motion([false; 3]);
             }
@@ -1591,6 +1592,17 @@ impl Game<'_> {
                 });
             }
             Target::Player => {
+                let from = self
+                    .player
+                    .as_ref()
+                    .map(|p| [p.position.x, p.position.y, p.position.z]);
+                // ServerPlayer.teleportTo wakes a sleeper before the move
+                // (`stopSleepInBed(true, true)`), which stands them beside the bed
+                // and tells their client where they are before the teleport does.
+                // A relative destination then moves from where they got up:
+                // `Entity.teleportSetPosition` reads `PositionMoveRotation.of(this)`
+                // after the wake.
+                let v = self.tp_wake(v, relative);
                 // ServerPlayer.teleport: removeVehicle before placing the player.
                 self.stop_riding();
                 // A server's player teleported within their level is placed at once;
@@ -1598,10 +1610,6 @@ impl Game<'_> {
                 if let Some(conn) = self.lan_acting {
                     self.hold_for_chunks(conn, v);
                 }
-                let from = self
-                    .player
-                    .as_ref()
-                    .map(|p| [p.position.x, p.position.y, p.position.z]);
                 if let Some(p) = self.player.as_mut() {
                     p.position = v;
                     p.velocity = teleport_velocity(p.velocity, relative, p.fall_flying);
@@ -1636,7 +1644,9 @@ impl Game<'_> {
                             uuid,
                             name,
                             from,
-                            to: pos,
+                            // Where the teleport placed them: a wake moves a
+                            // relative destination off the command's own.
+                            to: [v.x, v.y, v.z],
                             dimension: self.dim.id().to_owned(),
                         });
                 }
@@ -1766,7 +1776,7 @@ impl Game<'_> {
                 }
             }
             Target::Dragon(id) => {
-                if let Some(d) = self.dragon.as_mut().filter(|d| d.id == id) {
+                if let Some(d) = self.dragon.get_mut(id) {
                     d.position = v;
                     d.previous = v;
                 }
@@ -1853,7 +1863,7 @@ impl Game<'_> {
                 *velocity = teleport_velocity(*velocity, relative, false);
             });
             if let Target::Dragon(id) = t
-                && let Some(dragon) = self.dragon.as_mut().filter(|dragon| dragon.id == id)
+                && let Some(dragon) = self.dragon.get_mut(id)
             {
                 dragon.teleport_motion(relative);
             }
@@ -2132,13 +2142,16 @@ impl Game<'_> {
                     }
                 }))
             });
+            // `TeleportCommand.getRelatives` keeps the direction bits across
+            // levels (`Relative.direction`; only `Relative.position` is dropped
+            // there), so a relative destination carries the motion of its axes.
             if self.teleport_across(
                 t,
                 source_level,
                 pos,
                 rotation,
                 turn_riders,
-                TeleportMotion::Stop,
+                TeleportMotion::KeepAxes(relative),
             )? {
                 continue;
             }
