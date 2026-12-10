@@ -1378,6 +1378,7 @@ pub fn can_be_a_baby(s: Species) -> bool {
             | S::Donkey
             | S::Drowned
             | S::Fox
+            | S::Frostbite
             | S::GlowSquid
             | S::Goat
             | S::HappyGhast

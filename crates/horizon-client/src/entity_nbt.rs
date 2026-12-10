@@ -577,6 +577,17 @@ fn conversion_time(m: &Mob) -> i32 {
     }
 }
 /// The freezing tracker's conversion time, same shape as [`conversion_time`].
+/// `ConversionTracker.addAdditionalSaveData`: the affliction time only while
+/// afflicted (`isInPowderSnow`, which a mob loaded and not yet ticked is not),
+/// else -1. Freeze-immune wear already holds the live counter at -1.
+fn freezing_time(m: &Mob) -> i32 {
+    if m.in_powder_snow {
+        m.extra.frostbite_time
+    } else {
+        -1
+    }
+}
+
 fn freezing_conversion_time(m: &Mob) -> i32 {
     if m.extra.frostbite_conversion > 0 {
         m.extra.frostbite_conversion - 1
@@ -1427,7 +1438,7 @@ pub fn mob_to_nbt(
                 ("DrownedConversionTime", conversion_time(m)),
                 ("InWaterTime", m.extra.counter),
                 ("FrostbiteConversionTime", freezing_conversion_time(m)),
-                ("FreezingTime", m.extra.frostbite_time),
+                ("FreezingTime", freezing_time(m)),
             ] {
                 map.insert(key.into(), Tag::Int(value));
             }
@@ -1460,9 +1471,14 @@ pub fn mob_to_nbt(
                     "FrostbiteConversionTime",
                     Tag::Int(freezing_conversion_time(m)),
                 ),
-                ("FreezingTime", Tag::Int(m.extra.frostbite_time)),
+                ("FreezingTime", Tag::Int(freezing_time(m))),
             ] {
-                map.entry(key.into()).or_insert(value);
+                // The water fields stay as loaded; the freezing tracker is live.
+                if key.starts_with("Fr") {
+                    map.insert(key.into(), value);
+                } else {
+                    map.entry(key.into()).or_insert(value);
+                }
             }
         }
         // Sheep.addAdditionalSaveData: its wool as it is now.

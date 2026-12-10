@@ -163,8 +163,10 @@ pub enum ArgType {
     Uuid,
     /// GameProfileArgument.
     GameProfile,
+    /// TimeArgument's bounds (`i32::MIN`/`i32::MAX` where unbounded).
     Time {
         min: i32,
+        max: i32,
     },
     GameMode,
     Message,
@@ -201,8 +203,11 @@ pub enum ArgType {
     NbtPath,
     /// NbtTagArgument: any SNBT value (kept as text).
     NbtTag,
-    /// Vec2Argument: `x z` with `~` relative parts.
-    Vec2,
+    /// Vec2Argument: `x z` with `~` relative parts; `center` puts whole numbers on the block centre
+    /// (`vec2()`), off for `vec2(false)`.
+    Vec2 {
+        center: bool,
+    },
     /// ColumnPosArgument: block `x z`.
     ColumnPos,
     /// ParticleArgument: a particle id and its options (kept as text).
@@ -1657,7 +1662,7 @@ impl ArgType {
             ArgType::Id(_) => Arg::Resource(read_id(reader)?),
             // DimensionArgument: checked when the command runs.
             ArgType::Dimension => Arg::Resource(read_id(reader)?),
-            ArgType::Time { min } => {
+            ArgType::Time { min, max } => {
                 let v = reader.read_float()?;
                 let unit = reader.read_unquoted_string();
                 let Some(m) = time_unit(unit) else {
@@ -1672,6 +1677,13 @@ impl ArgType {
                     return Err(CommandError::tr_at(
                         "argument.time.tick_count_too_low",
                         &[min, &ticks],
+                        reader,
+                    ));
+                }
+                if ticks > *max {
+                    return Err(CommandError::tr_at(
+                        "argument.time.tick_count_too_high",
+                        &[max, &ticks],
                         reader,
                     ));
                 }
@@ -1820,15 +1832,15 @@ impl ArgType {
             ArgType::IntRange => Arg::IntRange(read_int_bounds(reader)?),
             ArgType::FloatRange => Arg::DoubleRange(read_double_bounds(reader)?),
             ArgType::Name(_) => Arg::Str(reader.read_string()?),
-            ArgType::Vec2 | ArgType::ColumnPos => {
-                let block = matches!(self, ArgType::ColumnPos);
-                let one = |reader: &mut Reader| {
-                    if block {
-                        parse_coord_int(reader)
-                    } else {
-                        // Vec2Argument.vec2(): integers are centred on the block.
-                        parse_coord_double(reader, true)
-                    }
+            ArgType::Vec2 { .. } | ArgType::ColumnPos => {
+                let center = match self {
+                    ArgType::Vec2 { center } => Some(*center),
+                    _ => None,
+                };
+                let one = |reader: &mut Reader| match center {
+                    None => parse_coord_int(reader),
+                    // Vec2Argument.vec2(): integers are centred on the block unless the argument says not.
+                    Some(center) => parse_coord_double(reader, center),
                 };
                 let x = one(reader)?;
                 if !reader.can_read() || reader.peek() != ' ' {
@@ -2126,7 +2138,7 @@ impl ArgType {
                     suggest_resources(builder, known, "");
                 }
             }
-            ArgType::Vec2 => suggest_coordinates(builder, reg, self, false),
+            ArgType::Vec2 { .. } => suggest_coordinates(builder, reg, self, false),
             ArgType::ColumnPos => suggest_coordinates(builder, reg, self, true),
             ArgType::Name(list) => {
                 let names = match *list {

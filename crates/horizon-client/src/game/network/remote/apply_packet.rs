@@ -1019,6 +1019,18 @@ impl Game<'_> {
             }
             // The same packet for another entity: Entity.lerpMotion.
             C::SetEntityMotion(p) => self.remote_motion(p.id, p.velocity),
+            // ClientPacketListener.handleAddEntityMotion: the impulse added to this player's motion.
+            C::AddEntityMotion(p) if self.remote.as_ref().is_some_and(|r| r.entity_id == p.id) => {
+                if let Some(pl) = self.player.as_mut() {
+                    pl.velocity = Vec3::new(
+                        pl.velocity.x + p.impulse[0],
+                        pl.velocity.y + p.impulse[1],
+                        pl.velocity.z + p.impulse[2],
+                    );
+                }
+            }
+            // And to another entity's.
+            C::AddEntityMotion(p) => self.remote_add_motion(p.id, p.impulse),
             // ClientPacketListener.handleProjectilePowerPacket: the power a
             // hurting projectile accelerates by, sent bundled with its motion.
             C::ProjectilePower(p) => {

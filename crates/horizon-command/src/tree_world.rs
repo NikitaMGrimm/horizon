@@ -40,7 +40,7 @@ pub fn register(d: &mut Dispatcher, root: usize) {
     // spreadplayers <center> <spreadDistance> <maxRange> [under <maxHeight>] <respectTeams> <targets>
     let spread = d.literal(root, "spreadplayers");
     d.requires(spread, GAMEMASTERS);
-    let center = d.argument(spread, "center", ArgType::Vec2);
+    let center = d.argument(spread, "center", ArgType::Vec2 { center: true });
     let dist = d.argument(center, "spreadDistance", float(0.0));
     let range = d.argument(dist, "maxRange", float(1.0));
     let respect = d.argument(range, "respectTeams", ArgType::Bool);
@@ -184,7 +184,14 @@ fn rotate_swing(d: &mut Dispatcher, root: usize) {
             ),
         );
         d.executes(animation, "swing");
-        let duration = d.argument(animation, "duration", ArgType::Time { min: 1 });
+        let duration = d.argument(
+            animation,
+            "duration",
+            ArgType::Time {
+                min: 1,
+                max: i32::MAX,
+            },
+        );
         d.executes(duration, "swing");
     }
 }
@@ -331,11 +338,18 @@ fn worldborder(d: &mut Dispatcher, root: usize) {
             "worldborder.set"
         };
         d.executes(distance, id);
-        let time = d.argument(distance, "time", ArgType::Time { min: 0 });
+        let time = d.argument(
+            distance,
+            "time",
+            ArgType::Time {
+                min: 0,
+                max: i32::MAX,
+            },
+        );
         d.executes(time, id);
     }
     let center = d.literal(w, "center");
-    let pos = d.argument(center, "pos", ArgType::Vec2);
+    let pos = d.argument(center, "pos", ArgType::Vec2 { center: true });
     d.executes(pos, "worldborder.center");
     let damage = d.literal(w, "damage");
     let amount = d.literal(damage, "amount");
@@ -351,7 +365,14 @@ fn worldborder(d: &mut Dispatcher, root: usize) {
     let v = d.argument(wd, "distance", integer(0));
     d.executes(v, "worldborder.warning.distance");
     let wt = d.literal(warning, "time");
-    let v = d.argument(wt, "time", ArgType::Time { min: 0 });
+    let v = d.argument(
+        wt,
+        "time",
+        ArgType::Time {
+            min: 0,
+            max: i32::MAX,
+        },
+    );
     d.executes(v, "worldborder.warning.time");
 }
 

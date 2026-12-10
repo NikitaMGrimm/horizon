@@ -821,6 +821,11 @@ impl ClientSession {
     ) -> Result<Option<Vec<u8>>> {
         let v = self.version;
         let _client_ids = ClientIds(CLIENT_IDS.replace(v.ids()));
+        // 26.4's login_finished ends with the connection options; no older release has them (it compresses
+        // at setup_compression, and encrypts when its key arrives).
+        if (state, id) == (State::Login, packet_ids::login::clientbound::LOGIN_FINISHED) {
+            payload.pop();
+        }
         // 1.21.2 reworked the recipe book (recipe displays, no ids a 1.21.1 client knows): a 1.21.1 client gets no
         // recipe book, so its update_recipes and place_ghost_recipe are not sent. Its recipe_book_add, _remove and
         // _settings have no 1.21.1 id at all (the id tables drop them).
@@ -1035,7 +1040,7 @@ fn layout_then_ids(
 ) -> Result<Sent> {
     if state == State::Play
         && id == packet_ids::play::clientbound::COMMANDS
-        && version.at_most(ServerVersion::V26_2)
+        && version.at_most(ServerVersion::V26_3)
     {
         let absent = |registry: &str| synced::absent(version, registry);
         return Ok(Sent::Rewritten(layout_26_2::commands(
@@ -1434,6 +1439,11 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             b.state = state_down(ids, b.state);
             Some(())
         }
+        // A menu the client lacks (26.4's jukebox) has nothing to open: the screen is not sent.
+        play::Clientbound::OpenScreen(s) => {
+            s.menu = ids.menu.down(s.menu)?;
+            Some(())
+        }
         play::Clientbound::SectionBlocksUpdate(s) => {
             for change in &mut s.changes {
                 let state = state_down(ids, (*change >> 12) as i32);
@@ -1448,11 +1458,6 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
         }
         play::Clientbound::BlockEvent(e) => {
             e.block = down_or_substitute(ids.block, ids.substitutes.block, e.block)?;
-            Some(())
-        }
-        // A menu the client lacks (the jukebox's, new in 26.4) is not opened.
-        play::Clientbound::OpenScreen(s) => {
-            s.menu = ids.menu.down(s.menu)?;
             Some(())
         }
         // An effect the client lacks (added after its release) is not sent.
@@ -2198,6 +2203,32 @@ mod tests {
         s.clientbound(&body(3, &[])).unwrap();
         s.serverbound(3, Vec::new()).unwrap();
         assert_eq!((s.reading(), s.writing()), (State::Play, State::Play));
+    }
+
+    /// 26.3's login_finished is the profile and the session id; 26.4's options byte isn't sent.
+    #[test]
+    fn an_older_clients_login_finished_has_no_options() {
+        let profile = crate::packets::login::GameProfile {
+            uuid: 7,
+            name: "Old".into(),
+            properties: vec![],
+        };
+        let finished = crate::packets::login::Clientbound::LoginFinished(
+            crate::packets::login::LoginFinished {
+                profile,
+                session: 9,
+                options: crate::crypto::OPTION_COMPRESSION,
+            },
+        )
+        .encode();
+        let s = ClientSession::new(ServerVersion::V26_3);
+        let sent = s.clientbound(&finished).unwrap().unwrap();
+        // id 2, uuid 7, "Old", no properties, session 9.
+        let mut want = vec![2];
+        want.extend(7u128.to_be_bytes());
+        want.extend([3, b'O', b'l', b'd', 0]);
+        want.extend(9u128.to_be_bytes());
+        assert_eq!(sent, want);
     }
 
     #[test]

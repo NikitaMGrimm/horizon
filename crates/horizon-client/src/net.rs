@@ -16,7 +16,6 @@ mod mod_packet_tests;
 pub(crate) mod queued_writer;
 use horizon_protocol::{
     PROTOCOL_VERSION,
-    buf::Codec,
     connection::{ConnReader, Connection, Counters},
     crypto::{
         KeyExchange, OPTION_ENCRYPTION, Peer, SessionInfo, SessionKeys, generate_secret,
@@ -1208,14 +1207,19 @@ fn run(
         // one share them, so only the key, compression and finished handling
         // differ below.
         {
-            let mut shared = horizon_protocol::buf::Reader::new(&payload);
-            match id {
-                horizon_protocol::ids::login::clientbound::LOGIN_DISCONNECT => {
-                    let reason = shared.string(262_144).map_err(e)?;
-                    return Ok(Reason::component(&reason, lang));
+            use horizon_protocol::ids::login::clientbound as ids;
+            let shared = match id {
+                ids::LOGIN_DISCONNECT | ids::CUSTOM_QUERY | ids::COOKIE_REQUEST => {
+                    // The whole packet, as the pinned decoder checks it: extra bytes end the login.
+                    Some(login::Clientbound::decode(id, &payload).map_err(e)?)
                 }
-                horizon_protocol::ids::login::clientbound::CUSTOM_QUERY => {
-                    let q = login::CustomQuery::read(&mut shared).map_err(e)?;
+                _ => None,
+            };
+            match shared {
+                Some(login::Clientbound::Disconnect(d)) => {
+                    return Ok(Reason::component(&d.reason_json, lang));
+                }
+                Some(login::Clientbound::CustomQuery(q)) => {
                     c.send(
                         &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
                             transaction: q.transaction,
@@ -1226,8 +1230,7 @@ fn run(
                     .map_err(e)?;
                     continue;
                 }
-                horizon_protocol::ids::login::clientbound::COOKIE_REQUEST => {
-                    let q = login::CookieRequest::read(&mut shared).map_err(e)?;
+                Some(login::Clientbound::CookieRequest(q)) => {
                     let payload = cookies.lock().unwrap().get(&q.key).cloned();
                     c.send(
                         &login::Serverbound::CookieResponse(login::CookieResponse {

@@ -353,10 +353,36 @@ impl SkinPatch {
     }
 }
 impl Component {
+    /// The components that hold stacks, read here; every other one in [`Self::read_flat`]. This frame is on
+    /// every nesting level of a stack, and a debug build reserves room for every local of every arm, so the
+    /// long match stays off the recursion ([`MAX_NESTING`] levels must fit the network threads' stack).
     pub(crate) fn read(kind: i32, r: &mut Reader) -> Result<Self> {
         if kind == component::CONTAINER && ids::quirks().count_first_templates {
             return Ok(Self::Raw(read_legacy_container(r)?));
         }
+        if matches!(
+            kind,
+            component::CHARGED_PROJECTILES | component::BUNDLE_CONTENTS
+        ) {
+            let n = r.count(1024)?;
+            return Ok(Self::Stacks(
+                (0..n).map(|_| Template::read(r)).collect::<Result<_>>()?,
+            ));
+        }
+        // A block predicate's exact component matchers hold components, these among them.
+        if matches!(kind, component::CAN_PLACE_ON | component::CAN_BREAK) {
+            if let Some(bytes) = v1_21_5::read(kind, r)? {
+                return Ok(Self::Raw(bytes));
+            }
+            let start = r.position();
+            skip::component(kind, r)?;
+            return Ok(Self::Raw(r.since(start).to_vec()));
+        }
+        Self::read_flat(kind, r)
+    }
+
+    #[inline(never)]
+    fn read_flat(kind: i32, r: &mut Reader) -> Result<Self> {
         if kind == component::PROFILE && ids::quirks().optional_profile_fields {
             return read_optional_profile(r).map(Self::Profile);
         }
@@ -431,7 +457,6 @@ impl Component {
             CUSTOM_DATA => Self::Nbt(r.nbt()?),
             // `item_model` and `tooltip_style` (which names the style's
             // `tooltip/<path>_background` and `_frame` sprites): an `Identifier`.
-            // One arm: each arm adds to this recursive function's debug frame.
             ITEM_MODEL | TOOLTIP_STYLE => Self::Ident(r.string(32767)?),
             LORE => {
                 let n = r.count(256)?;
@@ -661,13 +686,7 @@ impl Component {
     pub(crate) fn write(&self, kind: i32, w: &mut Writer) {
         match self {
             Self::Raw(bytes) => {
-                let legacy = if kind == component::CONTAINER
-                    && matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates)
-                {
-                    write_legacy_container(bytes).ok()
-                } else {
-                    v1_21_5::write(kind, bytes).or_else(|| v26_3::write(kind, bytes))
-                };
+                let legacy = raw_for_client(kind, bytes).ok().flatten();
                 w.bytes(legacy.as_deref().unwrap_or(bytes));
             }
             // Nothing renumbered (a 26.3 client): written as they are, as the enchantments below.
@@ -1045,6 +1064,26 @@ enum Older {
 /// `minecraft:brick` (26.4): an older pot's undecorated side.
 const BRICK: i32 = 1166;
 
+/// A newer server's four optional pot sides, rewritten with their items' pinned ids. Kept out of
+/// [`older_layout`]: that frame is on every nesting level of a stack, and a debug build reserves room for
+/// every local of every arm.
+#[inline(never)]
+fn pot_templates(r: &mut Reader, w: &mut Writer) -> Result<()> {
+    for _ in 0..4 {
+        let side = if r.bool()? {
+            Some(Template::read(r)?)
+        } else {
+            None
+        };
+        w.bool(side.is_some());
+        if let Some(side) = side {
+            let _pinned = ids::pinned();
+            Template::write(&side, w);
+        }
+    }
+    Ok(())
+}
+
 /// Reads the start of a component `kind` (a pinned id) whose layout changed since the version of the
 /// server whose packet is read on this thread ([`ids::quirks`]).
 fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
@@ -1103,18 +1142,7 @@ fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
                     }
                 }
             } else {
-                for _ in 0..4 {
-                    let side = if r.bool()? {
-                        Some(Template::read(r)?)
-                    } else {
-                        None
-                    };
-                    w.bool(side.is_some());
-                    if let Some(side) = side {
-                        let _pinned = ids::pinned();
-                        Template::write(&side, &mut w);
-                    }
-                }
+                pot_templates(r, &mut w)?;
             }
             Older::Rewritten(w.data)
         }
@@ -1372,11 +1400,33 @@ fn value_down(kind: i32, quirks: ids::Quirks, pinned: &[u8]) -> Result<Vec<u8>> 
 }
 
 /// A stack's components, without those an older client being written for lacks.
+/// A raw component's bytes for the client being written: `Ok(None)` when they
+/// go as they are, an error when the value has no form on its side.
+fn raw_for_client(kind: i32, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    if kind == component::CONTAINER
+        && matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.count_first_templates)
+    {
+        return Ok(write_legacy_container(bytes).ok());
+    }
+    if let Some(bytes) = v1_21_5::write(kind, bytes) {
+        return Ok(Some(bytes));
+    }
+    v26_3::write(kind, bytes).transpose()
+}
+
+/// Whether an added component can be written for the client: its id exists
+/// there, and a raw value converts (one that doesn't is left out of the patch).
+fn writable(kind: i32, c: &Component) -> bool {
+    ids::component(kind) >= 0
+        && !(matches!(ids::active(), Some((_, ids::Way::Down)))
+            && matches!(c, Component::Raw(bytes) if raw_for_client(kind, bytes).is_err()))
+}
+
 fn write_patch(s: &Stack, w: &mut Writer) {
     let has = |kind: i32| ids::component(kind) >= 0;
-    w.varint(s.added.iter().filter(|(k, _)| has(*k)).count() as i32);
+    w.varint(s.added.iter().filter(|(k, c)| writable(*k, c)).count() as i32);
     w.varint(s.removed.iter().filter(|k| has(**k)).count() as i32);
-    for (kind, c) in s.added.iter().filter(|(k, _)| has(*k)) {
+    for (kind, c) in s.added.iter().filter(|(k, c)| writable(*k, c)) {
         w.varint(ids::component(*kind));
         write_value(*kind, c, w);
     }
@@ -1488,7 +1538,7 @@ impl Codec<Option<Stack>> for DelimitedSlot {
             return;
         }
         let has = |kind: i32| ids::component(kind) >= 0;
-        let added: Vec<_> = s.added.iter().filter(|(k, _)| has(*k)).collect();
+        let added: Vec<_> = s.added.iter().filter(|(k, c)| writable(*k, c)).collect();
         let removed: Vec<_> = s.removed.iter().filter(|k| has(**k)).collect();
         w.varint(added.len() as i32);
         w.varint(removed.len() as i32);

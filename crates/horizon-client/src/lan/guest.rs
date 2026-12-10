@@ -1678,8 +1678,8 @@ fn write_consume_effect(
 }
 
 /// `Consumable.STREAM_CODEC` from `Consumable.CODEC`'s saved form. A field the
-/// stack leaves out is written at its codec default: 1.6 seconds, eat, the
-/// generic eat sound, particles, no effects.
+/// stack leaves out is written at its codec default: 1.6 seconds, eat, no
+/// sound, particles, no effects.
 fn write_consumable(
     value: &horizon_core::nbt::Tag,
     ids: &dyn Fn(&str, &str) -> Option<i32>,

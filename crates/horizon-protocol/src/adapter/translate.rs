@@ -67,9 +67,15 @@ pub fn clientbound(
     let Some(ids) = session.version.ids() else {
         return Ok(Some((id, None)));
     };
-    // An older server's login is decoded by the client in its own layout (`net.rs`): the RSA
-    // exchange, the compression packet and the login finished never reach the pinned 26.4 readers.
-    if state == State::Login {
+    // An older server's RSA encryption request and compression packet stay in its own layout: the client
+    // reads them with [`super::session::LegacyHello`] and applies the threshold at once (`net.rs`). The
+    // login finished still goes through the steps below, which end it in 26.3's layout.
+    if state == State::Login
+        && matches!(
+            id,
+            packet_ids::login::clientbound::KEY | packet_ids::login::clientbound::SETUP_COMPRESSION
+        )
+    {
         return Ok(Some((id, None)));
     }
     use packet_ids::play::clientbound as cb;
@@ -264,15 +270,24 @@ pub fn clientbound(
             let _legacy = session.legacy_item_context();
             advancements(ids, payload, session.version.at_most(ServerVersion::V26_2))?
         }
+        // 26.3 lays both out as 26.4 does: only their registry ids are renumbered.
         (State::Play, cb::LEVEL_PARTICLES) => {
             let _legacy = session.legacy_item_context();
-            particles(ids, payload)?
+            if session.version.at_most(ServerVersion::V26_2) {
+                particles(ids, payload)?
+            } else {
+                redecode(ids, id, payload)?
+            }
         }
-        (State::Play, cb::EXPLODE) if session.version.at_most(ServerVersion::V26_2) => {
-            // 26.3 adds whether the blast's sound plays, last; 26.2 always played it.
-            let mut body = payload.to_vec();
-            body.push(1);
-            redecode(ids, id, &body)?
+        (State::Play, cb::EXPLODE) => {
+            if session.version.at_most(ServerVersion::V26_2) {
+                // 26.3 adds whether the blast's sound plays, last; 26.2 always played it.
+                let mut body = payload.to_vec();
+                body.push(1);
+                redecode(ids, id, &body)?
+            } else {
+                redecode(ids, id, payload)?
+            }
         }
         (State::Play, cb::MOVE_ENTITY_POS) if session.version.at_most(ServerVersion::V26_2) => {
             move_entity(payload, true, false)?
@@ -309,6 +324,17 @@ pub fn clientbound(
             }
             strip_id(p.encode())
         }
+        (State::Play, cb::OPEN_SCREEN) => {
+            // 26.4 put its jukebox menu at 8: every older menu from the anvil on moves up one.
+            let mut p = decode_play(ids, id, payload)?;
+            if let play::Clientbound::OpenScreen(screen) = &mut p {
+                screen.menu = ids
+                    .menu
+                    .up(screen.menu)
+                    .ok_or_else(|| crate::Error::new("unknown legacy menu type"))?;
+            }
+            strip_id(p.encode())
+        }
         (State::Play, cb::BLOCK_ENTITY_DATA) => {
             let mut p = decode_play(ids, id, payload)?;
             if let play::Clientbound::BlockEntityData(b) = &mut p {
@@ -319,21 +345,6 @@ pub fn clientbound(
                 b.kind = kind;
             }
             strip_id(p.encode())
-        }
-        // Every older release numbers its menus apart from the pin (26.4 added the jukebox's).
-        (State::Play, cb::OPEN_SCREEN) => {
-            let mut r = Reader::new(payload);
-            let mut screen = play::OpenScreen::read(&mut r)?;
-            if r.remaining() != 0 {
-                return Err(crate::Error::new("bytes left after an open_screen"));
-            }
-            screen.menu = ids
-                .menu
-                .up(screen.menu)
-                .ok_or_else(|| crate::Error::new("unknown legacy menu type"))?;
-            let mut w = Writer::new();
-            play::OpenScreen::write(&screen, &mut w);
-            w.data
         }
         (State::Play, cb::BLOCK_UPDATE) => {
             let mut p = decode_play(ids, id, payload)?;

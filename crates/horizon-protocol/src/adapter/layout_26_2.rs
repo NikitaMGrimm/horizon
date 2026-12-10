@@ -241,7 +241,9 @@ pub(super) fn commands(
                         }];
                     } else if name == "minecraft:time" {
                         let min = match play::ArgumentProperties::decode(parser, &p.1) {
-                            Ok(play::ArgumentProperties::Time { min, .. }) => min.unwrap_or(0),
+                            Ok(play::ArgumentProperties::Time { min, .. }) => {
+                                min.unwrap_or(i32::MIN)
+                            }
                             _ => 0,
                         };
                         let mut w = Writer::new();

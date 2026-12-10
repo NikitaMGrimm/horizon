@@ -169,6 +169,27 @@ impl FluidKind {
     ];
     /// 26.4's registry: flowing water and lava are levels of water and lava, not entries.
     pub const REGISTRY: [Self; 3] = [Self::Empty, Self::Water, Self::Lava];
+    /// Its id in 26.4's registry ([`Self::REGISTRY`]), the flowing kinds sharing their fluid's; a mod's
+    /// fluid has none.
+    pub const fn registry_id(self) -> Option<u8> {
+        match self {
+            Self::Empty => Some(0),
+            Self::Water | Self::FlowingWater => Some(1),
+            Self::Lava | Self::FlowingLava => Some(2),
+            Self::Mod(_) | Self::ModFlowing(_) => None,
+        }
+    }
+    /// The kind a 26.4 registry id names, flowing unless `source`.
+    pub const fn from_registry_id(id: u8, source: bool) -> Option<Self> {
+        Some(match (id, source) {
+            (0, _) => Self::Empty,
+            (1, true) => Self::Water,
+            (1, false) => Self::FlowingWater,
+            (2, true) => Self::Lava,
+            (2, false) => Self::FlowingLava,
+            _ => return None,
+        })
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Empty => "minecraft:empty",
@@ -303,16 +324,17 @@ impl FluidState {
             amount: if flowing { 1 } else { 8 },
             falling: false,
         };
+        let mut source = None;
         if let Some(properties) = value
             .get("properties")
             .and_then(serde_json::Value::as_object)
         {
-            // 26.4 names the source/flowing split `source`; older states used `falling`.
-            if let Some(source) = properties
+            // 26.4 says whether it is a source (FlowingFluid.SOURCE); older states said falling.
+            source = properties
                 .get("source")
                 .and_then(serde_json::Value::as_str)
-                .map(|v| v == "true")
-            {
+                .map(|v| v == "true");
+            if let Some(source) = source {
                 if !source {
                     state.kind = match state.kind {
                         FluidKind::Water => FluidKind::FlowingWater,
@@ -339,6 +361,10 @@ impl FluidState {
             {
                 state.amount = value as u8;
             }
+        }
+        // FlowingFluid.isFalling in 26.4: a flowing fluid at the full level falls.
+        if source == Some(false) {
+            state.falling = state.amount == 8;
         }
         Ok(state)
     }
@@ -747,8 +773,10 @@ mod mod_fluid_tests {
         assert_eq!(oil("test:again", "test:flowing_again"), first);
         let state = FluidState::new(FluidKind::ModFlowing(first), 3, false);
         let json = state.to_json().unwrap();
-        // 26.4 has one registry entry per fluid: flowing is `source` false under the fluid's id.
-        assert!(json.contains(r#""id":"test:again""#) && json.contains(r#""source":"false""#));
+        // 26.4 names a flowing state by its fluid, flowing because it isn't a source.
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["id"], "test:again");
+        assert_eq!(value["properties"]["source"], "false");
         assert_eq!(FluidState::from_json(&json).unwrap(), state);
         let bytes = postcard::to_allocvec(&FluidKind::Mod(first)).unwrap();
         assert_eq!(
