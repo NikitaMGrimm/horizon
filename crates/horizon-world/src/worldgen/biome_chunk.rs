@@ -1,4 +1,4 @@
-//! Quart-resolution biome storage and section-atomic noise-biome filling.
+//! Quart and block-resolution biome storage and section-atomic filling.
 use crate::heightmap::{Heightmap, HeightmapError, HeightmapType};
 use horizon_core::{
     biome::BiomeZoom,
@@ -6,12 +6,25 @@ use horizon_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+const FIDDLE_A: i64 = 6364136223846793005;
+const FIDDLE_B: i64 = 1442695040888963407;
+
 #[derive(Clone, Debug)]
 pub struct BiomeChunk<T> {
     position: ChunkPos,
     min_y: i32,
     height: i32,
     sections: Vec<[T; 64]>,
+}
+
+/// A chunk's baked 16×16×16 biome sections. The generator keeps this dense
+/// representation until the client-side paletted section is made.
+#[derive(Clone, Debug)]
+pub struct BlockBiomeChunk<T> {
+    position: ChunkPos,
+    min_y: i32,
+    height: i32,
+    sections: Vec<[T; 4096]>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum BiomeFillError<E> {
@@ -67,6 +80,13 @@ impl<T: Clone> BiomeChunk<T> {
     }
     pub fn section(&self, index: usize) -> Option<&[T; 64]> {
         self.sections.get(index)
+    }
+    pub fn set_section(&mut self, index: usize, values: [T; 64]) -> bool {
+        let Some(section) = self.sections.get_mut(index) else {
+            return false;
+        };
+        *section = values;
+        true
     }
     /// Vanilla clamps quart Y to the chunk and wraps X/Z to the local 4×4 grid.
     /// The caller is responsible for selecting the chunk containing X/Z.
@@ -140,6 +160,163 @@ impl<T: Clone> BiomeChunk<T> {
         }
         Ok(())
     }
+}
+
+impl<T: Clone> BlockBiomeChunk<T> {
+    pub fn heap_bytes(&self) -> usize {
+        self.sections.capacity() * std::mem::size_of::<[T; 4096]>()
+    }
+    pub fn new(
+        position: ChunkPos,
+        min_y: i32,
+        height: i32,
+        default: T,
+    ) -> Result<Self, HeightmapError> {
+        Heightmap::new(HeightmapType::WorldSurfaceWg, min_y, height)?;
+        Ok(Self {
+            position,
+            min_y,
+            height,
+            sections: (0..height / 16)
+                .map(|_| std::array::from_fn(|_| default.clone()))
+                .collect(),
+        })
+    }
+    pub fn position(&self) -> ChunkPos {
+        self.position
+    }
+    pub fn section(&self, index: usize) -> Option<&[T; 4096]> {
+        self.sections.get(index)
+    }
+    pub fn biome(&self, block: [i32; 3]) -> &T {
+        let y = block[1].clamp(self.min_y, self.min_y + self.height - 1);
+        let section = ((y - self.min_y) >> 4) as usize;
+        &self.sections[section][index_block(block[0], y, block[2])]
+    }
+    pub fn set(&mut self, block: [i32; 3], value: T) {
+        let y = block[1].clamp(self.min_y, self.min_y + self.height - 1);
+        let section = ((y - self.min_y) >> 4) as usize;
+        self.sections[section][index_block(block[0], y, block[2])] = value;
+    }
+}
+
+/// Bake the 26.4 `CachedChunkBiomeResolver` result for one chunk. The source
+/// closure receives absolute quart coordinates, including the one-cell margin
+/// around the target chunk.
+pub fn bake_block_biomes<T: Clone>(
+    position: ChunkPos,
+    min_y: i32,
+    height: i32,
+    seed: i64,
+    mut noise_biome: impl FnMut([i32; 3]) -> T,
+) -> Result<BlockBiomeChunk<T>, HeightmapError> {
+    let mut out = BlockBiomeChunk::new(position, min_y, height, noise_biome([0, min_y >> 2, 0]))?;
+    let min_quart = [
+        position.x.wrapping_mul(4).wrapping_sub(1),
+        (min_y >> 2).wrapping_sub(1),
+        position.z.wrapping_mul(4).wrapping_sub(1),
+    ];
+    let y_size = height / 4 + 2;
+    let mut noise = Vec::with_capacity((6 * y_size * 6) as usize);
+    let mut fiddles = Vec::with_capacity((6 * y_size * 6) as usize);
+    for x in 0..6 {
+        for z in 0..6 {
+            for y in 0..y_size {
+                let quart = [min_quart[0] + x, min_quart[1] + y, min_quart[2] + z];
+                noise.push(noise_biome(quart));
+                let mut mixed = prepare_fiddle_seed(seed, quart);
+                let x_fiddle = fiddle_value(mixed);
+                mixed = next_fiddle_seed(seed, mixed);
+                let y_fiddle = fiddle_value(mixed);
+                mixed = next_fiddle_seed(seed, mixed);
+                let z_fiddle = fiddle_value(mixed);
+                fiddles.push([x_fiddle, y_fiddle, z_fiddle]);
+            }
+        }
+    }
+    let index =
+        |x: i32, y: i32, z: i32| -> usize { ((x * 6 + z) as usize) * y_size as usize + y as usize };
+    let noise_at = |x: i32, y: i32, z: i32| -> &T { &noise[index(x, y, z)] };
+    let fiddle_at = |x: i32, y: i32, z: i32| -> [f64; 3] { fiddles[index(x, y, z)] };
+    for y in min_y..min_y + height {
+        for z in position.z * 16..position.z * 16 + 16 {
+            for x in position.x * 16..position.x * 16 + 16 {
+                let shifted = [x - 2, y - 2, z - 2];
+                let base = shifted.map(|v| v >> 2);
+                let fraction = shifted.map(|v| f64::from(v & 3) / 4.0);
+                let parent = [
+                    base[0] - min_quart[0],
+                    base[1] - min_quart[1],
+                    base[2] - min_quart[2],
+                ];
+                let mut selected = 0;
+                let mut best = f64::INFINITY;
+                for corner in 0..8 {
+                    let x_even = (corner & 4) == 0;
+                    let y_even = (corner & 2) == 0;
+                    let z_even = (corner & 1) == 0;
+                    let cx = parent[0] + i32::from(!x_even);
+                    let cy = parent[1] + i32::from(!y_even);
+                    let cz = parent[2] + i32::from(!z_even);
+                    let f = fiddle_at(cx, cy, cz);
+                    let dx = if x_even {
+                        fraction[0]
+                    } else {
+                        fraction[0] - 1.0
+                    } + f[0];
+                    let dy = if y_even {
+                        fraction[1]
+                    } else {
+                        fraction[1] - 1.0
+                    } + f[1];
+                    let dz = if z_even {
+                        fraction[2]
+                    } else {
+                        fraction[2] - 1.0
+                    } + f[2];
+                    let distance = dx * dx + dy * dy + dz * dz;
+                    if best > distance {
+                        best = distance;
+                        selected = corner;
+                    }
+                }
+                let chosen = [
+                    parent[0] + i32::from((selected & 4) != 0),
+                    parent[1] + i32::from((selected & 2) != 0),
+                    parent[2] + i32::from((selected & 1) != 0),
+                ];
+                out.set([x, y, z], noise_at(chosen[0], chosen[1], chosen[2]).clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn prepare_fiddle_seed(seed: i64, [x, y, z]: [i32; 3]) -> i64 {
+    let mut mixed = seed
+        .wrapping_mul(seed.wrapping_mul(FIDDLE_A).wrapping_add(FIDDLE_B))
+        .wrapping_add(i64::from(x));
+    mixed = mixed
+        .wrapping_mul(mixed.wrapping_mul(FIDDLE_A).wrapping_add(FIDDLE_B))
+        .wrapping_add(i64::from(y));
+    mixed = mixed
+        .wrapping_mul(mixed.wrapping_mul(FIDDLE_A).wrapping_add(FIDDLE_B))
+        .wrapping_add(i64::from(z));
+    mixed
+}
+
+fn next_fiddle_seed(seed: i64, mixed: i64) -> i64 {
+    mixed
+        .wrapping_mul(mixed.wrapping_mul(FIDDLE_A).wrapping_add(FIDDLE_B))
+        .wrapping_add(seed)
+}
+
+fn fiddle_value(seed: i64) -> f64 {
+    (((seed >> 24) & 1023) as f64 / 1024.0 - 0.5) * 0.9
+}
+
+fn index_block(x: i32, y: i32, z: i32) -> usize {
+    (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
 }
 fn index(x: i32, y: i32, z: i32) -> usize {
     (((y & 3) << 4) | ((z & 3) << 2) | (x & 3)) as usize
