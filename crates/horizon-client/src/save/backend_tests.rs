@@ -272,7 +272,7 @@ fn save_dir_routes_chunks_entities_and_poi_through_the_backend() {
     let old_poi = NamedTag {
         name: "".into(),
         tag: Tag::compound([
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             (
                 "Sections",
                 Tag::compound([(
