@@ -2935,9 +2935,11 @@ fn env_graphics_override(horizon_api: Option<&str>, wgpu_backend: bool) -> Optio
 }
 
 fn options_manual_api(home: &Path) -> Option<(&'static str, &'static str)> {
-    let text =
-        crate::instances::read_text_capped(&home.join("options.txt"), crate::instances::MAX_TEXT_FILE)
-            .ok()?;
+    let text = crate::instances::read_text_capped(
+        &home.join("options.txt"),
+        crate::instances::MAX_TEXT_FILE,
+    )
+    .ok()?;
     let mut last = None;
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
@@ -2955,9 +2957,10 @@ fn options_manual_api(home: &Path) -> Option<(&'static str, &'static str)> {
 }
 
 fn configured_api(home: &Path) -> ConfiguredApi {
-    if let Ok(text) =
-        crate::instances::read_text_capped(&home.join(GRAPHICS_FILE), crate::instances::MAX_TEXT_FILE)
-    {
+    if let Ok(text) = crate::instances::read_text_capped(
+        &home.join(GRAPHICS_FILE),
+        crate::instances::MAX_TEXT_FILE,
+    ) {
         let mut last = None;
         for line in text.lines() {
             let Some((key, value)) = line.split_once(':') else {
@@ -6512,10 +6515,7 @@ pub fn {f}("
             "version:4790\npreferredGraphicsBackend:\"opengl\"\npreferredGraphicsBackend:\"default\"\n",
         )
         .unwrap();
-        assert_eq!(
-            configured_api(&root),
-            ConfiguredApi::Auto
-        );
+        assert_eq!(configured_api(&root), ConfiguredApi::Auto);
         assert_eq!(
             fs::read_to_string(root.join(GRAPHICS_FILE)).unwrap(),
             "graphicsApi:AUTO\n"
@@ -6524,7 +6524,15 @@ pub fn {f}("
         // Inherited environment override (single and both variables) leaves files untouched and names them.
         fs::remove_file(root.join("options.txt")).unwrap();
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "windows", &root, &root, "", Some("opengl"), false),
+            start_crash_action_with_env(
+                &gl_log,
+                "windows",
+                &root,
+                &root,
+                "",
+                Some("opengl"),
+                false
+            ),
             Some(StartCrashAction::EnvOverride {
                 crashed: "OpenGL",
                 var_name: "HORIZON_GRAPHICS_API",
