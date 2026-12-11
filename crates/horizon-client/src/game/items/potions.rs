@@ -633,7 +633,7 @@ pub(super) fn same_protection_armor(
     cached.len() == now.len()
         && cached.iter().zip(now).all(|(a, b)| match (a, b) {
             (None, None) => true,
-            (Some(a), Some(b)) => a.item == b.item && a.count == b.count && a.extra == b.extra,
+            (Some(a), Some(b)) => a.item == b.item && a.count == b.count && a.same_extra(b),
             _ => false,
         })
 }
@@ -1765,7 +1765,7 @@ impl Game<'_> {
             Who::Mob(id) => self
                 .lan
                 .as_ref()
-                .and_then(|h| h.hub.guests.iter().find(|g| g.entity_id as u32 == id))
+                .and_then(|h| h.hub.guests.find_entity(id as i32, |_| true))
                 .and_then(|g| g.vehicle),
         };
         let vehicle = vehicle_of(owner);

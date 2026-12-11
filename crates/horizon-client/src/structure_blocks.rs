@@ -22,6 +22,7 @@ const CUSTOM_DATA: &str = "minecraft:custom_data";
 /// `minecraft:custom_data` (which vanilla loads as is).
 fn loot_item(s: &horizon_world::loot::LootStack) -> ItemStack {
     let mut item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from(s.item.as_str()),
         count: s.count.max(0) as u32,
         damage: s.damage.max(0) as u32,
@@ -80,7 +81,7 @@ pub fn loot_item_with_components(s: &horizon_world::loot::LootStack) -> ItemStac
 
 /// The exploration map search an item still waits for, removed from it.
 pub fn take_pending_map(item: &mut ItemStack) -> Option<horizon_world::loot::ExplorationMap> {
-    let data = item.extra.as_deref_mut()?;
+    let data = item.extra.as_mut().map(std::sync::Arc::make_mut)?;
     let i = data
         .other
         .iter()

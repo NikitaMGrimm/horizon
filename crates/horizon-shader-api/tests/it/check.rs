@@ -616,6 +616,17 @@ fn the_entity_stage_is_checked_like_the_material_s() {
     );
 }
 
+/// `EntityInput.entity_material` is there for a pack whose files name it, and only then.
+#[test]
+fn an_entity_stage_has_its_material_id_where_it_names_it() {
+    let reads = "fn entity(input: EntityInput) -> Surface {\n    \
+                 return Surface(input.albedo * f32(input.entity_material));\n}\n";
+    let report = entity_pack(reads).unwrap();
+    assert!(report.stages[0].entity_material());
+    let plain = "fn entity(input: EntityInput) -> Surface { return Surface(input.albedo); }\n";
+    assert!(!entity_pack(plain).unwrap().stages[0].entity_material());
+}
+
 /// A pack with `[ray_tracing]` whose post pass is `post`.
 fn traced(post: &str) -> Result<horizon_shader_api::Report, Vec<Problem>> {
     post_pack(post, TONEMAP, "[ray_tracing]\n")
@@ -1374,7 +1385,7 @@ fn a_traced_pack_that_doesn_t_name_ray_entity_composes_as_before() {
         hashes,
         [
             "799b33836c979da0988245348c9d7ed9bb42b16f499794e7dcfc711b9fadc7cd",
-            "dccdd1f28f0ea7624e8a4c006f80196bf2311c61dc116e29ae33878c97ac0a06",
+            "6f2972cbf3fe4e356bfa0b2cb640b00c4ff4ecda46df564c525110b0f9e3e07b",
             "e646501b8bcd9097579a8bcb14e11710439d85617dfc61b044bde4e0490c8681",
             "6c25d87e7bd62b1d8ba9fccc35d6ef6426a845e344e3bf45c197afdf1bdb7db2",
         ]
@@ -1418,7 +1429,7 @@ fn a_traced_pack_that_reads_no_hit_look_composes_as_before() {
         hashes,
         [
             "4f8521322a8e7da2f5eef9345eafa5e0a03329d460e7ccfdb5dc7c30de5e0342",
-            "cf83d4f5161d6cff5cce8e868f0e683533f088620d14a442b154b098c7f77682",
+            "7c79426cd25ad64e51b9a396d928326fecf08fe5596da36e95fc49a338887a6a",
             "dd8aade96c75cdd11a2866b8ab9164c7a7d36355d317dc527de0b1eba4f4880c",
             "1e944762ceee869009feb9a014806d08aa635aa706fb2683cdf1b28e4b325880",
         ]
