@@ -486,12 +486,14 @@ fn the_balance_stays_a_number_at_the_edges() {
 /// count of one flag per ten seconds, weighing 2: counted once it is `tolerance_ms` and a tick
 /// ahead, sent back at once, and kicked within eight minutes from 3% up: a level rises by 2 for
 /// each ten seconds with a flag and decays by 1 in them, however many flags the ten seconds held,
-/// so 15% takes as long as 3%. Below 2% the level never rises. Printed with `--nocapture`.
+/// so 15% takes as long as 3%. The 1.01x and 1.02x cases do not reach the kick threshold. The
+/// matrix includes the subtle 1.03x to 1.3x drift range and the 1.5x timer case. Printed with
+/// `--nocapture`.
 #[test]
 fn a_slightly_sped_up_client_is_sent_back_within_seconds_and_kicked_within_minutes() {
     let mut config = Config::default();
     (config.timer.setback, config.timer.alert, config.timer.kick) = (2.0, 5.0, 20.0);
-    for factor in [1.01, 1.02, 1.03, 1.05, 1.10, 1.15] {
+    for factor in [1.01, 1.02, 1.03, 1.05, 1.10, 1.15, 1.30, 1.50] {
         let mut b = Balance::default();
         let mut player = Player::default();
         let (mut owed, mut flags, mut counted) = (0.0, 0u32, 0u32);
