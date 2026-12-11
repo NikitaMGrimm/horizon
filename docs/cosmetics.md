@@ -275,7 +275,7 @@ same cached `/v1/worn` answers as what they wear (no request of its own, nothing
 
 - **The flag**: `horizon_cosmetics::ON_BY_DEFAULT` is `true`. `HORIZON_COSMETICS=0` turns
   everything off for one run (no thread, no request, no setting, no drawing), `=1` on;
-  `HORIZON_COSMETICS_API=<url>` points the game at another service, and
+  `HORIZON_COSMETICS_API=<url>` points the game and launcher's Wardrobe at another service, and
   `HORIZON_COSMETICS_LOCAL=<folder>` reads items from a folder instead: every player and every
   mannequin wears its first item of each slot, and every mannequin plays the folder's first
   emote over and over (the art and the bench, without the network).
