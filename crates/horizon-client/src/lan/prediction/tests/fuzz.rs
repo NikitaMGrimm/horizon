@@ -479,6 +479,8 @@ pub(super) enum Cheat {
     Boost(f64, bool),
     /// Sprints without a word of it (it walks as far as the server knows); `.0`: jumping too.
     Sprint(bool),
+    /// Keeps sprint speed while the server has the player using an item.
+    NoSlow,
     /// This much less of a fall on every tick in the air.
     Light(f64),
     /// Flies level at `.0` a tick for `.1` ticks, plays fair for `.2`, again and again.
@@ -756,7 +758,7 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
             Cheat::Hop | Cheat::Light(_) | Cheat::Boost(_, true) | Cheat::Sprint(true) => {
                 FORWARD | SPRINT | JUMP
             }
-            Cheat::Boost(_, false) | Cheat::Sprint(false) => FORWARD | SPRINT,
+            Cheat::Boost(_, false) | Cheat::Sprint(false) | Cheat::NoSlow => FORWARD | SPRINT,
         };
         pilot.left = u32::MAX;
     }
@@ -1048,14 +1050,19 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
         }
         let (input, yaw, pitch) = pilot.next(rng, i);
         (client.yaw, client.pitch) = (yaw, pitch);
-        let idle = cheat.is_none() && using.end.max(server_using.end) <= i;
-        if idle && taps == 0 && rng.chance(chance / 4.0) {
+        let no_slow = matches!(cheat, Some(Cheat::NoSlow));
+        let idle = (cheat.is_none() || no_slow) && using.end.max(server_using.end) <= i;
+        if idle && taps == 0 && (no_slow || rng.chance(chance / 4.0)) {
             if rng.chance(0.3) {
                 taps = 2 + rng.below(8) as usize;
                 tap_at = i;
             } else {
                 // The client's use goes on a few ticks after the server's ends.
-                let length = 5 + rng.below(30) as usize;
+                let length = if no_slow {
+                    12
+                } else {
+                    5 + rng.below(30) as usize
+                };
                 using = i..i + length + rng.below(7) as usize;
                 (started, let_go) = (Some(length), false);
                 uses += 1;
@@ -1083,8 +1090,9 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
                 format!("tick {i}: item used for {length} and let go"),
             );
         }
-        client.item_use_speed = using.contains(&i).then_some(0.2);
-        client.item_use_slows_sprint = using.contains(&i);
+        let using_item = using.contains(&i);
+        client.item_use_speed = (!no_slow && using_item).then_some(0.2);
+        client.item_use_slows_sprint = !no_slow && using_item;
         let before = client.position;
         let grounded = client.ground.on_ground;
         if matches!(cheat, Some(Cheat::Hop)) && i >= 20 {
@@ -1550,6 +1558,56 @@ fn a_flight_started_after_each_excuse_source_is_judged() {
         assert!(
             first.is_some_and(|tick| (10..70).contains(&tick)),
             "{source:?} kept the flight excused: first counted tick {first:?}, max offset {max_offset}, max gross {max_gross}, max ticks {max_ticks}"
+        );
+    }
+}
+
+/// A client that keeps its sprint speed while eating or blocking is off the replay wherever
+/// vanilla movement has to combine item use with a terrain slowdown. The grounded profiles include
+/// the low ceiling, steps, soft blocks and climbable blocks that can otherwise hide the mismatch.
+#[test]
+fn a_no_slow_client_is_counted_on_grounded_terrain() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let terrains = [
+        Terrain::Flat,
+        Terrain::Ice,
+        Terrain::Headhitter,
+        Terrain::Steps,
+        Terrain::Soft,
+        Terrain::Climb,
+    ];
+    for (index, &terrain) in terrains.iter().enumerate() {
+        let seed = 0x4E4F_534C_4F57_u64.wrapping_add(index as u64);
+        let mut rng = Rng::new(seed);
+        let mut sim = Sim {
+            f,
+            world: scene(f, terrain, &mut rng),
+        };
+        let at = sim.place(&mut rng);
+        let flown = fly(
+            &mut sim,
+            &mut rng,
+            &Flight {
+                start: at,
+                ticks: 240,
+                glider: false,
+                steep: false,
+                chance: 0.0,
+                cheat: Some(Cheat::NoSlow),
+                told: None,
+                kick: None,
+                kit: Kit::default(),
+            },
+        );
+        assert!(
+            flown.over > 0,
+            "{terrain:?}: no item-use movement was counted from {at:?}"
+        );
+        assert!(
+            flown.prediction > 0.0,
+            "{terrain:?}: no prediction level was raised from {at:?}"
         );
     }
 }
