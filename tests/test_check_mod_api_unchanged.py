@@ -594,7 +594,8 @@ class CompareTests(unittest.TestCase):
                 source.parent.mkdir(parents=True)
                 source.write_text("pub mod features {}\n")
             status, text = self.run_compare(
-                {"parts_registration_modules.rs": line}, {},
+                {"parts_registration_modules.rs": line},
+                {"parts_registration_modules.rs": ""},
                 base_root=base_root, head_root=head_root, allow_added=True)
         self.assertEqual(status, 1)
         self.assertIn("with no added catalog hook", text)
