@@ -285,17 +285,6 @@ fn attribute_bool(data: &Tag, name: &str, default: bool) -> bool {
     }
 }
 
-fn argb_colour(tag: &Tag) -> Option<i32> {
-    if let Tag::String(s) = tag {
-        let value = s.to_string_lossy();
-        let hex = value.strip_prefix('#')?;
-        if hex.len() == 8 {
-            return i32::from_str_radix(hex, 16).ok();
-        }
-    }
-    colour(tag).map(|value| value | 0xff00_0000u32 as i32)
-}
-
 fn number(tag: &Tag) -> Option<f32> {
     match tag {
         Tag::Float(bits) => Some(f32::from_bits(*bits)),
@@ -313,11 +302,17 @@ fn attribute_float(data: &Tag, name: &str, default: f32) -> Option<f32> {
         None => number(value)?,
         Some("override") => argument()?,
         Some("alpha_blend") => {
-            let Tag::Compound(argument) = value.get("argument")? else {
-                return None;
+            let argument = value.get("argument")?;
+            let (value, alpha) = match argument {
+                Tag::Compound(argument) => (
+                    number(argument.get(&JavaString::from("value"))?)?,
+                    argument
+                        .get(&JavaString::from("alpha"))
+                        .and_then(number)
+                        .unwrap_or(1.0),
+                ),
+                value => (number(value)?, 1.0),
             };
-            let value = number(argument.get(&JavaString::from("value"))?)?;
-            let alpha = number(argument.get(&JavaString::from("alpha"))?)?;
             base + (value - base) * alpha
         }
         Some("add") => base + argument()?,
@@ -329,80 +324,118 @@ fn attribute_float(data: &Tag, name: &str, default: f32) -> Option<f32> {
     })
 }
 
-fn argb(alpha: i32, red: i32, green: i32, blue: i32) -> i32 {
-    (alpha & 0xff) << 24 | (red & 0xff) << 16 | (green & 0xff) << 8 | blue & 0xff
+#[derive(Clone, Copy)]
+struct ArgbColor {
+    red: f32,
+    green: f32,
+    blue: f32,
+    alpha: f32,
 }
 
-fn alpha(value: i32) -> i32 {
-    value >> 24 & 0xff
-}
+impl ArgbColor {
+    fn rgb(value: i32) -> Self {
+        Self {
+            red: ((value >> 16) & 0xff) as f32 / 255.0,
+            green: ((value >> 8) & 0xff) as f32 / 255.0,
+            blue: (value & 0xff) as f32 / 255.0,
+            alpha: 1.0,
+        }
+    }
 
-fn red(value: i32) -> i32 {
-    value >> 16 & 0xff
-}
+    fn from_tag(tag: &Tag) -> Option<Self> {
+        if let Tag::String(s) = tag {
+            let value = s.to_string_lossy();
+            let hex = value.strip_prefix('#')?;
+            let value = u32::from_str_radix(hex, 16).ok()?;
+            return match hex.len() {
+                6 => Some(Self {
+                    red: ((value >> 16) & 0xff) as f32 / 255.0,
+                    green: ((value >> 8) & 0xff) as f32 / 255.0,
+                    blue: (value & 0xff) as f32 / 255.0,
+                    alpha: 1.0,
+                }),
+                8 => Some(Self {
+                    alpha: (value >> 24) as f32 / 255.0,
+                    red: ((value >> 16) & 0xff) as f32 / 255.0,
+                    green: ((value >> 8) & 0xff) as f32 / 255.0,
+                    blue: (value & 0xff) as f32 / 255.0,
+                }),
+                _ => None,
+            };
+        }
+        if let Tag::List(parts) = tag {
+            if parts.len() == 3 || parts.len() == 4 {
+                return Some(Self {
+                    red: number(&parts[0])?,
+                    green: number(&parts[1])?,
+                    blue: number(&parts[2])?,
+                    alpha: parts.get(3).map_or(Some(1.0), number)?,
+                });
+            }
+        }
+        match tag {
+            Tag::Int(value) => Some(Self::rgb(*value)),
+            _ => None,
+        }
+    }
 
-fn green(value: i32) -> i32 {
-    value >> 8 & 0xff
-}
-
-fn blue(value: i32) -> i32 {
-    value & 0xff
+    fn rgb_int(self) -> i32 {
+        let channel = |value: f32| (value * 255.0).floor() as i32 & 0xff;
+        channel(self.red) << 16 | channel(self.green) << 8 | channel(self.blue)
+    }
 }
 
 fn attribute_colour(data: &Tag, name: &str, default: i32) -> Option<i32> {
     let value = attribute_entry(data, name)?;
     let modifier = string(value.get("modifier"));
-    let argument = || value.get("argument").and_then(argb_colour);
-    let base = default | 0xff00_0000u32 as i32;
+    let argument = || value.get("argument").and_then(ArgbColor::from_tag);
+    let base = ArgbColor::rgb(default);
     let result = match modifier.as_deref() {
-        None => argb_colour(value)?,
+        None => ArgbColor::from_tag(value)?,
         Some("override") => argument()?,
         Some("alpha_blend") => {
             let source = argument()?;
-            let source_alpha = alpha(source);
-            if source_alpha == 255 {
+            if source.alpha == 1.0 {
                 source
-            } else if source_alpha == 0 {
+            } else if source.alpha == 0.0 {
                 base
             } else {
-                let result_alpha = source_alpha + alpha(base) * (255 - source_alpha) / 255;
-                argb(
-                    result_alpha,
-                    (red(source) * source_alpha + red(base) * (result_alpha - source_alpha))
-                        / result_alpha,
-                    (green(source) * source_alpha + green(base) * (result_alpha - source_alpha))
-                        / result_alpha,
-                    (blue(source) * source_alpha + blue(base) * (result_alpha - source_alpha))
-                        / result_alpha,
-                )
+                let alpha = source.alpha + base.alpha * (1.0 - source.alpha);
+                ArgbColor {
+                    red: (source.red * source.alpha + base.red * (alpha - source.alpha)) / alpha,
+                    green: (source.green * source.alpha + base.green * (alpha - source.alpha))
+                        / alpha,
+                    blue: (source.blue * source.alpha + base.blue * (alpha - source.alpha)) / alpha,
+                    alpha,
+                }
             }
         }
         Some("add") => {
             let value = argument()?;
-            argb(
-                alpha(base),
-                (red(base) + red(value)).min(255),
-                (green(base) + green(value)).min(255),
-                (blue(base) + blue(value)).min(255),
-            )
+            ArgbColor {
+                red: (base.red + value.red).min(1.0),
+                green: (base.green + value.green).min(1.0),
+                blue: (base.blue + value.blue).min(1.0),
+                alpha: base.alpha,
+            }
         }
         Some("subtract") => {
             let value = argument()?;
-            argb(
-                alpha(base),
-                (red(base) - red(value)).max(0),
-                (green(base) - green(value)).max(0),
-                (blue(base) - blue(value)).max(0),
-            )
+            ArgbColor {
+                red: (base.red - value.red).max(0.0),
+                green: (base.green - value.green).max(0.0),
+                blue: (base.blue - value.blue).max(0.0),
+                alpha: base.alpha,
+            }
         }
         Some("multiply") => {
             let value = argument()?;
-            argb(
-                alpha(base) * alpha(value) / 255,
-                red(base) * red(value) / 255,
-                green(base) * green(value) / 255,
-                blue(base) * blue(value) / 255,
-            )
+            ArgbColor {
+                red: base.red * value.red,
+                green: base.green * value.green,
+                blue: base.blue * value.blue,
+                alpha: base.alpha * value.alpha,
+            }
         }
         Some("blend_to_gray") => {
             let Tag::Compound(argument) = value.get("argument")? else {
@@ -410,19 +443,18 @@ fn attribute_colour(data: &Tag, name: &str, default: i32) -> Option<i32> {
             };
             let brightness = number(argument.get(&JavaString::from("brightness"))?)?;
             let factor = number(argument.get(&JavaString::from("factor"))?)?;
-            let gray =
-                (red(base) as f32 * 0.3 + green(base) as f32 * 0.59 + blue(base) as f32 * 0.11)
-                    * brightness;
-            argb(
-                alpha(base),
-                (red(base) as f32 + (gray - red(base) as f32) * factor) as i32,
-                (green(base) as f32 + (gray - green(base) as f32) * factor) as i32,
-                (blue(base) as f32 + (gray - blue(base) as f32) * factor) as i32,
-            )
+            let gray = (base.red * 0.3 + base.green * 0.59 + base.blue * 0.11) * brightness;
+            let gray = gray.clamp(0.0, 1.0);
+            ArgbColor {
+                red: base.red + (gray - base.red) * factor,
+                green: base.green + (gray - base.green) * factor,
+                blue: base.blue + (gray - base.blue) * factor,
+                alpha: base.alpha,
+            }
         }
         Some(_) => base,
     };
-    Some(result & 0x00ff_ffff)
+    Some(result.rgb_int())
 }
 
 /// A biome's `effects` as a release before 1.21.11 reads them; whether anything changed.
@@ -774,17 +806,43 @@ mod tests {
     fn legacy_fields_apply_boolean_and_colour_modifiers() {
         let dimension = Tag::compound([(
             "attributes",
-            Tag::compound([(
-                "minecraft:gameplay/water_evaporates",
-                Tag::compound([("argument", Tag::Byte(1)), ("modifier", s("or"))]),
-            )]),
+            Tag::compound([
+                (
+                    "minecraft:gameplay/water_evaporates",
+                    Tag::compound([("argument", Tag::Byte(1)), ("modifier", s("or"))]),
+                ),
+                (
+                    "minecraft:visual/cloud_height",
+                    Tag::compound([
+                        ("argument", Tag::Float(200.0f32.to_bits())),
+                        ("modifier", s("alpha_blend")),
+                    ]),
+                ),
+            ]),
         )]);
         let biome = Tag::compound([(
             "attributes",
-            Tag::compound([(
-                "minecraft:visual/sky_color",
-                Tag::compound([("argument", s("#010203")), ("modifier", s("add"))]),
-            )]),
+            Tag::compound([
+                (
+                    "minecraft:visual/sky_color",
+                    Tag::compound([("argument", s("#010203")), ("modifier", s("add"))]),
+                ),
+                (
+                    "minecraft:visual/fog_color",
+                    Tag::compound([
+                        (
+                            "argument",
+                            Tag::List(vec![
+                                Tag::Float(0.0f32.to_bits()),
+                                Tag::Float(0.0f32.to_bits()),
+                                Tag::Float(0.0f32.to_bits()),
+                                Tag::Float(0.5f32.to_bits()),
+                            ]),
+                        ),
+                        ("modifier", s("alpha_blend")),
+                    ]),
+                ),
+            ]),
         )]);
         let dimensions = read(
             &registry_data(
@@ -805,6 +863,14 @@ mod tests {
                 .get("ultrawarm"),
             Some(&Tag::Byte(1))
         );
+        assert_eq!(
+            dimensions.entries[0]
+                .data
+                .as_ref()
+                .unwrap()
+                .get("cloud_height"),
+            Some(&Tag::Int(200))
+        );
         let biomes = read(
             &registry_data(
                 ServerVersion::V1_21_10,
@@ -824,6 +890,15 @@ mod tests {
                 .get("effects")
                 .and_then(|effects| effects.get("sky_color")),
             Some(&Tag::Int(0x79a9ff))
+        );
+        assert_eq!(
+            biomes.entries[0]
+                .data
+                .as_ref()
+                .unwrap()
+                .get("effects")
+                .and_then(|effects| effects.get("fog_color")),
+            Some(&Tag::Int(0x606c7f))
         );
     }
 
