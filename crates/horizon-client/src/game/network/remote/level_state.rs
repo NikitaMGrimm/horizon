@@ -176,6 +176,7 @@ impl Game<'_> {
             self.clear_client_particles();
             if let Some(r) = self.remote.as_mut() {
                 r.entities.clear();
+                r.entity_mirror.clear();
                 r.passenger_vehicles.clear();
                 r.lerps.clear();
                 r.cart_lerps.clear();
@@ -294,12 +295,18 @@ impl Game<'_> {
         for &(x, z) in &freed_at {
             self.client_chunk_unload(x, z, keep_terrain);
         }
+        // A window's columns leave only when the server says so (`SetChunkCacheRadius`,
+        // `ForgetLevelChunk`): a render distance shrink's release waits for these unloads and a
+        // quiet spell after them (`update_world`, #19332).
+        if self.release_when_settled && !freed_at.is_empty() {
+            self.release_last_unload = Some(std::time::Instant::now());
+        }
         let freed =
             horizon_client::streaming::Streaming::take_remote_columns(&mut self.world, gone);
         self.streaming.forget_columns(&mut self.world, gone);
         if keep_terrain && let Some(lod) = &mut self.lod {
             for chunk in &freed {
-                lod.observe(chunk.clone(), self.res.facts());
+                lod.observe(chunk, self.res.facts());
             }
         }
         if let Some(renderer) = self.renderer.as_mut() {

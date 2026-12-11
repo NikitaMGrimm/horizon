@@ -584,6 +584,11 @@ impl Levels {
             })
     }
 
+    /// The save folder of the level not in place whose dimension is `dimension`.
+    pub(super) fn parked_save_of(&self, dimension: &str) -> Option<&Arc<SaveDir>> {
+        self.parked_of(dimension).map(|level| &level.save)
+    }
+
     /// The streaming of the level not in place whose dimension is `dimension`.
     pub(super) fn parked_streaming_of(&self, dimension: &str) -> Option<&Streaming> {
         self.parked
@@ -1467,7 +1472,10 @@ impl Game<'_> {
         record: impl FnOnce(TickTiming),
     ) -> Result<()> {
         if self.options.spikes.is_none() && !horizon_client::spans::recording_here() {
-            return self.tick_server(paused);
+            let result = self.tick_server(paused);
+            // An event trace alone still empties the mod timings' pool on its beat.
+            super::native_profile_session::tick_end(&[]);
+            return result;
         }
         // Discard between-tick work (such as the chunk pump) before timing this tick.
         horizon_client::spans::take_raw();
@@ -1479,6 +1487,8 @@ impl Game<'_> {
             .map(|(end, start)| (end - start).as_secs_f32() * 1000.0);
         // Taken every tick: nothing else takes this thread's spans.
         let raw = horizon_client::spans::take_raw();
+        // A profiler session sums them, and empties the mod timings' pool when it is due.
+        super::native_profile_session::tick_end(&raw);
         // The spans go to the slow ring; whose packets or events took the tick stays in the owner's log.
         let notes = horizon_client::spans::take_notes();
         if let Some(threshold) = self.options.spikes
@@ -1852,12 +1862,22 @@ impl Game<'_> {
         self.native_chunks_loaded();
         let chunks: Vec<_> = self.world.chunks.values().cloned().collect();
         self.native_chunks_unloaded(&chunks);
+        let census = self
+            .collect_chunk_provenance(chunks.iter().map(|c| (c.x, c.z)))
+            .map(|mut census| {
+                let keys = chunks.iter().map(|c| (c.x, c.z)).collect();
+                census.extend(self.collect_entity_provenance(&keys).into_iter().flatten());
+                census
+            });
         // Its entities' attachments are saved with them; they leave memory too.
         for id in self.persist.uuids.keys() {
             self.entity_attachments.remove(id);
         }
         self.enter_level(back)?;
         self.levels.parked.remove(&dim);
+        if let Some(census) = census {
+            self.publish_provenance_census(horizon_core::provenance::Pass::Unload, &census);
+        }
         self.native_level_closed(dim);
         Ok(())
     }
@@ -2026,6 +2046,96 @@ mod tests {
         levels.clear();
         assert!(levels.heard_open.is_empty());
         assert!(levels.parked.is_empty());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_parked_dimension_close_seals_block_and_entity_holders() {
+        use crate::game::native_guest_turn_tests::with_guests;
+        use horizon_client::{chunk::Chunk, containers::BlockEntity, items::ItemStack};
+        use horizon_core::provenance::{
+            AlertKind, Census, Held, Loaded, Location, Origin, Pass, Place, StackId,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        with_guests(|game| {
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\nlog=''",
+                dir.path(),
+            ) else {
+                panic!("ledger did not open");
+            };
+            game.world_root = dir.path().to_path_buf();
+            game.save.set_provenance(true);
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .set_provenance(Some(sink.clone()));
+            let ids: Vec<_> = sink.reserve(2).map(StackId::from_raw).collect();
+            game.enter_level(Dim::Nether).unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let chest_state = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:chest")
+                .unwrap();
+            game.world.set(2, 64, 2, chest_state).unwrap();
+            let mut chest = BlockEntity::for_block("minecraft:chest").unwrap();
+            let stack = |id| {
+                let mut item = ItemStack::new("minecraft:diamond_sword", 1);
+                item.stack_id = id;
+                item
+            };
+            chest.slots_mut()[0] = Some(stack(ids[0]));
+            game.world.block_entities.insert((2, 64, 2), chest);
+            game.dropped.push(ItemEntity::new(
+                71,
+                stack(ids[1]),
+                horizon_core::geometry::Vec3::new(4.5, 64.0, 4.5),
+                horizon_core::geometry::Vec3::ZERO,
+                0.0,
+            ));
+            game.enter_level(Dim::Overworld).unwrap();
+            game.close_parked_level(Dim::Nether).unwrap();
+            assert!(!game.levels.parked.contains_key(&Dim::Nether));
+            let mut alerts = Vec::new();
+            sink.alerts(&mut alerts);
+            assert!(alerts.is_empty(), "{alerts:?}");
+
+            let held: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .map(|(slot, &id)| Held {
+                    at: Location::PlayerSlot {
+                        player: 12,
+                        slot: slot as u16,
+                    },
+                    id,
+                    item: "minecraft:diamond_sword".into(),
+                    count: 1,
+                    max: 1,
+                    origin: Origin::Kept,
+                })
+                .collect();
+            sink.census(&Census {
+                tick: 1,
+                pass: Pass::Load,
+                place: Place::Player(12),
+                held: &held,
+            });
+            sink.alerts(&mut alerts);
+            assert_eq!(alerts.len(), 2, "{alerts:?}");
+            assert!(
+                ids.iter().all(|id| alerts.iter().any(|a| {
+                    matches!(a.kind, AlertKind::LocationCollision) && a.id.same_id(*id)
+                })),
+                "{alerts:?}"
+            );
+        });
     }
 
     /// A game on the prepared resources in `HORIZON_TEST_RESOURCES`, with no
