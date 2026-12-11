@@ -736,12 +736,6 @@ pub(super) fn content_overlay(
             .chain(sources.selected.iter().map(|p| &p.package.manifest))
             .map(|m| (m.id.as_str(), m.jar.as_slice())),
     )?;
-    // A file the cache lacks is fetched before the refusal below decides which mods load.
-    let refused = missing_jars(jar_store, &requirements)?;
-    if !refused.is_empty() {
-        let _step = horizon_client::spans::startup::step("mods.jars.fetch");
-        horizon_client::mod_fetch::fetch_missing(jar_store, &refused);
-    }
     let refused = missing_jars(jar_store, &requirements)?;
     *sources.refused.lock().unwrap() = refused.clone();
     if let Some(missing) = refused.iter().find(|missing| {

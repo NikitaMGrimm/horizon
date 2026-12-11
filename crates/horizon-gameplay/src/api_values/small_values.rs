@@ -107,7 +107,6 @@ mod jar_tests {
             owners: vec!["first".into(), "second".into()],
             jar,
             path: "cache/exact.jar".into(),
-            url: None,
         }));
         let mod_api::JarInputsError::Missing(value) = missing.try_into_api().unwrap() else {
             panic!("wrong missing case")
