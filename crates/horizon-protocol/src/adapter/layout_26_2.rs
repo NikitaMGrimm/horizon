@@ -731,6 +731,37 @@ mod tests {
     }
 
     #[test]
+    fn older_clients_receive_quart_biomes_for_changed_biome_columns() {
+        use crate::adapter::ServerVersion;
+        use crate::chunk::{Paletted, Strategy};
+        use crate::packets::play::{ChunkBiomeData, ChunksBiomes};
+
+        let values: Vec<i32> = (0..crate::chunk::BLOCKS)
+            .map(|i| (i % 101) as i32)
+            .collect();
+        let blocks = Paletted::from_values(&values, Strategy::BlockBiomes, 7);
+        let packet = ChunksBiomes {
+            chunks: vec![ChunkBiomeData::from_biomes([3, -2], &[blocks])],
+        };
+        let mut input = Writer::new();
+        ChunksBiomes::write(&packet, &mut input);
+        let Out::Rewritten(output) = clientbound(
+            ServerVersion::V26_2.ids().unwrap(),
+            State::Play,
+            packet_ids::play::clientbound::CHUNKS_BIOMES,
+            &input.data,
+            7,
+        )
+        .unwrap() else {
+            panic!("the biome update must be rewritten")
+        };
+        let converted = ChunksBiomes::read(&mut Reader::new(&output)).unwrap();
+        let biomes = converted.chunks[0].noise_biomes(1, 7).unwrap();
+        assert_eq!(biomes[0].strategy(), Strategy::Biomes);
+        assert_eq!(biomes[0].get(0), values[(2 << 8) | (2 << 4) | 2]);
+    }
+
+    #[test]
     fn a_tag_slot_display_is_a_bare_tag_id_for_26_2() {
         use crate::packets::recipes::{HolderSet, SlotDisplay};
         let round = |d: &SlotDisplay| {
