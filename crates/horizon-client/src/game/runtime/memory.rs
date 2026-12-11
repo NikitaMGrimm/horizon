@@ -337,9 +337,9 @@ fn unattributed(resident: Option<u64>, named: usize) -> Option<f64> {
 /// mimalloc's heaps and their big pages, for a build with the `heap-owner` feature.
 #[derive(Serialize)]
 struct Heaps {
-    /// One row per thread that recorded itself: its name and the OS id its pages carry.
+    /// One row per thread that recorded itself: its name and the mimalloc identity its pages carry.
     threads: Vec<ThreadRow>,
-    /// Pages of 8 MiB and up: the address a memory map shows, its bytes, and its owner.
+    /// Pages of 8 MiB and up: where their blocks start, their bytes, and their owner.
     big: Vec<BigPage>,
     /// The same for pages no thread's queue holds: freed big pages not yet released.
     abandoned: Vec<BigPage>,
@@ -348,7 +348,7 @@ struct Heaps {
 #[derive(Serialize)]
 struct ThreadRow {
     thread: String,
-    /// The OS thread id, as mimalloc writes it into the pages the thread owns.
+    /// The mimalloc thread identity, as mimalloc writes it into the pages the thread owns.
     id: String,
 }
 
