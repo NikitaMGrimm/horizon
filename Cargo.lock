@@ -2379,6 +2379,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
@@ -2495,6 +2496,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-client-core",
@@ -2912,6 +2914,7 @@ dependencies = [
 name = "horizon-mod-host"
 version = "0.1.0"
 dependencies = [
+ "horizon-antidupe",
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -3334,6 +3337,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
@@ -3415,6 +3419,7 @@ dependencies = [
  "flate2",
  "horizon-assets",
  "horizon-core",
+ "horizon-mod-api-macros",
  "horizon-threads",
  "indexmap",
  "libm",

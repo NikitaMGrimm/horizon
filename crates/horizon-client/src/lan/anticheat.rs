@@ -4,7 +4,9 @@
 //! violation levels are `horizon_anticheat`'s. A dedicated server has it on by default; the hub holds
 //! none of this when `server.toml` turns it off (or for a LAN world), and then does exactly what vanilla's
 //! server does.
+use super::guest::Guest;
 use super::hub::{HostEvent, Hub, TickCtx};
+use super::prediction::{self, LagCredit};
 use crate::collisions::SceneCollisions;
 use horizon_anticheat::{Check, Config, Strikes};
 use horizon_core::geometry::{Aabb, Vec3};
@@ -18,6 +20,10 @@ use std::{
 
 /// Window over which repeated anticheat kicks escalate a player's reconnect cooldown.
 const KICK_COOLDOWN_WINDOW: Duration = Duration::from_secs(30 * 60);
+/// A server tick this long is a stall: the timer judges nothing through it, and for
+/// [`AFTER_STALL`] hub ticks after it (2 s at 20 a second), while the backlog it left is heard.
+const STALL: Duration = Duration::from_millis(250);
+const AFTER_STALL: u64 = 40;
 
 pub struct Anticheat {
     pub config: Config,
@@ -27,21 +33,72 @@ pub struct Anticheat {
     strikes: Option<StrikeStore>,
     /// Recent kicks per player UUID: `(kicks_in_window, last_kick, blocked_until)`.
     kick_cooldowns: HashMap<u128, (u32, Instant, Instant)>,
+    /// The backlog credit of players who left, with the hub tick they left on, for
+    /// [`prediction::LAG_FLOOR_EVERY`]: a reconnect doesn't hand a client a new one.
+    lag_credits: HashMap<u128, (LagCredit, u64)>,
     /// When the previous server tick started, for the timer's balance.
-    last_tick: Option<Instant>,
+    pub(super) last_tick: Option<Instant>,
+    /// The hub tick up to which the timer flags nothing: a server tick over [`STALL`] has just
+    /// handed the client's ticks of the stall in a heap.
+    stalled_until: u64,
     tick_rate: f32,
+    /// `[anticheat.recorder]`, when it is on.
+    pub recorder: Option<Box<super::recorder::Recorder>>,
 }
 
 impl Anticheat {
     pub fn new(config: Config) -> Self {
+        let recorder = config.recorder.enabled.then(|| {
+            let mut settings = config.clone();
+            (settings.log, settings.strikes, settings.recorder.dir) =
+                (String::new(), String::new(), String::new());
+            let settings = format!("{settings:#?}");
+            Box::new(super::recorder::Recorder::new(
+                config.recorder.clone(),
+                settings,
+            ))
+        });
         Self {
+            recorder,
             config,
             log: None,
             strikes: None,
             kick_cooldowns: HashMap::new(),
+            lag_credits: HashMap::new(),
             last_tick: None,
+            stalled_until: 0,
             tick_rate: 20.0,
         }
+    }
+
+    /// A guest admitted at hub tick `now`: one that left within [`prediction::LAG_FLOOR_EVERY`]
+    /// comes back with the backlog credit it left with, topped up, on a record made now, before any
+    /// packet of its can make one.
+    pub(super) fn admitted(&mut self, g: &mut Guest, now: u64) {
+        if let Some(lag) = self.returning_lag_credit(g.uuid, now) {
+            g.record.get_or_insert_default().set_lag(lag);
+        }
+    }
+
+    /// Keeps the backlog credit of guest `g`, leaving at hub tick `now`, for its reconnect. A
+    /// credit no replay spent and no top-up marks needs nothing kept.
+    pub(super) fn keep_lag_credit(&mut self, g: &Guest, now: u64) {
+        self.lag_credits
+            .retain(|_, &mut (_, left)| now.saturating_sub(left) < prediction::LAG_FLOOR_EVERY);
+        let lag = LagCredit::of(g.replay.as_deref(), g.record.as_deref());
+        if lag != LagCredit::default() {
+            self.lag_credits.insert(g.uuid, (lag, now));
+        }
+    }
+
+    /// The backlog credit player `uuid` comes back with at hub tick `now`, topped up: the one it
+    /// left with, if it left within [`prediction::LAG_FLOOR_EVERY`].
+    fn returning_lag_credit(&mut self, uuid: u128, now: u64) -> Option<LagCredit> {
+        let (mut lag, left) = self.lag_credits.remove(&uuid)?;
+        (now.saturating_sub(left) < prediction::LAG_FLOOR_EVERY).then(|| {
+            lag.top_up(now);
+            lag
+        })
     }
 
     /// Records an anticheat kick for `uuid` and returns the reconnect cooldown to enforce
@@ -273,6 +330,9 @@ impl Hub {
         };
         let now = Instant::now();
         let elapsed = ac.last_tick.replace(now).map(|t| now - t);
+        if elapsed.is_some_and(|e| e > STALL) {
+            ac.stalled_until = self.ticks + AFTER_STALL;
+        }
         if !ac.config.runs(Check::Timer) {
             return;
         }
@@ -325,9 +385,14 @@ impl Hub {
             return;
         }
         let (rate, config) = (ac.tick_rate, &ac.config.timer);
+        // A tick end heard while the server is stuck in a tick (the client's ticks of a stall
+        // handled before the next tick credits its time), or just after one, is no fast client.
+        let stalled =
+            self.ticks < ac.stalled_until || ac.last_tick.is_some_and(|t| t.elapsed() > STALL);
         if let Some(ahead) = self
             .guests
             .update(i, |g| g.anticheat.timer.tick_end(rate, config))
+            .filter(|_| !stalled)
         {
             // Count only the first timer flag per 10-second wall-clock window with weight 2,
             // so lag-spike bursts do not stack onto clean connections.
@@ -621,6 +686,7 @@ impl Hub {
                     &mut events,
                     Some((over.gross_from.unwrap_or(agreed), blatant_boundary)),
                 );
+                self.blatant_shadow(i, over.gross, over.gross_weight);
             }
             if over.ticks > 0 && runs_prediction {
                 let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
@@ -644,6 +710,37 @@ impl Hub {
             }
         }
         events
+    }
+
+    /// Blatant's shadow score ([`horizon_anticheat::shadow`]): guest `i`'s `ticks` gross ticks,
+    /// weighing `weight`. A would-be kick is a line in the log and nothing else.
+    pub(super) fn blatant_shadow(&mut self, i: usize, ticks: u32, weight: f32) {
+        let now = self.ticks;
+        let Some(ac) = self.anticheat.as_deref_mut() else {
+            return;
+        };
+        if !self.guests[i].left_reason.is_empty() {
+            return;
+        }
+        let config = &ac.config.blatant;
+        let Some((would, name)) = self.guests.update(i, |g| {
+            let would = g.anticheat.shadow.add(config, ticks, weight, now);
+            would.map(|would| (would, g.name.clone()))
+        }) else {
+            return;
+        };
+        let (kick, window) = (config.shadow_kick, config.shadow_window_s);
+        let why = match (would.by_level, would.by_count) {
+            (true, true) => format!(
+                "level {:.1} of {kick}, and {} gross ticks in {window} s",
+                would.level, would.recent
+            ),
+            (true, false) => format!("level {:.1} of {kick}", would.level),
+            _ => format!("{} gross ticks in {window} s", would.recent),
+        };
+        ac.write_log(&format!(
+            "{name} would be kicked by blatant's shadow score ({why}); log only"
+        ));
     }
 
     /// [`Hub::flag`], whose setback sends the player to `back` (where it was by default).
@@ -672,6 +769,10 @@ impl Hub {
                 g.name.clone(),
             )
         });
+        if let Some(recorder) = ac.recorder.as_deref_mut() {
+            let conn = self.guests[i].conn;
+            recorder.flag(conn, check.name(), weight, v.vl, v.setback, v.kick, ticks);
+        }
         let ban_after = ac.config.actions(check).ban_after;
         let (kicks, ban, cooldown) = if v.kick {
             let (k, b) = ac.strike(uuid, check);

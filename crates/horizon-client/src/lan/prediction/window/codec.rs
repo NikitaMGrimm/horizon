@@ -907,6 +907,7 @@ pub fn put_record(w: &mut W, record: &Record) {
         near,
         near_dropped,
         log: _,
+        lag,
     } = record;
     put_tick(w, current);
     w.len(ticks.len());
@@ -939,6 +940,8 @@ pub fn put_record(w: &mut W, record: &Record) {
         w.opt(pos, W::pos);
     }
     w.opt(*near_dropped, W::u64);
+    w.opt(lag.left, W::u32);
+    w.opt(lag.topped_up, W::u64);
 }
 
 pub fn get_record(r: &mut R, template: &Attributes) -> Result<Record> {
@@ -972,6 +975,10 @@ pub fn get_record(r: &mut R, template: &Attributes) -> Result<Record> {
         near.push_back((r.u64()?, r.opt(R::pos)?));
     }
     let near_dropped = r.opt(R::u64)?;
+    let lag = crate::lan::prediction::LagCredit {
+        left: r.opt(R::u32)?,
+        topped_up: r.opt(R::u64)?,
+    };
     Ok(Record {
         current,
         ticks,
@@ -990,6 +997,7 @@ pub fn get_record(r: &mut R, template: &Attributes) -> Result<Record> {
         near,
         near_dropped,
         log: None,
+        lag,
     })
 }
 
@@ -1041,6 +1049,7 @@ pub fn put_over(w: &mut W, o: &Over) {
         at_worst,
         moved,
         gross,
+        gross_weight,
         gross_air,
         gross_from,
         gross_worst,
@@ -1051,6 +1060,7 @@ pub fn put_over(w: &mut W, o: &Over) {
     w.opt(at_worst.as_ref(), put_played);
     w.bool(*moved);
     w.u32(*gross);
+    w.f32(*gross_weight);
     w.bool(*gross_air);
     w.opt(*gross_from, W::three);
     w.opt(gross_worst.as_ref(), put_played);
@@ -1064,6 +1074,7 @@ pub fn get_over(r: &mut R) -> Result<Over> {
         at_worst: r.opt(get_played)?,
         moved: r.bool()?,
         gross: r.u32()?,
+        gross_weight: r.f32()?,
         gross_air: r.bool()?,
         gross_from: r.opt(R::three)?,
         gross_worst: r.opt(get_played)?,
@@ -1093,6 +1104,8 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
         slid,
         gross_from,
         gross_quiet,
+        lag_credit,
+        lag_drift,
         launch,
         held,
         seen_use,
@@ -1120,6 +1133,8 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
     w.f64(*slid);
     w.opt(*gross_from, W::vec3);
     w.u8(*gross_quiet);
+    w.u32(*lag_credit);
+    w.bool(*lag_drift);
     w.opt(*launch, |w, l| {
         w.three(l.look);
         w.f64(l.strength);
@@ -1160,6 +1175,8 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
     let slid = r.f64()?;
     let gross_from = r.opt(R::vec3)?;
     let gross_quiet = r.u8()?;
+    let lag_credit = r.u32()?;
+    let lag_drift = r.bool()?;
     let launch = r.opt(|r| {
         Ok(super::super::launch::Launch {
             look: r.three()?,
@@ -1197,6 +1214,8 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         slid,
         gross_from,
         gross_quiet,
+        lag_credit,
+        lag_drift,
         launch,
         held,
         seen_use,
