@@ -108,7 +108,10 @@ impl PlayerMotion {
         }
         self.attributes
             .clean_value_of("minecraft:max_health")
-            .is_some_and(|max| !(health < max as f32))
+            .is_some_and(|max| {
+                // Incomparable (a NaN maximum) is not Less, as `is_hurt`'s `<` answers false there.
+                health.partial_cmp(&(max as f32)) != Some(std::cmp::Ordering::Less)
+            })
     }
     /// `FoodData.tick` in `level`, where starvation hurts.
     pub fn food_tick(

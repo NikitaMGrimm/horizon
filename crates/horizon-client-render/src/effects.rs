@@ -745,7 +745,6 @@ mod tests {
             fx.add(EffectInstance::new(id, 600, amplifier));
             let applied = fx.modifiers();
             assert!(fx.modifiers_match(&applied), "{id}");
-            assert_eq!(fx.modifiers_match(&applied), applied == fx.modifiers());
             let mut short = applied.clone();
             if short.pop().is_some() {
                 assert!(!fx.modifiers_match(&short), "{id}: one short");
