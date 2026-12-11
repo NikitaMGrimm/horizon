@@ -8,7 +8,7 @@ players. Native and wasm mods use the same calls.
 | Accessor | Operations |
 |---|---|
 | `host.commands()` | `run_command(line)` runs through the console command path with permission level 4. `feedback(text)` answers the command source. |
-| `host.messages()` | `broadcast(text)` fires the broadcast hook and writes to the server log. `text_allowed(text)` checks the server chat filter. |
+| `host.messages()` | `broadcast(text)` fires the broadcast hook and writes to the server log. `text_allowed(text)` answers from the server's word list (`server.toml` `[chat_filter]`, the only thing it filters): `Some(true)` without one, `None` inside a player's hook. |
 | `host.messages().console_log(mod_id, level, line)` | Writes `line` to the server console and log at `ConsoleLevel::Info`, `Warn` or `Error`, prefixed `[mod_id] `, cut to 4096 bytes. Refuses an empty or over-64-byte mod id with `ConsoleLogRefusal` and logs nothing. This is also the way to answer a console command after it returned: its sender is the console. |
 | `host.players()` | `server_players()` returns `Vec<PlayerRef>` in connection order. `acting_player()` returns the optional player whose state is active in the hook. `player_by_name(name)` finds a connected real player by case-insensitive account name, not nickname. |
 | `host.profiles()` | `resolve_name(name)` and `resolve_id(uuid)` ask the game's Minecraft profile resolver, the one behind dynamic player heads and `/fetchprofile`, for an account's profile. The first call answers `ProfileResolution::Pending`; poll it from `server_tick` for `Done(Some(profile))`, or `Done(None)` when there is no such account or the lookup failed (for example, a rate-limited lookup). `Done(None)` does not prove the account is missing. The resolver caches answers, paces a mod's new lookups at 60 a minute, and reaches Mojang's services whatever the server's online mode. |
@@ -217,6 +217,45 @@ see it. Move it with `player.move_viewer_entity(host, id, pos)` and remove it wi
 `player.remove_viewer_entity(host, id)`. It has the type's default metadata only, and it is gone
 when the viewer leaves, so a mod that wants it kept re-spawns it on the next join.
 
+To show one player something nobody else sees, `viewer.spawn_client_entity(host, spec)` spawns
+an entity on that client alone (a text display for a name tag, say) and returns its id;
+`viewer.move_client_entity(host, id, position, yaw, pitch)` moves it and `viewer.remove_client_entity(host, id)`
+takes it away. The spec names the entity type, the position and the data entries as the client reads
+them (`EntityDataItem`: index, serializer id, value in its wire form); an entry that does not decode
+is refused before anything is sent. The entity is not in the server's level, so it has no
+collision or AI and is not saved, and the client forgets it when the player changes level,
+respawns or leaves. Refusals are `ClientEntityRefusal`: `Client`, `Stale`, `NoConnection`,
+`UnknownKind`, `InvalidData`, `UnknownEntity` and `TooMany`.
+
+`player.send_entity_data` changes one viewer's view of a real entity once; the game's next data
+change for that entity replaces it. `host.player_watch_entity_data(viewer, entity, Some(data))`
+keeps the view: it is put over every data packet the game sends that viewer for the entity (and
+over its pairing), so a glow bit only teammates see survives the entity's own flag changes (a
+sneak). The whole flags byte is replaced, so the mod sends the bits it wants kept. `None` lets go
+(the real values return with the entity's next data change). The view is kept by the entity's UUID
+until released or the viewer leaves.
+
+A fake entity has no equipment of its own: `viewer.set_client_entity_equipment(host, id, slots, stacks)`
+shows that client the stacks (`None` empties a slot), and its pose, name and other looks are data
+entries of the spawn spec. With these a crowd of NPCs needs no server entity at all.
+
+`entity.set_rotation_for(host, viewer, yaw, pitch, head_yaw)` turns a real entity for one player only
+(a rotation and a head packet to that client; nothing is stored, so everyone else sees its real
+rotation). An NPC that looks at each player on its own sends one per player and tick.
+
+`entity.launch_fishing_hook(host, velocity)` casts a fishing bobber for a living entity that is not a
+player (a mannequin holding a rod): it starts at the entity's eye, flies, floats and rests on blocks,
+and the clients draw its line to the entity. It catches nothing, is not saved and is not an
+`EntityRef`: the call returns its id on the clients. A second cast replaces the first;
+`entity.reel_in_fishing_hook(host)` takes it away, and it goes with its owner (or past 32 blocks from
+it). `player.open_mount_inventory(host, entity)` opens a horse's, donkey's, mule's, llama's, camel's
+or nautilus' saddle, armor and chest screen for the player, tamed or not.
+
+`host.team_packet_body(spec)` encodes a scoreboard team packet (`TeamPacketSpec`: `Create`,
+`Remove`, `Update`, `Join`, `Leave`) to the bytes `player_send_packet` takes for
+`minecraft:set_player_team`. Sent to one player, a team's colour (and so the glow outline
+colour of its members) shows for that player only; nothing on the server changes.
+
 The reads `player.latency(host)`, `player.hidden(host)` and `player.nickname(host)`
 return what the calls above set. Latency is the Tab list ping in milliseconds
 (`Option<i32>`, `0` until the first keep-alive answer). `hidden` is the level
@@ -366,6 +405,22 @@ player's play packets by id and direction, for the whole server;
 `player.take_packet_counts(host)` returns one player's counts since the last call
 and clears them. Both switches return `false` on a client.
 
+A timed profiler session answers a `/spark profiler` style command. `host.profiler_start(ProfileScope::new(level, duration_ticks, filter))`
+starts it from the next tick for 1 to 72000 ticks and returns a `ProfileHandle`; the engine ends it itself and
+keeps the report until the next session. `host.profiler_report(handle)` returns a `ProfileReport`: each mod hook's
+calls and inclusive nanoseconds (`mods`; `mod_calls_dropped` counts calls the profiler had no room for on a very
+busy server), the tick's named steps (`systems`, e.g. `tick_mobs`, `tick_items`), mob types, block entity types and,
+at `ProfileLevel::Chunks`, chunks, each list costliest first and cut to 64 rows; `filter` keeps the rows whose name
+contains the text. `host.profiler_stop(handle)` ends it early. Entity types are mobs only; the other entity kinds
+show as their step. Nothing is timed while no session runs. `ProfileRefusal` names why a start did nothing
+(`ModProfilerBusy`: `/modprofile` or a trace holds the mod timings). `host.event_trace_start(player_uuid, limit)`
+records every mod listener that ran in that player's turns (all listeners for `None`) as an `EventTraceEntry`
+(`hook_name`, `mod_id`, `nanos`), up to `limit` (4096 at most); `event_trace_take` drains them and `event_trace_stop`
+ends the trace. A trace does not say whether a listener cancelled its event.
+`player.outbound_queue(host)` returns the packets and bytes waiting to leave a player's connection and whether the
+tick still holds some (`OutboundQueue`); `host.block_state_registry_size()` and `host.biome_registry_size()` return
+the lengths of the block state table and of the world's biome table.
+
 ## World mutation: chunks, blocks shown and placed as a player
 
 For mods that write blocks by other means (an editor's own section writes, a schematic) and then have to make the game and the client agree. Server only. Each method returns `Result` and names every refusal; a refusal changes nothing.
@@ -378,6 +433,14 @@ For mods that write blocks by other means (an editor's own section writes, a sch
 | `player.ack_block_changes(host, sequence)` | Acknowledges the player's block actions up to `sequence` for an action a mod handled on its own channel; the ack goes after the next tick's block changes, taking the maximum pending sequence. A lower value after a higher one has no effect. Any nonnegative value is accepted; a value too high can end pending client predictions early. Refuses with `Client`, `Stale`, `NoConnection` and `NegativeSequence { sequence }`. |
 | `player.show_block(host, pos, state)` | One block update to that player alone; the world is unchanged and the real block returns when it or its chunk is next sent, so a mod sends it again while it wants it shown. The override is not remembered and does not itself acknowledge or clear pending client predictions. Refuses with `Client`, `Stale`, `NoConnection`, `UnknownState` and `PositionNotSendable { pos }` (y outside -2048..=2047, x or z outside -33554432..33554432: the packet's position wraps there). |
 | `player.place_block(host, level, pos, state, update_neighbour_shapes)` | `level.set_block` with a placement's flags (neighbours told and, unless `update_neighbour_shapes` is false, their shapes updated; the block entity follows that write), then `Block.setPlacedBy` of the block standing there, in the player's turn (a bed gets its head, a door its upper half). It is not vanilla's use-on and not "as player" in the full sense: no survival, obstruction, build-permission or spawn-protection check, no `placed_block` advancement or statistic, no sound, no game event, no item used, and `setPlacedBy` gets no placer. Refuses with `Client`, `Stale`, `Dead`, `StaleLevel`, `OtherLevel` (not the level in place, where the player is), `UnknownState`, `OutOfWorld { pos }`, `NotLoaded { pos }` and `Unchanged` (that state already stands there). |
+
+`edit_blocks` leaves out the runs in chunks that aren't loaded. A mod that writes far from the players (a block
+log's rollback) loads those chunks first and keeps them while it writes: `chunk.set_transient_forced(host,
+controller, operation, true, false)` on each chunk, under one `operation` id of its own; then, once `chunk.loaded(host)`
+is true for all of them (check each tick, or count the `chunk_load` hooks), the edit, with `block_entity_replace_data`
+for the chests and signs it restores; then the same call with `false` lets them go. The ticket is never saved, so a
+restart in the middle leaves nothing held. Load a large area in batches: each forced chunk stays in memory until its
+ticket goes.
 
 Where Horizon differs from vanilla: vanilla sends and relights per edit and has no call that lights a set of chunks at once, so `relight_chunks` only queues the work (256 chunks a call, 4096 columns waiting) and never stalls the server thread; `show_block` and `place_block` check the position and the state before anything runs, where vanilla's packet and `setBlock` would wrap or ignore them.
 
@@ -431,6 +494,26 @@ team already, `Err(UnknownHolder)` for a holder the scoreboard cannot key and `E
 deletes a team and leaves its members with none. Teams are kept in the world's scoreboard, which the server saves, and
 members take the color in every client from the next tick's sync. A team handle resolves again on each call and goes
 stale when its team is removed or the world is opened again. Server only: a refused call changes nothing.
+
+`host.team_set_see_friendly_invisibles(team, false)` is `/team modify <team> seeFriendlyInvisibles`: whether members see their invisible teammates (a new team does). It returns whether the value changed, so the same value again, a stale team and a client all read `false`.
+
+## Spectator target
+
+`player.spectator_target(host)` is the entity a spectating player's view is on (`ServerPlayer.getCamera`, Paper's `Player#getSpectatorTarget`): `Some(Some(entity))` while they watch one, `Some(None)` through their own eyes (or through a camera that has no entity handle: a dragon part, primed TNT, a falling block), and `None` for a stale, offline or fake player and on a client. A voice-chat mod uses it to let a spectator hear as the player they watch. The `player_start_spectating_entity` and `player_stop_spectating_entity` hooks tell the changes.
+
+`player.anti_xray_active(host)` says whether a terrain view a mod selected for the player (`player_set_terrain_view`) applies to the level they are in now, so a mod that copies blocks the client holds can warn that the client's terrain is not the world. It reads `None` for a stale, offline or fake player and on a client. Horizon has no built-in anti-xray: the rules come from a mod's terrain view.
+
+## Letting a refused move stand
+
+The server refuses a player's move that covers too much ground in one packet (`MoveFail::TooQuickly`), that the blocks stop short of where the client claims to be (`Wrongly`) or that puts the player into a block they did not already touch (`ClippedIntoBlock`), and sends the client back. The `player_move_check` hook (Paper's `PlayerFailMoveEvent`) is asked once for each check a move fails; return `Flow::Cancel` and that check is skipped, so the move stands with no correction and no log line. It is asked only while a mod listens, never for a move a mod's own `entity_move` decision refused, and not for the single-player owner or a spectator, sleeper or passenger. It takes no `Host`: a mod that exempts players by permission keeps its own set, filled at `player_login`. A creative-flight or camera mod uses it for speeds and for noclip.
+
+## A player's own weather and time
+
+`player.set_weather(host, rain, thunder)` (`Player#setPlayerWeather`) makes that player's client show rain and thunder of those strengths (0 to 1, rain above 0 is raining) whatever the level's weather does, and `player.set_time(host, ticks, relative)` (`Player#setPlayerTime`) sets their day clock: `ticks` more than the level's when `relative`, or fixed at `ticks` with the clock stopped. Each is sent at once and kept: the level's weather changes no longer reach that player, and a level's time jump (`/time set`) reaches a relative one with their offset and a fixed one not at all. `player.reset_weather(host)` and `player.reset_time(host)` send the level's own again. A change of level and the player leaving also end them. All four return `false` for a value that is not finite, a stale, offline or fake player, a player in another level than the one in place, and on a client. A region mod uses them for a weather or time lock inside a region.
+
+## Compass target
+
+`player.set_compass_target(host, [x, y, z])` points that player's compasses at a block of the level they are in (`Player#setCompassTarget`), by sending them the spawn position. Recovery and lodestone compasses keep their own targets. The game sends the world's spawn again on a respawn, a change of level and `/setworldspawn`, which replaces the target; a mod that wants it to stay sends it again then. It returns `false` for a stale or offline player and on a client. A ray cast for `/locate`-style commands is `entity.pick(host, distance)`.
 
 ## Advancement progress
 

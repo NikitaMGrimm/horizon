@@ -77,7 +77,7 @@ struct PistonIndex {
 /// `Entity.getStepHeight` of each body, read before the push.
 struct StepHeights {
     player: f32,
-    guests: std::collections::HashMap<u32, f32>,
+    guests: horizon_client::fast_hash::FxHashMap<u32, f32>,
 }
 
 /// What the push needs from one entity.
@@ -101,6 +101,12 @@ impl Game<'_> {
     /// ticks) takes each piston's new progress right after its own push: a
     /// TNT duper's TNT stops at the block that has not moved yet (#11399).
     pub(super) fn push_piston_entities(&mut self, pushes: Vec<Push>) {
+        // Nothing pushed (the tick of almost every level): there is no body to read the step height
+        // of, no push to run, and no vehicle pricked. Reading every guest's step height here cost a
+        // visit of every player each tick.
+        if pushes.is_empty() {
+            return;
+        }
         let mut accumulators = std::collections::HashMap::new();
         let mut pricked = Vec::new();
         // Where each moving piston first sits in both lists, so a clock of a
@@ -810,16 +816,18 @@ impl Game<'_> {
             .as_mut()
             .and_then(|p| p.attribute("minecraft:step_height").ok())
             .map_or(0.6, |v| v as f32);
-        let mut guests = std::collections::HashMap::new();
-        if let Some(host) = self.lan.as_mut() {
-            host.hub.guests.update_all(|g| {
+        let mut guests = horizon_client::fast_hash::FxHashMap::default();
+        if let Some(host) = self.lan.as_ref() {
+            guests.reserve(host.hub.guests.len());
+            // A read: `PlayerMotion::attribute` takes `&self`, so no row is edited or noted written.
+            for g in host.hub.guests.iter() {
                 let step = g
                     .motion
-                    .as_mut()
+                    .as_ref()
                     .and_then(|m| m.attribute("minecraft:step_height").ok())
                     .map_or(0.6, |v| v as f32);
                 guests.insert(g.conn, step);
-            });
+            }
         }
         StepHeights { player, guests }
     }
@@ -2485,5 +2493,69 @@ mod lid_push_tests {
                 "a box's lid moves the stand"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod idle_pass_tests {
+    use super::h255_mob_piston_ground_tests::with_game;
+
+    /// What the moving pistons and the blocks of a piston's row look like after each of 14 ticks of a piston that
+    /// is powered on tick 2 and unpowered on tick 8, with the level pass of `tick_moving_pistons` skipped while no
+    /// piston moves (`full` false) or always built (`full` true). Each run has a thread of its own, so its game
+    /// directory is its own.
+    fn run(full: bool) -> Vec<String> {
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            with_game(|game| {
+                for cmd in [
+                    "gamerule spawn_mobs false",
+                    "gamerule random_tick_speed 0",
+                    "gamerule advance_time false",
+                    "setblock 3 201 4 piston[facing=east]",
+                    "setblock 4 201 4 stone",
+                ] {
+                    assert!(game.run_command(cmd), "{cmd}");
+                }
+                for tick in 0..14 {
+                    match tick {
+                        2 => assert!(game.run_command("setblock 3 201 5 redstone_block")),
+                        8 => assert!(game.run_command("setblock 3 201 5 air")),
+                        _ => {}
+                    }
+                    game.world.game_time += 1;
+                    game.update_chunk_tickets();
+                    game.tick_blocks().unwrap();
+                    if full {
+                        game.tick_moving_pistons_full().unwrap();
+                    } else {
+                        game.tick_moving_pistons().unwrap();
+                    }
+                    let moving: Vec<_> = game
+                        .block_ticks
+                        .moving_pistons
+                        .iter()
+                        .map(|(p, m)| (p.x, p.y, p.z, m.progress.to_bits()))
+                        .collect();
+                    let row: Vec<_> = (3..=6).map(|x| game.world.block(x, 201, 4)).collect();
+                    seen.push(format!("moving {moving:?} row {row:?}"));
+                }
+            });
+            seen
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_level_pass_skipped_for_idle_pistons_leaves_what_the_full_pass_leaves() {
+        let skipped = run(false);
+        assert_eq!(skipped, run(true));
+        assert!(skipped[0].contains("moving []"), "{}", skipped[0]);
+        assert!(
+            skipped.iter().any(|tick| tick.contains("moving [(")),
+            "the piston moved"
+        );
     }
 }
