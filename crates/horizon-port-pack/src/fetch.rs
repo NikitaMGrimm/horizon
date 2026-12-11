@@ -239,8 +239,8 @@ pub(crate) fn download(
 }
 
 /// Download exactly the manifest jar from `url`, contacting no host but `host`: a redirect to
-/// another host, to plain http, to a port or to a local service is refused before it is
-/// contacted. The caller passes the host the manifest pinned, or Modrinth's CDN for a jar the
+/// another host, to plain http or to a port is refused before it is contacted. The caller
+/// passes the host the manifest pinned, or Modrinth's CDN for a jar the
 /// manifest leaves to a lookup.
 pub fn download_jar(
     url: &str,
