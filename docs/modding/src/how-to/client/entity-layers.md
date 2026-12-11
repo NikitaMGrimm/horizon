@@ -128,9 +128,13 @@ fn submit(
     belt.get_child_mut("body").unwrap().load_pose(body.pose);
     draw.push();
     draw.model_frame();
-    draw.model_part(&belt, "mymod:entity/belt", 0xFFFFFF);
+    let drawn = draw.model_part(&belt, "mymod:entity/belt", 0xFFFFFF);
     draw.pop();
-    Ok(())
+    if drawn {
+        Ok(())
+    } else {
+        Err("no mymod:entity/belt sprite".into())
+    }
 }
 ```
 
@@ -143,6 +147,8 @@ fn submit(
 - It is made from the same frame as the model it draws over: in the world, for the own player in third
   person, and for an entity a screen draws (`DrawContext::entity`).
 - It multiplies the current pose, as `PoseStack.mulPose` does: call it once, before other changes of
-  the pose. It returns true in a layer. In any other draw (a block entity, the render hook pair, an
-  entity renderer) it returns false and changes nothing.
+  the pose. Calling it again at the same pose multiplies the step again, as a second `mulPose`
+  would, so call it once per pose (after a `pop()` back to the feet it may be called again). It
+  returns true in a layer. In any other draw (a block entity, the render hook pair, an entity
+  renderer) it returns false and changes nothing.
 - A layer that does not call it keeps the frame at the feet.
