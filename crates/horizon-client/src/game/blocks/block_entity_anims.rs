@@ -18,6 +18,7 @@ use horizon_client::{
     save::number,
     skins,
 };
+use horizon_core::jmath::Floor;
 use horizon_core::nbt::Tag;
 use horizon_core::{
     geometry::{Aabb, Vec3},
@@ -549,30 +550,17 @@ impl Game<'_> {
             self.tick_conduit_server(pos);
         }
     }
-    /// Sets `be_anims.conduit_servers` to the conduits in the
-    /// chunks that tick blocks, keeping the state of those already known.
+    /// Sets `be_anims.conduit_servers` to the conduits in the chunks that
+    /// tick blocks, keeping the state of those already known. A conduit is a
+    /// block entity, and the resident block entities are the set the block
+    /// entity pass ticks: read them directly instead of walking every cell of
+    /// every resident section.
     fn find_conduits(&mut self) {
         let levels = self.tickets.levels();
-        let kinds = &self.be_anims.kinds;
-        let is_conduit = |id: u32| matches!(kinds.get(id as usize), Some(Some(Ticker::Conduit)));
         let mut found = Vec::new();
-        for (&(cx, cz), chunk) in &self.world.chunks {
-            if !levels.block_ticking_at(cx * 16, cz * 16) {
-                continue;
-            }
-            for (si, section) in chunk.sections.iter().enumerate() {
-                if !section.blocks.maybe_has(is_conduit) {
-                    continue;
-                }
-                for i in 0..4096 {
-                    if is_conduit(section.get(i)) {
-                        found.push([
-                            cx * 16 + (i & 15) as i32,
-                            self.world.bottom_y() + si as i32 * 16 + (i >> 8) as i32,
-                            cz * 16 + ((i >> 4) & 15) as i32,
-                        ]);
-                    }
-                }
+        for (&(x, y, z), entity) in self.world.block_entities.iter() {
+            if matches!(entity, BlockEntity::Conduit(_)) && levels.block_ticking_at(x, z) {
+                found.push([x, y, z]);
             }
         }
         let mut old = std::mem::take(&mut self.be_anims.conduit_servers);
@@ -674,7 +662,7 @@ impl Game<'_> {
             let top = at.y + f64::from(p.dimensions.height);
             // BlockPos.closerThan: the squared distance under range squared.
             let d = [at.x, at.y, at.z]
-                .map(|v| v.floor() as i64)
+                .map(|v| v.floor_i64())
                 .iter()
                 .zip(pos)
                 .map(|(a, b)| (a - i64::from(b)).pow(2))
@@ -702,7 +690,8 @@ impl Game<'_> {
         if self.remote.is_some() {
             return self.raining_at(p) || self.raining_at(up);
         }
-        self.with_level(|b, level, _| b.is_raining_at(level, p) || b.is_raining_at(level, up))
+        // The rain at a block is the level's (weather, biome, height map): no guest list is needed.
+        self.with_level_alone(|b, level, _| b.is_raining_at(level, p) || b.is_raining_at(level, up))
     }
     /// `ConduitBlockEntity.updateAndAttackTarget`: while the conduit hunts
     /// (42 frame blocks) its target stays until it dies or leaves the 8
@@ -731,7 +720,7 @@ impl Game<'_> {
                 .iter()
                 .find(|m| m.id == id && !m.removed)
                 .filter(|m| {
-                    let at = [m.position.x, m.position.y, m.position.z].map(|v| v.floor() as i64);
+                    let at = [m.position.x, m.position.y, m.position.z].map(|v| v.floor_i64());
                     m.alive()
                         && at
                             .iter()

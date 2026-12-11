@@ -4656,6 +4656,20 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
     {
         m.extra.color = i as u8;
     }
+    // Villager and ZombieVillager.applyImplicitComponent(VILLAGER_VARIANT):
+    // the egg's type replaces the one `finalizeSpawn` took from the biome,
+    // and `setVillagerDataFinalized(true)`.
+    if matches!(
+        species,
+        crate::mobs::Species::Villager | crate::mobs::Species::ZombieVillager
+    ) && let Some(name) = text(components.other("minecraft:villager/variant"))
+        && let Some(t) = crate::mobs::render::VILLAGER_TYPES
+            .iter()
+            .position(|v| *v == name.trim_start_matches("minecraft:"))
+    {
+        m.extra.variant = t as u8;
+        crate::mobs::villager::ext_mut(m).data_finalized = true;
+    }
 }
 
 #[cfg(test)]
@@ -4833,7 +4847,7 @@ mod sulfur_bucket_content_tests {
         let mut cube = mob(Species::SulfurCube, "minecraft:sulfur_cube");
         cube.extra.set_body(Some("minecraft:oak_planks".into()));
         let mut bucket = crate::items::ItemStack::new("minecraft:sulfur_cube_bucket", 1);
-        bucket.extra = Some(Box::new(bucket_components(&cube)));
+        bucket.extra = Some(std::sync::Arc::new(bucket_components(&cube)));
         let bucket = item_from_nbt(&item_to_nbt(&bucket)).unwrap();
 
         let mut released = mob(Species::SulfurCube, "minecraft:sulfur_cube");
