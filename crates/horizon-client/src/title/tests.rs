@@ -1867,7 +1867,7 @@ fn world_list_names_every_game_mode_and_hardcore_in_red() {
                 "Data",
                 Tag::compound([
                     ("LevelName", Tag::String(folder.into())),
-                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                    ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
                     ("GameType", Tag::Int(game_type)),
                     (
                         "difficulty_settings",

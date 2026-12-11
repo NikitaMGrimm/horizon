@@ -319,7 +319,7 @@ mod tests {
                 read["stats"].get("minecraft:mined").is_none(),
                 "empty types are left out"
             );
-            assert_eq!(read["DataVersion"], horizon_world::DATA_VERSION);
+            assert_eq!(read["DataVersion"], horizon_world::WORLD_DATA_VERSION);
             assert_eq!(game.offline_player_statistics(8), None, "another UUID");
             for bad in [
                 "not json",

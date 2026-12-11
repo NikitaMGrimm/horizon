@@ -12,7 +12,7 @@ use horizon_core::{
     position::BlockPos,
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
-use horizon_world::{DATA_VERSION, chunk::legacy_entities, worldgen::blending::BlendingData};
+use horizon_world::{WORLD_DATA_VERSION, chunk::legacy_entities, worldgen::blending::BlendingData};
 use std::{io, sync::Arc};
 
 const VERSION: u8 = 1;
@@ -201,7 +201,7 @@ impl<'a> ChunkCodec<'a> {
         let mut fluid_ticks = tail.ticks(fluids.0, true)?;
         fluid_ticks.retain(in_chunk);
         let rest = tail.nbt()?;
-        if rest.tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
+        if rest.tag.get("DataVersion") != Some(&Tag::Int(WORLD_DATA_VERSION)) {
             return Err(invalid("native chunk Minecraft data version mismatch"));
         }
         if rest.tag.get("xPos") != Some(&Tag::Int(header.x))

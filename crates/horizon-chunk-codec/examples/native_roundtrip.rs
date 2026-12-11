@@ -236,7 +236,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_full_chunk_roundtrips_without_reopening_the_region() {
-        use horizon_world::{DATA_VERSION, compression::Compression, registry::BlockRegistry};
+        use horizon_world::{
+            WORLD_DATA_VERSION, compression::Compression, registry::BlockRegistry,
+        };
 
         let root = std::env::temp_dir().join(format!("roundtrip-record-{}", std::process::id()));
         let biome_dir = root.join("data/minecraft/worldgen/biome");
@@ -260,7 +262,7 @@ mod tests {
         let tag = nbt::NamedTag {
             name: "".into(),
             tag: Tag::compound([
-                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
                 ("xPos", Tag::Int(1)),
                 ("zPos", Tag::Int(2)),
                 ("Status", Tag::String("minecraft:full".into())),
