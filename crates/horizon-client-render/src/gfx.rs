@@ -2673,26 +2673,34 @@ impl PreparedTextures {
         split: u32,
     ) -> Self {
         let layer_bytes = (size * size * 4) as usize;
+        let sprites: Vec<_> = (0..layers.div_ceil(split).max(1))
+            .map(|array| {
+                let first = array * split;
+                let count = layers.saturating_sub(first).clamp(1, split);
+                let start = (first as usize * layer_bytes).min(pixels.len());
+                mip_chain(&pixels[start..], size, settings, first, count)
+            })
+            .collect();
+        // Scan the uploaded chains, not the base pixels: a mip level's alpha
+        // can exceed the base level's (cutout strategies scale and bias alpha
+        // towards coverage), and the OIT bounds shader samples those levels.
+        // Each layer's slice of its array's chain holds every level's texels.
+        let levels = size.trailing_zeros() + 1;
+        let chain_bytes: usize = (0..levels).map(|l| layer_bytes >> (2 * l)).sum();
+        let stride = split.max(1) as usize;
         let sprite_has_opaque_alpha = (0..layers as usize)
             .map(|layer| {
-                let start = layer * layer_bytes;
-                let end = (start + layer_bytes).min(pixels.len());
-                pixels[start..end]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|p| p[3] > 252)
+                let (array, within) = (layer / stride, layer % stride);
+                sprites
+                    .get(array)
+                    .and_then(|(chain, _)| {
+                        chain.get(within * chain_bytes..(within + 1) * chain_bytes)
+                    })
+                    .is_some_and(|slice| slice.as_chunks::<4>().0.iter().any(|p| p[3] > 252))
             })
             .collect();
         Self {
-            sprites: (0..layers.div_ceil(split).max(1))
-                .map(|array| {
-                    let first = array * split;
-                    let count = layers.saturating_sub(first).clamp(1, split);
-                    let start = (first as usize * layer_bytes).min(pixels.len());
-                    mip_chain(&pixels[start..], size, settings, first, count)
-                })
-                .collect(),
+            sprites,
             split,
             sprite_has_opaque_alpha,
             forcefield: mip_chain(forcefield.0, forcefield.1, &[], 0, 1),
@@ -3791,6 +3799,13 @@ impl Renderer {
             split,
             animate::SpriteAnimator::compute(&adapter, &device),
         );
+        // Animated layers upload their own mip chains (whose alpha can
+        // exceed the raw frames' above); fold in what those chains hold.
+        for (layer, slot) in sprite_has_opaque_alpha.iter_mut().enumerate() {
+            if !*slot && animations.layer_has_opaque_alpha(layer as u32) {
+                *slot = true;
+            }
+        }
         let active_layer_words = animations.active_layer_words();
         let sprite_unused = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -10353,10 +10368,15 @@ impl Renderer {
         // targets are already fitted and no flat/shadow/mirror consumer reads
         // `sorted_indices`, skip CPU quad sorting and draw with sequential
         // `self.indices` grouped by arena page for single-call multi-draw batching.
-        let oit_expected_size = self
-            .world_post
-            .size()
-            .unwrap_or([self.config.width, self.config.height]);
+        // The size the world target will have this frame, not merely the one
+        // it has now: when `prepare` is about to create a scaled target, the
+        // current OIT targets do not match it yet, so the unsorted fast path
+        // must wait (its fallback would otherwise emit sequential draws).
+        let oit_expected_size = self.world_post.incoming_size(
+            [self.config.width, self.config.height],
+            fg || msaa_on,
+            false,
+        );
         let oit_unsorted = !frame.title
             && self.improved_transparency_runs()
             && !pack_post
@@ -10386,6 +10406,10 @@ impl Renderer {
                 any_opaque_translucent |= s.has_opaque_translucent;
                 let (page, first) = s.translucent_at;
                 if oit_unsorted && s.translucent <= self.index_quads {
+                    // The cached order goes stale while sorting is skipped:
+                    // forget it so the first classic frame after OIT resorts
+                    // instead of reusing the pre-OIT order.
+                    s.sort.forget();
                     let pages = (page, Some(UNSORTED_TRANSLUCENT_INDEX));
                     if let Some(first_pages) = oit_first_page {
                         oit_multi_page |= pages != first_pages;
@@ -10452,6 +10476,9 @@ impl Renderer {
                 any_opaque_translucent |= s.has_opaque_translucent;
                 let (page, first) = s.translucent_at;
                 if oit_unsorted && s.translucent <= self.index_quads {
+                    // As for sections above: the cached order goes stale
+                    // while sorting is skipped under OIT.
+                    s.sort.forget();
                     let pages = (page, Some(UNSORTED_TRANSLUCENT_INDEX));
                     if let Some(first_pages) = oit_first_page {
                         oit_multi_page |= pages != first_pages;
@@ -11030,9 +11057,11 @@ impl Renderer {
         }
         let cloud_ranges = &cloud_range_buf[..cloud_range_count];
         let clouds_in_view = !cloud_ranges.is_empty();
-        // OIT clouds are gated on `cloud_alpha >= 0.01` on the CPU so the
+        // OIT clouds are gated on a positive `cloud_alpha` on the CPU so the
         // depth-bounds fragment shader needs no `discard` and keeps Early-Z.
-        let oit_clouds_visible = clouds_in_view && cloud_alpha >= 0.01;
+        // Faint positive alpha still runs every stage (its transmittance and
+        // colour contribution below 0.01 is preserved, as before).
+        let oit_clouds_visible = clouds_in_view && cloud_alpha > 0.0;
         self.lightning.prepare(
             &self.device,
             &mut self.uploads,
@@ -13434,7 +13463,9 @@ impl Renderer {
                             world_view,
                             world_depth,
                             has_oit_terrain,
-                            any_opaque_translucent || has_oit_features,
+                            any_opaque_translucent
+                                || has_oit_features
+                                || (oit_clouds_visible && cloud_alpha > 0.99),
                             &|pass, stage| {
                                 pass.set_bind_group(0, &self.group, &[]);
                                 // Flat section draws take the flat pipelines.
@@ -13601,11 +13632,15 @@ impl Renderer {
                 pass.set_pipeline(&self.cloud_pipeline);
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_bind_group(1, &self.cloud_group, &[]);
-                pass.set_index_buffer(self.cloud_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                // The classic pass blends in submission order over a
+                // depth-writing target, so it keeps the mesh's original
+                // quad order (the sector ranges would reorder overlapping
+                // faces). Sector culling applies under OIT, where every
+                // stage blends commutatively; here off-screen sectors are
+                // clipped by the rasterizer instead.
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
-                for range in cloud_ranges {
-                    pass.draw_indexed(range.clone(), 0, 0..1);
-                }
+                pass.draw_indexed(0..cloud_quads * 6, 0, 0..1);
             }
             // LevelRenderer.executeClassicTransparency: weather after translucent
             // terrain and clouds, so the water behind the rain is drawn first.

@@ -847,6 +847,23 @@ impl Oit {
         let transmittance_load = [attachment(c0, load), attachment(c1, load)];
         let accumulate_clear = [attachment(&t.views.accumulated, clear)];
         let accumulate_load = [attachment(&t.views.accumulated, load)];
+        if !has_world_pass && extras.clouds.is_some() && t.cloud_depth.is_none() {
+            // Clouds-only frame whose cloud-depth allocation failed in
+            // `prepare` (`no_room` switches the next frame to classic): no
+            // stage pass will clear the targets, so clear them here rather
+            // than let the composite reuse the previous frame's contents.
+            let stale_clear = [
+                attachment(&t.views.bounds, wgpu::LoadOp::Clear(BOUNDS_CLEAR)),
+                attachment(c0, clear),
+                attachment(c1, clear),
+                attachment(&t.views.accumulated, clear),
+            ];
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("OIT clear stale targets"),
+                color_attachments: &stale_clear,
+                ..Default::default()
+            });
+        }
         for (stage, label, group, cleared, loaded) in [
             (
                 Stage::DepthBounds,

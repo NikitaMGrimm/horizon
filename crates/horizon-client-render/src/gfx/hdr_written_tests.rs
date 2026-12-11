@@ -159,9 +159,10 @@ impl<'a> Draw<'a> {
                 + include_str!("../oit_clouds.wgsl")
                 + ENTITY_VERTEX
                 + r#"
-@vertex fn test_oit_cloud_bounds(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+@vertex fn test_oit_cloud_bounds(@builtin(vertex_index) i: u32) -> OitCloudBoundsOut {
     let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4(p * 2.0 - 1.0, 0.5, 1.0);
+    let tex = textureSampleLevel(atlas, atlas_sampler, vec2(0.5), 0.0);
+    return OitCloudBoundsOut(vec4(p * 2.0 - 1.0, 0.5, 1.0), tex.a);
 }
 @vertex fn test_oit_cloud_trans(@builtin(vertex_index) i: u32) -> OitCloudTransOut {
     let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
