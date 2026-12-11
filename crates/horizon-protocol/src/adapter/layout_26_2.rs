@@ -757,7 +757,7 @@ mod tests {
         };
         let converted = ChunksBiomes::read(&mut Reader::new(&output)).unwrap();
         let biomes = converted.chunks[0].noise_biomes(1, 7).unwrap();
-        assert_eq!(biomes[0].strategy(), Strategy::Biomes);
+        assert_eq!(biomes[0].bits, 7);
         assert_eq!(biomes[0].get(0), values[(2 << 8) | (2 << 4) | 2]);
     }
 

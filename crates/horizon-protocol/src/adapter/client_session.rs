@@ -789,11 +789,16 @@ impl ClientSession {
             return Ok(None);
         };
         // A packet the renumbering can't read goes as it is, rather than the connection dropping here.
-        let rewritten = match self
-            .version
-            .ids()
-            .map(|ids| layout_then_ids(self.version, ids, state, id, payload))
-        {
+        let rewritten = match self.version.ids().map(|ids| {
+            layout_then_ids(
+                self.version,
+                ids,
+                state,
+                id,
+                payload,
+                self.biome_bits.load(Ordering::Acquire),
+            )
+        }) {
             None | Some(Ok(Sent::AsIs)) => None,
             Some(Ok(Sent::Rewritten(payload))) => Some(payload),
             Some(Ok(Sent::Dropped)) => return Ok(None),
@@ -1134,6 +1139,7 @@ fn layout_then_ids(
     state: State,
     id: i32,
     payload: &[u8],
+    biome_bits: u8,
 ) -> Result<Sent> {
     if state == State::Play
         && id == packet_ids::play::clientbound::COMMANDS
@@ -1160,13 +1166,7 @@ fn layout_then_ids(
         return Ok(Sent::Rewritten(layout_26_2::advancements(ids, payload)?));
     }
     if version.at_most(ServerVersion::V26_2) && layout_26_2::enabled() {
-        match layout_26_2::clientbound(
-            ids,
-            state,
-            id,
-            payload,
-            self.biome_bits.load(Ordering::Acquire),
-        )? {
+        match layout_26_2::clientbound(ids, state, id, payload, biome_bits)? {
             layout_26_2::Out::Untouched => {}
             layout_26_2::Out::Rewritten(p) => return Ok(Sent::Rewritten(p)),
             layout_26_2::Out::Dropped => return Ok(Sent::Dropped),
