@@ -128,7 +128,7 @@ fn a_worn_armor_piece_gives_the_api_stack_of_its_current_damage() {
                 for (worn, made) in expected.iter().chain(expected.iter().rev()) {
                     assert_eq!(&worn.try_into_api(), made, "{worn:?}, round {round}, kept");
                     assert_eq!(
-                        &convert_uncached(&worn),
+                        &convert_uncached(worn),
                         made,
                         "{worn:?}, round {round}, from the start"
                     );
