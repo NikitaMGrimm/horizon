@@ -981,9 +981,7 @@ impl<'a> SwapchainSubmissionSemaphoreGuard for NativeSwapchainSubmissionSemaphor
 
 /// Default policy for [`acquire_on_cpu`] when `HORIZON_ACQUIRE_FENCE` is not set.
 fn acquire_on_cpu_default(vendor_id: u32, wayland: bool, mode: wgt::PresentMode) -> bool {
-    wayland
-        && vendor_id == crate::auxil::db::nvidia::VENDOR
-        && mode != wgt::PresentMode::Immediate
+    wayland && vendor_id == crate::auxil::db::nvidia::VENDOR && mode != wgt::PresentMode::Immediate
 }
 
 /// Whether this swapchain's acquires are also waited for on the CPU (an acquire fence), not only
