@@ -315,7 +315,9 @@ fn checked_download_url(id: &str, url: &str) -> Result<(), String> {
         })
         .filter(|authority| !authority.is_empty() && !authority.contains(['@', ':']))
         .ok_or_else(|| {
-            format!("jar {id}: url {url:?} must be https://<host>/<path>, with no port or user info")
+            format!(
+                "jar {id}: url {url:?} must be https://<host>/<path>, with no port or user info"
+            )
         })?;
     Ok(())
 }
