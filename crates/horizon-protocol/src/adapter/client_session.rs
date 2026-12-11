@@ -3029,7 +3029,7 @@ mod tests {
             assert_eq!(data(&s, 3, 0, 2), (0, 2), "{version:?}");
             assert_eq!(data(&s, 3, 7, 2), (7, 2), "{version:?}");
             // Another menu's data is its own.
-            open(&s, 4, 14);
+            open(&s, 4, 15);
             assert_eq!(data(&s, 4, 4, 2), (4, 2), "{version:?}");
             assert_eq!(data(&s, 3, 4, 2), (4, 2), "{version:?} closed");
         }
