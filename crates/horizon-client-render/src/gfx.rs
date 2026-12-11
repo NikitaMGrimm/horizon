@@ -2454,7 +2454,7 @@ const ADAPTER_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(2
 /// A window renderer opens beside the resource load about to start (the loading screen's):
 /// a load whose block textures don't fit the eight arrays every GPU binds waits for its
 /// adapter ([`await_adapter`]) instead of giving textures up that sixteen arrays would hold
-/// (#21442).
+/// (#21509).
 pub fn expect_adapter() {
     ADAPTER_WAIT
         .lock()
@@ -2470,10 +2470,12 @@ pub(crate) fn await_adapter() {
     if !wait.expected || wait.noted {
         return;
     }
-    let (_wait, result) = ADAPTER_NOTED
+    let (mut wait, result) = ADAPTER_NOTED
         .wait_timeout_while(wait, ADAPTER_WAIT_LIMIT, |wait| !wait.noted)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if result.timed_out() {
+        // No renderer is coming: later loads must not each wait this out again.
+        wait.expected = false;
         log::warn!(
             "Horizon: no renderer reported its GPU within {} s; block textures are planned \
              for the {SPRITE_ARRAYS} sprite arrays every GPU binds",
@@ -15940,11 +15942,18 @@ mod tests {
             .unwrap();
     }
 
+    /// Serializes the tests that note the process-global adapter arrays and wait state
+    /// below, so their notes cannot land between another one's asserts.
+    static ADAPTER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A resource load fits its block textures into the arrays the opened adapter binds:
     /// eight before any adapter is open and on one that samples fewer than 32 textures per
     /// stage, so the missing texture stands in for the rest instead of the renderer failing.
     #[test]
     fn resource_loads_plan_for_the_opened_adapters_sprite_arrays() {
+        let _guard = ADAPTER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let split = sprite_split() as usize;
         assert_eq!(crate::sprites::max_layers(), 8 * split, "no adapter yet");
         let limits = |textures| wgpu::Limits {
@@ -15959,9 +15968,20 @@ mod tests {
     }
 
     /// A resource load that waits for the expected renderer's adapter goes on once the
-    /// renderer notes it (#21442).
+    /// renderer notes it (#21509).
     #[test]
     fn a_waiting_resource_load_goes_on_once_the_adapter_is_noted() {
+        let _guard = ADAPTER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Start from no adapter noted, whatever ran before: otherwise `await_adapter`
+        // below returns at once and this test proves nothing.
+        *ADAPTER_WAIT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = AdapterWait {
+            expected: false,
+            noted: false,
+        };
         expect_adapter();
         let limits = wgpu::Limits {
             max_sampled_textures_per_shader_stage: 16,
