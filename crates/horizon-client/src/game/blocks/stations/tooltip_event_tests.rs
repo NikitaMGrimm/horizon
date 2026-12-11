@@ -16,8 +16,9 @@ impl Hooks for Count {
 }
 
 /// How many times `item_tooltip` fires for `stack`'s tooltip with
-/// `hidden` in its `tooltip_display.hidden_components`.
-fn fired(item: &str, hidden: &str) -> usize {
+/// `hidden` in its `tooltip_display.hidden_components`; `nested` builds it as a
+/// crossbow's projectile, which vanilla never posts `ItemTooltipEvent` for.
+fn fired(item: &str, hidden: &str, nested: bool) -> usize {
     let count = Arc::new(AtomicUsize::new(0));
     let mods: Mods = vec![ModEntry::new(
         "count-tooltip",
@@ -35,7 +36,7 @@ fn fired(item: &str, hidden: &str) -> usize {
                     Tag::List(vec![Tag::String(hidden.into())]),
                 )])),
             );
-            game.build_stack_tooltip_lines(&stack, false, false, false, true);
+            game.build_stack_tooltip_lines(&stack, nested, false, false, true);
         })
     });
     count.load(Ordering::Relaxed)
@@ -44,11 +45,24 @@ fn fired(item: &str, hidden: &str) -> usize {
 #[test]
 #[ignore = "daily"]
 fn item_tooltip_fires_when_another_component_is_hidden() {
-    assert_eq!(fired("minecraft:stick", "minecraft:unbreakable"), 1);
+    assert_eq!(fired("minecraft:stick", "minecraft:unbreakable", false), 1);
 }
 
 #[test]
 #[ignore = "daily"]
 fn item_tooltip_fires_when_attribute_modifiers_are_hidden() {
-    assert_eq!(fired("minecraft:paper", "minecraft:attribute_modifiers"), 1);
+    assert_eq!(
+        fired("minecraft:paper", "minecraft:attribute_modifiers", false),
+        1
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn item_tooltip_stays_silent_for_a_nested_projectile() {
+    assert_eq!(fired("minecraft:arrow", "minecraft:unbreakable", true), 0);
+    assert_eq!(
+        fired("minecraft:arrow", "minecraft:attribute_modifiers", true),
+        0
+    );
 }
