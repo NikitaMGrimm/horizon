@@ -1,6 +1,7 @@
 //! Player liquid travel and environmental damage over the shared fluid state.
 use super::*;
 use crate::breathing::{Breath, breathe, drown};
+use horizon_core::jmath::Floor;
 use horizon_core::random::RandomSource;
 use horizon_world::{
     fluid::FluidKind,
@@ -58,6 +59,20 @@ impl MotionWorld<'_, '_, '_> {
     }
     /// `LivingEntity.baseTick`'s air supply and drowning, then lava.
     pub fn tick_environment_damage(&mut self) -> Result<()> {
+        // `baseTick` runs the air behind `level() instanceof ServerLevel`: a client's copy of
+        // the player keeps the synced air (`DATA_AIR_SUPPLY`), and the server sends the
+        // drowning damage and bubbles (`EntityEvent.DROWN_PARTICLES`).
+        if !self.player.client_side {
+            self.tick_air()?;
+        }
+        if self.player.is_in_lava() {
+            self.player.ignite_for_ticks(300)?;
+            self.environment_hurt("minecraft:lava", 4.0)?;
+        }
+        Ok(())
+    }
+    /// `LivingEntity.baseTick`'s air supply and drowning, on the server's copy of the player.
+    fn tick_air(&mut self) -> Result<()> {
         let eye = BlockPos::containing(self.player.position.add_vector(Vec3::new(
             0.0,
             f64::from(self.player.dimensions.eye_height),
@@ -104,19 +119,15 @@ impl MotionWorld<'_, '_, '_> {
                 refill: if held { 0 } else { 4 },
             }
         };
-        // LivingBreatheEvent, on the server's copy of the player only.
-        let breath = if self.player.client_side {
-            vanilla
-        } else {
-            breathe(
-                self.loop_context,
-                self.player.entity_id as u32,
-                "minecraft:player",
-                self.player.air,
-                300,
-                vanilla,
-            )
-        };
+        // LivingBreatheEvent.
+        let breath = breathe(
+            self.loop_context,
+            self.player.entity_id as u32,
+            "minecraft:player",
+            self.player.air,
+            300,
+            vanilla,
+        );
         // LivingDrownEvent, likewise. A player's getMaxAirSupply is Entity's 300.
         if let Some(drowning) = drown(
             self.loop_context,
@@ -125,7 +136,7 @@ impl MotionWorld<'_, '_, '_> {
             &mut self.player.air,
             300,
             breath,
-            !self.player.client_side,
+            true,
         ) {
             self.player
                 .events
@@ -136,10 +147,6 @@ impl MotionWorld<'_, '_, '_> {
                 ));
                 self.environment_hurt("minecraft:drown", damage)?;
             }
-        }
-        if self.player.is_in_lava() {
-            self.player.ignite_for_ticks(300)?;
-            self.environment_hurt("minecraft:lava", 4.0)?;
         }
         Ok(())
     }
@@ -206,9 +213,9 @@ pub(crate) fn fire_contact(
 ) -> f32 {
     let b = bounds.deflate(Vec3::new(1e-5, 1e-5, 1e-5));
     let mut damage = 0.0f32;
-    for x in b.min_position().x.floor() as i32..=b.max_position().x.floor() as i32 {
-        for y in b.min_position().y.floor() as i32..=b.max_position().y.floor() as i32 {
-            for z in b.min_position().z.floor() as i32..=b.max_position().z.floor() as i32 {
+    for x in b.min_position().x.floor_i32()..=b.max_position().x.floor_i32() {
+        for y in b.min_position().y.floor_i32()..=b.max_position().y.floor_i32() {
+            for z in b.min_position().z.floor_i32()..=b.max_position().z.floor_i32() {
                 damage = damage.max(
                     match registry
                         .state(world.block(x, y, z))
@@ -233,9 +240,9 @@ pub(crate) fn cactus_contact(
     bounds: Aabb,
 ) -> bool {
     let b = bounds.deflate(Vec3::new(1e-5, 1e-5, 1e-5));
-    for x in b.min_position().x.floor() as i32..=b.max_position().x.floor() as i32 {
-        for y in b.min_position().y.floor() as i32..=b.max_position().y.floor() as i32 {
-            for z in b.min_position().z.floor() as i32..=b.max_position().z.floor() as i32 {
+    for x in b.min_position().x.floor_i32()..=b.max_position().x.floor_i32() {
+        for y in b.min_position().y.floor_i32()..=b.max_position().y.floor_i32() {
+            for z in b.min_position().z.floor_i32()..=b.max_position().z.floor_i32() {
                 if registry
                     .state(world.block(x, y, z))
                     .is_some_and(|s| s.name == "minecraft:cactus")
@@ -399,9 +406,9 @@ impl MotionWorld<'_, '_, '_> {
         Ok(())
     }
     fn has_liquid(&self, b: Aabb) -> Result<bool> {
-        for x in b.min_position().x.floor() as i32..=b.max_position().x.floor() as i32 {
-            for y in b.min_position().y.floor() as i32..=b.max_position().y.floor() as i32 {
-                for z in b.min_position().z.floor() as i32..=b.max_position().z.floor() as i32 {
+        for x in b.min_position().x.floor_i32()..=b.max_position().x.floor_i32() {
+            for y in b.min_position().y.floor_i32()..=b.max_position().y.floor_i32() {
+                for z in b.min_position().z.floor_i32()..=b.max_position().z.floor_i32() {
                     if self.fluid_at(BlockPos::new(x, y, z)).kind() != FluidKind::Empty {
                         return Ok(true);
                     }
