@@ -498,35 +498,31 @@ pub(super) fn entity_position_sync(
 /// layout, which `window_down` then writes as 1.21.1's): window -1, slot -1 for the carried stack
 /// (`ServerPlayer`'s synchroniser, `ClientboundContainerSetSlotPacket(-1, stateId, -1, stack)`), and window -2 for
 /// a slot of the player's inventory by its index (`Inventory`, `ClientboundContainerSetSlotPacket(-2, 0, slot,
-/// stack)`). The client ignores the state id of both.
+/// stack)`). The client ignores the state id of both. The stack's bytes pass unchanged: `down` renumbers the stack
+/// when it rewrites this packet, so writing it here under the synchronised map would renumber its enchantments
+/// twice (mending, the client's 1, sent as the pinned 1 it is not).
 pub(super) fn slot_sync(state: State, id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
     use packet_ids::play::clientbound as cb;
     if state != State::Play {
         return Ok(None);
     }
-    let (container, slot, item) = match id {
-        cb::SET_CURSOR_ITEM => {
-            let cursor = play::SetCursorItem::read(&mut Reader::new(payload))?;
-            (-1, -1, cursor.item)
-        }
+    let mut r = Reader::new(payload);
+    let (container, slot) = match id {
+        cb::SET_CURSOR_ITEM => (-1, -1),
         cb::SET_PLAYER_INVENTORY => {
-            let inventory = play::SetPlayerInventory::read(&mut Reader::new(payload))?;
-            let slot = i16::try_from(inventory.slot)
+            let slot = i16::try_from(r.varint()?)
                 .map_err(|_| Error::new("set_player_inventory slot out of range"))?;
-            (-2, slot, inventory.item)
+            (-2, slot)
         }
         _ => return Ok(None),
     };
+    let stack = r.position();
+    crate::item::Slot::read(&mut r)?;
     let mut w = Writer::new();
-    play::ContainerSetSlot::write(
-        &play::ContainerSetSlot {
-            container,
-            state: 0,
-            slot,
-            item,
-        },
-        &mut w,
-    );
+    w.varint(container);
+    w.varint(0);
+    w.i16(slot);
+    w.bytes(&payload[stack..r.position()]);
     Ok(Some(w.data))
 }
 

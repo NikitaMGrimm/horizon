@@ -4218,4 +4218,62 @@ mod tests {
             assert_eq!(r.varint().unwrap(), old_item, "{version:?}");
         }
     }
+
+    /// An enchanted stack sent as the cursor or an inventory slot reaches a 1.21.1 client with its enchantments
+    /// renumbered once: `slot_sync` copies the stack bytes and `down` renumbers them, so mending (the client's 1,
+    /// 26.3's 2) is neither dropped as the pinned 1 nor sent as another enchantment.
+    #[test]
+    fn an_enchanted_cursor_and_inventory_slot_keep_their_enchantments() {
+        use crate::item::{Component, Stack, component};
+        let s = with_enchantments(ServerVersion::V1_21_1);
+        let sword = || {
+            let mut sword = Stack::new(1050, 1);
+            sword.added.push((
+                component::ENCHANTMENTS,
+                Component::Enchantments(vec![(2, 3)]),
+            ));
+            sword
+        };
+        let sent = [
+            s.clientbound(
+                &play::Clientbound::SetCursorItem(play::SetCursorItem {
+                    item: Some(sword()),
+                })
+                .encode(),
+            )
+            .unwrap()
+            .unwrap(),
+            s.clientbound(
+                &play::Clientbound::SetPlayerInventory(play::SetPlayerInventory {
+                    slot: 40,
+                    item: Some(sword()),
+                })
+                .encode(),
+            )
+            .unwrap()
+            .unwrap(),
+        ];
+        for (sent, container) in sent.iter().zip([-1, -2]) {
+            let mut r = Reader::new(sent);
+            let id = ServerVersion::V1_21_1
+                .clientbound_id_down(
+                    State::Play,
+                    packet_ids::play::clientbound::CONTAINER_SET_SLOT,
+                )
+                .unwrap();
+            assert_eq!(r.varint().unwrap(), id);
+            assert_eq!(r.i8().unwrap(), container);
+            r.varint().unwrap();
+            r.i16().unwrap();
+            let stack = {
+                let _up = ids::renumbering(ServerVersion::V1_21_1.ids().unwrap(), Way::Up);
+                crate::item::Slot::read(&mut r).unwrap().unwrap()
+            };
+            assert_eq!(
+                stack.component(component::ENCHANTMENTS),
+                Some(&Component::Enchantments(vec![(1, 3)])),
+                "window {container}"
+            );
+        }
+    }
 }
