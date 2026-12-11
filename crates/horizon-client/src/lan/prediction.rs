@@ -2528,6 +2528,43 @@ mod tests {
         }
     }
 
+    /// A held packet burst does not hide a server motion update: the client that takes the
+    /// knockback stays in step through the catch-up, while one that ignores it is counted once
+    /// when the burst is played.
+    #[test]
+    fn a_held_burst_keeps_knockback_detection() {
+        let push = |taken| Push {
+            tick: 25,
+            velocity: [0.3, 0.42, -0.5],
+            heard: true,
+            excused: false,
+            taken,
+        };
+        let run = Run {
+            burst: Some((20, 35)),
+            ..Run::walk()
+        };
+        let Some(clean) = steps_in(run, |_, _, honest| honest, Some(push(true))) else {
+            return;
+        };
+        assert!(
+            clean.iter().all(|step| step.over == Over::default()),
+            "clean client during a held burst"
+        );
+
+        let run = Run {
+            burst: Some((20, 35)),
+            ..Run::walk()
+        };
+        let Some(ignored) = steps_in(run, |_, _, honest| honest, Some(push(false))) else {
+            return;
+        };
+        assert!(
+            ignored.iter().any(|step| step.over.ticks > 0),
+            "anti-knockback was not counted after the held burst"
+        );
+    }
+
     /// A push the server never sent (a riptide, excused) takes a falling client up while the replay
     /// falls on for that tick: the replay's fall was then longer than the client's, and where the
     /// client's fall onto powder snow ended just short of the 2.5 blocks the snow holds, the replay
