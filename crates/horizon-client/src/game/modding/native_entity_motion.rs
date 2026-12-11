@@ -752,6 +752,25 @@ mod tests {
             assert!(game.player_set_sneaking(fake, false));
             assert!(!*fake_shift(game));
             assert!(!guest_sneaking(game));
+            // The acting guest (swapped in) moves its record too, not only the body.
+            let conn = game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guests
+                .iter()
+                .find(|g| g.uuid == 2)
+                .unwrap()
+                .conn;
+            assert!(
+                game.as_guest(conn, |g| {
+                    assert!(g.player_set_sneaking(fake, true));
+                    guest_sneaking(g)
+                })
+                .unwrap()
+            );
+            assert!(guest_sneaking(game), "the record keeps the acting guest's sneak");
         });
     }
 

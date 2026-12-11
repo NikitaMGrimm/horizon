@@ -92,11 +92,29 @@ impl Game<'_> {
         }
         let mut cleared = false;
         let ran = self.native_as_player_handle_with(player, true, |game| {
-            cleared = taken
-                .iter()
-                .all(|(slot, _)| inventory_slot(*slot).is_some_and(|t| game.slot_set(&t, None)));
-            if cleared && game.player.is_some() {
-                game.after_commit(super::transactions::After::InventoryTrigger(player.uuid()));
+            // Clear every slot, remembering what was taken, so a slot that refuses puts the
+            // stacks already cleared back: a refusal takes nothing.
+            let mut emptied: Vec<(u32, ItemStack)> = Vec::new();
+            let mut all = true;
+            for (slot, stack) in &taken {
+                match inventory_slot(*slot) {
+                    Some(target) if game.slot_set(&target, None) => {
+                        emptied.push((*slot, stack.clone()));
+                    }
+                    _ => all = false,
+                }
+            }
+            if all {
+                cleared = true;
+                if game.player.is_some() {
+                    game.after_commit(super::transactions::After::InventoryTrigger(player.uuid()));
+                }
+            } else {
+                for (slot, stack) in emptied {
+                    if let Some(target) = inventory_slot(slot) {
+                        game.slot_set(&target, Some(stack));
+                    }
+                }
             }
         });
         if ran && cleared {
@@ -290,7 +308,7 @@ mod swap_hands_call_tests {
     }
 
     /// A sword and a torch trade places, and a second call trades them back; an empty off hand
-    /// takes the sword, and a spectator's call changes nothing.
+    /// takes the sword.
     #[test]
     #[ignore = "daily"]
     fn a_guests_hands_trade_places_per_call() {

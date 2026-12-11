@@ -3217,8 +3217,7 @@ impl Game<'_> {
     ) {
         self.fire_player_arm_swing(player, name, hand);
     }
-    /// A guest's `UseItem` packet reached the server: a right click on air, with the held item's
-    /// id (`minecraft:air` for an empty hand). Server-side.
+    /// A guest's raw `UseItem` packet reached the server, with the held item's id. Server-side.
     pub(in crate::game) fn native_player_air_right_click(
         &mut self,
         call: mod_api::__private::PlayerAirRightClickCall<'_>,

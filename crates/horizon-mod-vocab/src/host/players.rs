@@ -1373,12 +1373,6 @@ pub trait PlayersBackendMut {
     /// value is outside 2 to 32 or the player is not on here.
     #[access(WorldOnly)]
     fn player_set_simulation_distance(&mut self, player: PlayerRef, chunks: i32) -> bool;
-    /// `Player.setViewDistance`: sets how many chunks that player is sent, from 2 to 32 and at most the
-    /// server's view distance (a larger value is clamped to it). Their client is told the radius at once
-    /// and the chunks follow it, until the server's view distance changes or they rejoin. False when the
-    /// value is outside 2 to 32, or the player's record is not in the player list at that moment.
-    #[access(WorldOnly)]
-    fn player_set_view_distance(&mut self, player: PlayerRef, chunks: i32) -> bool;
     /// Side: server.
     /// `FoodData.eat(nutrition, saturationModifier)`: adds `nutrition` to
     /// the food level (0 to 20) and `nutrition * modifier * 2` to the
@@ -1914,6 +1908,15 @@ pub trait PlayersBackendMut {
         required: bool,
         prompt: Option<&str>,
     ) -> bool;
+    /// Side: server.
+    /// Sets how many chunks around the player the server sends and keeps them (Paper's
+    /// `Player.setViewDistance`), from 2 up to the server's view distance; a value outside is
+    /// clamped, as `ChunkMap.getPlayerViewDistance` clamps what a client asks for. Their chunks
+    /// follow from the next tick. The value lasts until the client sends its settings again or the
+    /// server's own view distance changes, which set it back to what the client asked for. False for
+    /// a stale, unavailable or fake player.
+    #[access(WorldOnly)]
+    fn player_set_view_distance(&mut self, player: PlayerRef, chunks: i32) -> bool;
     /// Side: server.
     /// Resolves the selector `token` (`@a`, `@e[type=villager]`, `@p`, a player name) as a command
     /// the player ran would: `@s` and `@p` are them, a `distance` is from them (Paper's

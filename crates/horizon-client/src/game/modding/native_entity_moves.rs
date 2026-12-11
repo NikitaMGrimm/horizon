@@ -277,10 +277,20 @@ impl Game<'_> {
     /// for an entity that is not a player.
     pub(super) fn player_set_sneaking(&mut self, player: PlayerRef, sneaking: bool) -> bool {
         match self.native_entity_target(player.entity()) {
-            Some(Target::Player) => self.player.as_mut().is_some_and(|motion| {
-                motion.shift_key_down = sneaking;
-                true
-            }),
+            Some(Target::Player) => {
+                let set = self.player.as_mut().is_some_and(|motion| {
+                    motion.shift_key_down = sneaking;
+                    true
+                });
+                // The acting guest's record is what other players' flags and the guest's own
+                // tick read, so it moves with the swapped-in body.
+                if set && let Some(conn) = self.lan_acting {
+                    if let Some(host) = self.lan.as_mut() {
+                        let _ = host.hub.update_guest(conn, |guest| guest.sneaking = sneaking);
+                    }
+                }
+                set
+            }
             // A guest's ticking and packet sync read `Guest.sneaking`, so write that and the
             // body projection (`motion.shift_key_down`) together.
             Some(Target::Guest(conn)) => self

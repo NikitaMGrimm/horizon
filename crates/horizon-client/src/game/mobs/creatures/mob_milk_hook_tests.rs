@@ -18,8 +18,8 @@ impl Hooks for MilkProbe {
     }
 }
 
-/// A bucket on a cow and on a goat is heard once each, with the species; a bucket on a calf and
-/// a bowl on a mooshroom are not milking and are not heard.
+/// A bucket on a cow and on a goat is heard once each, with the species; a bowl on a mooshroom
+/// is not milking and is not heard.
 #[test]
 #[ignore = "daily"]
 fn milking_with_a_bucket_is_heard_with_the_species() {

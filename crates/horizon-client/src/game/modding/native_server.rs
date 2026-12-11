@@ -2058,6 +2058,25 @@ impl Game<'_> {
     /// guest's through `as_guest`, including within another guest's turn.
     /// False when it didn't run: no such player here, or dead.
     pub(super) fn native_as_player(&mut self, uuid: u128, f: impl FnOnce(&mut Self)) -> bool {
+        self.native_as_player_with(uuid, false, f)
+    }
+
+    /// `native_as_player` for a restore: a dead player's journaled inventory goes back too
+    /// (a take from a dead player inside a transaction journals through `slot_set`).
+    pub(super) fn native_as_player_allowing_dead(
+        &mut self,
+        uuid: u128,
+        f: impl FnOnce(&mut Self),
+    ) -> bool {
+        self.native_as_player_with(uuid, true, f)
+    }
+
+    fn native_as_player_with(
+        &mut self,
+        uuid: u128,
+        allow_dead: bool,
+        f: impl FnOnce(&mut Self),
+    ) -> bool {
         // A server's player is in place for their own turn only. Outside it (a payload handler,
         // a server tick) they are their guest record, the single-player owner as well, whose
         // UUID is `native_acting_id`'s fallback all the same (`player_lookup`'s order).
@@ -2067,13 +2086,13 @@ impl Game<'_> {
                 Some((guest.conn, guest.dead))
             })
         {
-            return !dead && self.as_guest(conn, f).is_some();
+            return (allow_dead || !dead) && self.as_guest(conn, f).is_some();
         }
         if uuid == self.native_acting_id() {
             if self
                 .player
                 .as_ref()
-                .is_none_or(|p| p.health.health() <= 0.0)
+                .is_none_or(|p| !allow_dead && p.health.health() <= 0.0)
             {
                 return false;
             }

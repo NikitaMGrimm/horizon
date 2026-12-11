@@ -157,6 +157,15 @@ impl Game<'_> {
         if level.dimension() != self.dim.key() {
             return Err(Refusal::OtherLevel);
         }
+        // The level in place must also be the target player's: a guest standing in another
+        // dimension is not sent this world's block. (A handle with no connection falls
+        // through to `player_show_block`'s own refusal below.)
+        if let Ok(conn) = self.player_connection(player)
+            && let Some(guest) = self.lan.as_ref().and_then(|lan| lan.hub.guest(conn))
+            && guest.dimension != self.dim.id()
+        {
+            return Err(Refusal::OtherLevel);
+        }
         let [x, y, z] = pos;
         if !self.world.shape.contains_y(y) {
             return Err(Refusal::OutOfWorld { pos });
