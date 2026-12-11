@@ -628,9 +628,16 @@ pub const ALLOCATOR: Allocator = Allocator {};
 pub type GameAllocator = heap_owner::OwnerAllocator;
 #[cfg(all(feature = "alloc-census", not(feature = "heap-owner")))]
 pub type GameAllocator = heap_census::CensusAllocator;
-#[cfg(all(feature = "alloc-count", not(any(feature = "alloc-census", feature = "heap-owner"))))]
+#[cfg(all(
+    feature = "alloc-count",
+    not(any(feature = "alloc-census", feature = "heap-owner"))
+))]
 pub type GameAllocator = alloc_count::CountingAllocator;
-#[cfg(not(any(feature = "alloc-count", feature = "alloc-census", feature = "heap-owner")))]
+#[cfg(not(any(
+    feature = "alloc-count",
+    feature = "alloc-census",
+    feature = "heap-owner"
+)))]
 pub type GameAllocator = Allocator;
 /// The value of [`GameAllocator`].
 pub const GAME_ALLOCATOR: GameAllocator = GameAllocator {};
