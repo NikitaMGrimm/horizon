@@ -2645,16 +2645,24 @@ mod tests {
         ] {
             c.send(&packet).unwrap();
         }
-        loop {
+        let mut threshold = None;
+        let options = loop {
             let (id, body) = c.recv().unwrap();
             match login::Clientbound::decode(id, &body).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
-                login::Clientbound::LoginFinished(_) => break,
+                login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+                login::Clientbound::LoginFinished(done) => break done.options,
                 other => panic!("unexpected login packet {other:?}"),
             }
-        }
-        c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
-            .unwrap();
+        };
+        // LoginFinished's options turn compression on around the acknowledgement.
+        horizon_protocol::login_client::apply_connection_options(
+            &mut c,
+            options,
+            threshold,
+            None,
+            &login::Serverbound::LoginAcknowledged(Empty).encode(),
+        )
+        .unwrap();
         loop {
             let (id, body) = c.recv().unwrap();
             match cfg::Clientbound::decode(id, &body).unwrap() {
@@ -2769,16 +2777,24 @@ mod tests {
         ] {
             c.send(&packet).unwrap();
         }
-        loop {
+        let mut threshold = None;
+        let options = loop {
             let (id, body) = c.recv().unwrap();
             match login::Clientbound::decode(id, &body).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
-                login::Clientbound::LoginFinished(_) => break,
+                login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+                login::Clientbound::LoginFinished(done) => break done.options,
                 other => panic!("unexpected login packet {other:?}"),
             }
-        }
-        c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
-            .unwrap();
+        };
+        // LoginFinished's options turn compression on around the acknowledgement.
+        horizon_protocol::login_client::apply_connection_options(
+            &mut c,
+            options,
+            threshold,
+            None,
+            &login::Serverbound::LoginAcknowledged(Empty).encode(),
+        )
+        .unwrap();
         let packs = loop {
             let (id, body) = c.recv().unwrap();
             match cfg::Clientbound::decode(id, &body).unwrap() {
@@ -2849,16 +2865,24 @@ mod tests {
         ] {
             c.send(&packet).unwrap();
         }
-        loop {
+        let mut threshold = None;
+        let options = loop {
             let (id, body) = c.recv().unwrap();
             match login::Clientbound::decode(id, &body).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
-                login::Clientbound::LoginFinished(_) => break,
+                login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+                login::Clientbound::LoginFinished(done) => break done.options,
                 other => panic!("unexpected login packet {other:?}"),
             }
-        }
-        c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
-            .unwrap();
+        };
+        // LoginFinished's options turn compression on around the acknowledgement.
+        horizon_protocol::login_client::apply_connection_options(
+            &mut c,
+            options,
+            threshold,
+            None,
+            &login::Serverbound::LoginAcknowledged(Empty).encode(),
+        )
+        .unwrap();
         loop {
             let (id, body) = c.recv().unwrap();
             if let cfg::Clientbound::SelectKnownPacks(_) =
@@ -2964,19 +2988,27 @@ mod tests {
         ] {
             c.send(&packet).unwrap();
         }
-        loop {
+        let mut threshold = None;
+        let options = loop {
             let (id, body) = c.recv().unwrap();
             match login::Clientbound::decode(id, &body).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
-                login::Clientbound::LoginFinished(_) => break,
+                login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+                login::Clientbound::LoginFinished(done) => break done.options,
                 other => panic!("unexpected login packet {other:?}"),
             }
-        }
+        };
         assert_eq!(shared.online(), 1, "admitted: the place is taken");
         // It answers blind and reads nothing more: the server sends all it has, then hands its
         // writer over to play, which drains what the client never reads.
+        horizon_protocol::login_client::apply_connection_options(
+            &mut c,
+            options,
+            threshold,
+            None,
+            &login::Serverbound::LoginAcknowledged(Empty).encode(),
+        )
+        .unwrap();
         for packet in [
-            login::Serverbound::LoginAcknowledged(Empty).encode(),
             configuration::Serverbound::SelectKnownPacks(configuration::SelectKnownPacks {
                 packs: Vec::new(),
             })
@@ -3066,16 +3098,24 @@ mod tests {
                 .encode(),
             )
             .unwrap();
-            loop {
+            let mut threshold = None;
+            let options = loop {
                 let (id, body) = c.recv().unwrap();
                 match login::Clientbound::decode(id, &body).unwrap() {
-                    login::Clientbound::Compression(p) => c.set_compression(p.threshold),
-                    login::Clientbound::LoginFinished(_) => break,
+                    login::Clientbound::SetupCompression(t) => threshold = Some(t.threshold),
+                    login::Clientbound::LoginFinished(done) => break done.options,
                     other => panic!("unexpected login packet {other:?}"),
                 }
-            }
-            c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
-                .unwrap();
+            };
+            // LoginFinished's options turn compression on around the acknowledgement.
+            horizon_protocol::login_client::apply_connection_options(
+                &mut c,
+                options,
+                threshold,
+                None,
+                &login::Serverbound::LoginAcknowledged(Empty).encode(),
+            )
+            .unwrap();
             let wire = c
                 .reader
                 .counters
@@ -3164,10 +3204,11 @@ mod tests {
         ] {
             c.send(&packet).unwrap();
         }
+        // 26.4 turns compression on only around the acknowledgement, which this client sends raw.
         loop {
             let (id, body) = c.recv().unwrap();
             match login::Clientbound::decode(id, &body).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+                login::Clientbound::SetupCompression(_) => {}
                 login::Clientbound::LoginFinished(_) => break,
                 other => panic!("unexpected login packet {other:?}"),
             }
