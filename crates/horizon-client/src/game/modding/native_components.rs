@@ -309,7 +309,10 @@ impl Game<'_> {
         // the next ask for a stack the same in every field takes it.
         if let Some(kept) = horizon_client::stack_memo::strike::kept(stack) {
             debug_assert!(
-                kept == self.item_combat_stack_built(stack),
+                horizon_client::stack_memo::same_stack(
+                    &kept,
+                    &self.item_combat_stack_built(stack)
+                ),
                 "the kept combat view differs from a built one"
             );
             return kept;
