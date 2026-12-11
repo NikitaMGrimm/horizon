@@ -272,11 +272,9 @@ impl Surface for NativeSurface {
         // https://github.com/gfx-rs/wgpu/issues/8354 for more details. In other present modes it
         // only adds acquire latency, see https://github.com/gfx-rs/wgpu/issues/9559.
         //
-        // Horizon: NVIDIA's driver on a Wayland surface gets it in FIFO modes only (where the
-        // swapchain keeps 3 images), so the CPU waits until the compositor has given the image
-        // back and no submission waits for that on the GPU (`acquire_on_cpu`). Mailbox and
-        // Immediate keep 7 images and cap in-flight submissions on the CPU, so a CPU acquire
-        // fence there only serializes CPU and GPU.
+        // Horizon: NVIDIA's driver on a Wayland surface gets it in every present mode but
+        // Immediate, so the CPU waits until the compositor has given the image back and no
+        // submission waits for that on the GPU (`acquire_on_cpu`).
         let fence = if (cfg!(target_os = "windows")
             && matches!(
                 config.present_mode,
@@ -985,18 +983,17 @@ impl<'a> SwapchainSubmissionSemaphoreGuard for NativeSwapchainSubmissionSemaphor
 fn acquire_on_cpu_default(vendor_id: u32, wayland: bool, mode: wgt::PresentMode) -> bool {
     wayland
         && vendor_id == crate::auxil::db::nvidia::VENDOR
-        && matches!(mode, wgt::PresentMode::Fifo | wgt::PresentMode::FifoRelaxed)
+        && mode != wgt::PresentMode::Immediate
 }
 
 /// Whether this swapchain's acquires are also waited for on the CPU (an acquire fence), not only
 /// on the GPU (the acquire semaphore). On NVIDIA's Linux driver under KDE Wayland, with the screen
 /// being captured, a submission that waited on the GPU for an image the compositor still held kept
 /// the GPU on that context until the kernel's context switch timeout (Xid 109) lost the device.
-/// Only NVIDIA on a Wayland surface in FIFO modes by default: Mailbox and Immediate keep 7
-/// swapchain images and cap in-flight GPU submissions on the CPU, whereas an acquire fence there
-/// blocks `vkAcquireNextImageKHR` on the CPU and serializes CPU and GPU (halving uncapped FPS,
-/// #20616). Elsewhere the fence costs frames with VSync off (#4604) for nothing. Windows keeps
-/// wgpu's own rule (a fence in FIFO only).
+/// Only NVIDIA on a Wayland surface by default: elsewhere the fence costs frames with VSync off
+/// (#4604) for nothing. Not in Immediate either, where each frame then waited on the CPU for the
+/// compositor: it lost frames and stuttered with VSync off (#20616), and the hang was seen in
+/// Mailbox. Windows keeps wgpu's own rule (a fence in FIFO only).
 /// `HORIZON_ACQUIRE_FENCE=0` or `=1` overrides the choice on any surface and in any mode.
 fn acquire_on_cpu(vendor_id: u32, wayland: bool, mode: wgt::PresentMode) -> bool {
     match std::env::var("HORIZON_ACQUIRE_FENCE").as_deref() {
@@ -1011,7 +1008,7 @@ mod acquire_fence_tests {
     use super::acquire_on_cpu_default;
 
     #[test]
-    fn nvidia_wayland_acquire_fence_applies_only_to_fifo_modes() {
+    fn nvidia_wayland_acquire_fence_applies_in_every_mode_but_immediate() {
         let nvidia = crate::auxil::db::nvidia::VENDOR;
         let amd = crate::auxil::db::amd::VENDOR;
         assert!(acquire_on_cpu_default(nvidia, true, wgt::PresentMode::Fifo));
@@ -1020,7 +1017,7 @@ mod acquire_fence_tests {
             true,
             wgt::PresentMode::FifoRelaxed
         ));
-        assert!(!acquire_on_cpu_default(
+        assert!(acquire_on_cpu_default(
             nvidia,
             true,
             wgt::PresentMode::Mailbox

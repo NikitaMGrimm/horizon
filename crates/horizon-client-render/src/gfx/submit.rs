@@ -203,10 +203,15 @@ impl Queue {
         if let Some(l) = landing.as_mut() {
             let started = Instant::now();
             // A thread that died (a wgpu panic on it) panics here, as it would have in place.
-            let submission = l
-                .done
-                .recv()
-                .expect("Horizon renderer: the submit thread stopped");
+            // Clear `pending` first, so the `Drop` that follows this panic does not wait
+            // (and panic) a second time.
+            let submission = match l.done.recv() {
+                Ok(submission) => submission,
+                Err(error) => {
+                    self.pending.store(false, Ordering::Release);
+                    panic!("Horizon renderer: the submit thread stopped: {error}");
+                }
+            };
             l.landed = Some(submission);
             let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             self.waited.fetch_add(nanos, Ordering::Relaxed);
