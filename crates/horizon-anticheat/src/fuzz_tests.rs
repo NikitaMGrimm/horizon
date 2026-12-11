@@ -321,6 +321,7 @@ fn on_time(rng: &mut Rng, config: &TimerConfig, ticks: usize, stalls: bool, at: 
     let rate = 20.0_f32;
     let tick_ms = 1000.0 / f64::from(rate);
     let mut b = Balance::default();
+    let mut drift = crate::timer::Drift::default();
     // The client's ticks real time has allowed, and those the server has heard.
     let (mut clock, mut heard) = (0.0_f64, 0u64);
     // Milliseconds the connection still holds the client's packets back.
@@ -344,6 +345,9 @@ fn on_time(rng: &mut Rng, config: &TimerConfig, ticks: usize, stalls: bool, at: 
         };
         clock += elapsed;
         b.elapse(elapsed, config);
+        if let Some(excess) = drift.elapse(elapsed) {
+            panic!("{at}: the drift counted {excess} ms");
+        }
         if stalls && stalled <= 0.0 && rng.chance(0.03) {
             // Nothing arrives for up to the lag the check banks and its tolerance, less what was
             // already on its way when the stall began (two ticks, and the one under way).
@@ -359,6 +363,7 @@ fn on_time(rng: &mut Rng, config: &TimerConfig, ticks: usize, stalls: bool, at: 
         // What arrives may still be a tick or two short (packets on their way).
         let arrived = due.saturating_sub(rng.below(3)).max(heard);
         for _ in heard..arrived {
+            drift.tick_end(rate);
             if let Some(ahead) = b.tick_end(rate, config) {
                 assert!(ahead.is_finite(), "{at}");
                 flags += 1;
@@ -481,64 +486,68 @@ fn the_balance_stays_a_number_at_the_edges() {
     }
 }
 
-/// A client a few percent faster than the clock (a timer cheat that stays small), with the
-/// thresholds the check gets once trusted (`setback = 2`, `alert = 5`, `kick = 20`) and the hub's
-/// count of one flag per ten seconds, weighing 2: counted once it is `tolerance_ms` and a tick
-/// ahead, sent back at once, and kicked within eight minutes from 3% up: a level rises by 2 for
-/// each ten seconds with a flag and decays by 1 in them, however many flags the ten seconds held,
-/// so 15% takes as long as 3%. The 1.01x and 1.02x cases do not reach the kick threshold. The
-/// matrix includes the subtle 1.03x to 1.3x drift range and the 1.5x timer case. Printed with
-/// `--nocapture`.
+/// A client a few percent faster than the clock (a timer cheat that stays small), with the timer's
+/// default thresholds, its ticks heard 80 ms late with 40 ms of jitter: from 1.1 times as fast it is
+/// kicked within 30 s, from 1.03 within 3 minutes, from 1.02 within 5; at 1.01 times, a slower
+/// clock than any game's, never in 20 minutes. Printed with `--nocapture`.
 #[test]
-fn a_slightly_sped_up_client_is_sent_back_within_seconds_and_kicked_within_minutes() {
-    let mut config = Config::default();
-    (config.timer.setback, config.timer.alert, config.timer.kick) = (2.0, 5.0, 20.0);
-    for factor in [1.01, 1.02, 1.03, 1.05, 1.10, 1.15, 1.30, 1.50] {
-        let mut b = Balance::default();
+fn a_sped_up_client_is_kicked_within_seconds_to_minutes() {
+    let config = Config::default();
+    for (factor, within) in [
+        (1.01_f64, None),
+        (1.02, Some(300.0)),
+        (1.03, Some(180.0)),
+        (1.05, Some(90.0)),
+        (1.10, Some(30.0)),
+        (1.15, Some(25.0)),
+        (1.30, Some(15.0)),
+        (1.50, Some(12.0)),
+        (3.00, Some(10.0)),
+    ] {
+        let mut rng = Rng::new(factor.to_bits());
+        let mut drift = crate::timer::Drift::default();
         let mut player = Player::default();
-        let (mut owed, mut flags, mut counted) = (0.0, 0u32, 0u32);
-        let (mut first, mut kicked, mut peak) = (None, None, 0.0_f32);
+        let mut arrivals = std::collections::VecDeque::new();
+        let (mut sent, mut first, mut kicked) = (0.0_f64, None, None);
         for tick in 0..20 * 1200u64 {
-            b.elapse(50.0, &config.timer);
-            owed += factor;
-            while owed >= 1.0 {
-                owed -= 1.0;
-                if b.tick_end(20.0, &config.timer).is_none() {
-                    continue;
-                }
-                flags += 1;
-                if !b.take_flag_window() {
-                    continue;
-                }
-                counted += 1;
-                let verdict = player.flag(&config, Check::Timer, 2.0, tick);
-                peak = peak.max(verdict.vl);
-                first.get_or_insert((tick, verdict.setback));
+            let now = tick as f64 * 50.0;
+            // The client's ticks sent by now, each 80 ms on its way, give or take 40.
+            while sent * 50.0 / factor <= now {
+                arrivals.push_back(sent * 50.0 / factor + rng.range(40.0, 120.0));
+                sent += 1.0;
+            }
+            if let Some(excess) = drift.elapse(50.0) {
+                let verdict = player.flag(
+                    &config,
+                    Check::Timer,
+                    crate::timer::Drift::weight(excess),
+                    tick,
+                );
+                first.get_or_insert(tick);
                 if verdict.kick {
-                    kicked.get_or_insert(tick);
+                    kicked = Some(tick);
+                    break;
                 }
             }
-            if kicked.is_some() {
-                break;
+            arrivals.make_contiguous().sort_by(f64::total_cmp);
+            while arrivals.front().is_some_and(|&at| at <= now) {
+                arrivals.pop_front();
+                drift.tick_end(20.0);
             }
         }
         let seconds = |tick: u64| tick as f64 / 20.0;
         println!(
-            "timer {factor}: first counted at {:?} s, {flags} flags, {counted} counted, level {peak:.1} at most, kicked at {:?} s",
-            first.map(|(tick, _)| seconds(tick)),
+            "timer {factor}: first counted at {:?} s, kicked at {:?} s",
+            first.map(seconds),
             kicked.map(seconds)
         );
-        let (at, sent_back) = first.expect("counted");
-        let due = (config.timer.tolerance_ms + 50.0) / (factor - 1.0) / 1000.0;
-        assert!(
-            sent_back && seconds(at) <= due + 1.0,
-            "{factor}: {} s",
-            seconds(at)
-        );
-        assert_eq!(
-            kicked.is_some_and(|tick| seconds(tick) <= 480.0),
-            factor >= 1.03,
-            "{factor}"
-        );
+        match within {
+            Some(most) => assert!(
+                kicked.is_some_and(|tick| seconds(tick) <= most),
+                "{factor}: kicked at {:?} s, not within {most} s",
+                kicked.map(seconds)
+            ),
+            None => assert_eq!(kicked, None, "{factor}"),
+        }
     }
 }

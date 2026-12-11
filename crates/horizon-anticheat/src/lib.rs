@@ -3,7 +3,8 @@
 //! (`horizon_client::lan`) feeds it what players send and carries out what it decides.
 //!
 //! It is on by default, and so is every check, but only the checks that have shown no false positive
-//! act on their own: `combat`, which a vanilla client can't trip, and `ground`, which players who
+//! act on their own: `combat`, which a vanilla client can't trip, `timer`, which counts only ticks a
+//! client on time never sends, and `ground`, which players who
 //! weren't cheating never took near its thresholds on the official server; the others log only until
 //! they have (their `setback`, `alert` and `kick` are 0). `enabled = false` turns the anticheat, or one
 //! check, off. A check that fails *flags* the player: its violation level (VL) rises by the flag's
@@ -157,10 +158,14 @@ macro_rules! checks {
 
 checks! {
     /// Timer: more client ticks than the server's clock allows (a sped-up game). Vanilla's client ends
-    /// every tick with ServerboundClientTickEndPacket, at the server's tick rate; each one spends a tick's
-    /// time from a balance that wall-clock time fills, capped so a pause can't be saved up for a burst.
-    /// It logs only by default; once trusted: `setback = 2`, `alert = 5`, `kick = 20`.
-    timer: Timer => TimerConfig [0.0, 0.0, 0.0, 0.1, 0] {
+    /// every tick with ServerboundClientTickEndPacket, at the server's tick rate. The level rises with
+    /// how far the client's ticks have run ahead of the clock beyond the best they reached in the last
+    /// 30 s ([`timer::Drift`]: 1 for each 80 ms, at most 3 a second), which a client on time never
+    /// does, whatever its connection: a stall's backlog only brings it back. It kicks by default: 1.1
+    /// times as fast in about 25 s, 1.03 times in about 2 minutes. A balance that wall-clock time
+    /// fills, capped so a pause can't be saved up for a burst, also logs a client `tolerance_ms`
+    /// ahead (once every 10 s), with no level.
+    timer: Timer => TimerConfig [0.0, 10.0, 20.0, 0.15, 0] {
         /// How far ahead of the clock, in milliseconds, a client may get before it is flagged.
         tolerance_ms: f64 = 300.0,
         /// The most time, in milliseconds, a quiet connection banks for the ticks that follow (a lag
@@ -340,6 +345,8 @@ pub struct Player {
     /// When each check last alerted, in the same milliseconds.
     alerted: [Option<f64>; CHECKS],
     pub timer: timer::Balance,
+    /// The timer's acting rule ([`timer::Drift`]).
+    pub drift: timer::Drift,
     /// The server tick and height where the ground last held the player.
     pub ground: Option<(u64, f64)>,
     /// Where `ground` last dropped a claim of the ground.
@@ -444,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn on_by_default_but_only_combat_and_ground_act() {
+    fn on_by_default_but_only_combat_timer_and_ground_act() {
         let c = Config::from_server_toml("[server]\nport = 25565\n").unwrap();
         assert_eq!(c, Config::default());
         for &check in Check::ALL {
@@ -453,7 +460,7 @@ mod tests {
             let acts = [a.setback, a.alert, a.kick] != [0.0; 3];
             assert_eq!(
                 acts,
-                matches!(check, Check::Combat | Check::Ground),
+                matches!(check, Check::Combat | Check::Timer | Check::Ground),
                 "{}",
                 check.name()
             );

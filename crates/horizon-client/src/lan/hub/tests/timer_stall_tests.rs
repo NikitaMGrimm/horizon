@@ -1,5 +1,5 @@
 //! The timer over a server stall: the client's ticks heard while the server is stuck in a tick, or
-//! just after, are no sped-up client.
+//! just after, are no sped-up client once the next tick credits the stall's time.
 use super::*;
 use horizon_anticheat::{Check, Config};
 use std::time::{Duration, Instant};
@@ -19,6 +19,8 @@ fn level_after(stall_ms: u64, ticks: usize) -> f32 {
     for _ in 0..ticks {
         hub.anticheat_tick_end(0, &mut events);
     }
+    // The next server tick credits the time the stalled one took.
+    hub.anticheat_tick(20.0);
     let config = &hub.anticheat.as_deref().unwrap().config;
     hub.guests[0].anticheat.vl(config, Check::Timer, hub.ticks)
 }

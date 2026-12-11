@@ -323,10 +323,13 @@ impl Hub {
         self.anticheat = config.enabled.then(|| Box::new(Anticheat::new(config)));
     }
 
-    /// The start of a server tick: the time since the previous one fills each player's timer balance.
-    pub(super) fn anticheat_tick(&mut self, tick_rate: f32) {
+    /// The start of a server tick: the time since the previous one fills each player's timer balance,
+    /// and the timer's drift ([`horizon_anticheat::timer::Drift`]) flags what the clients' ticks ran
+    /// over it.
+    pub(super) fn anticheat_tick(&mut self, tick_rate: f32) -> Vec<HostEvent> {
+        let mut events = Vec::new();
         let Some(ac) = self.anticheat.as_deref_mut() else {
-            return;
+            return events;
         };
         let now = Instant::now();
         let elapsed = ac.last_tick.replace(now).map(|t| now - t);
@@ -334,18 +337,30 @@ impl Hub {
             ac.stalled_until = self.ticks + AFTER_STALL;
         }
         if !ac.config.runs(Check::Timer) {
-            return;
+            return events;
         }
         // A new tick rate reaches the client a little later: both start again.
         let restart = ac.tick_rate != tick_rate;
         ac.tick_rate = tick_rate;
         let ms = elapsed.map_or(0.0, |e| e.as_secs_f64() * 1000.0);
-        self.guests.update_all(|g| {
-            if restart {
-                g.anticheat.timer.reset();
-            }
-            g.anticheat.timer.elapse(ms, &ac.config.timer);
-        });
+        let mut over = Vec::new();
+        for i in 0..self.guests.len() {
+            let excess = self.guests.update(i, |g| {
+                if restart {
+                    g.anticheat.timer.reset();
+                    g.anticheat.drift.reset();
+                }
+                g.anticheat.timer.elapse(ms, &ac.config.timer);
+                g.anticheat.drift.elapse(ms)
+            });
+            over.extend(excess.map(|excess| (i, excess)));
+        }
+        for (i, excess) in over {
+            let weight = horizon_anticheat::timer::Drift::weight(excess);
+            let detail = format!("ticks ran {excess:.0} ms ahead of the clock");
+            self.flag(i, Check::Timer, weight, &detail, &mut events);
+        }
+        events
     }
 
     /// ServerboundClientTickEndPacket: one client tick spent.
@@ -389,25 +404,22 @@ impl Hub {
         // handled before the next tick credits its time), or just after one, is no fast client.
         let stalled =
             self.ticks < ac.stalled_until || ac.last_tick.is_some_and(|t| t.elapsed() > STALL);
-        if let Some(ahead) = self
-            .guests
-            .update(i, |g| g.anticheat.timer.tick_end(rate, config))
-            .filter(|_| !stalled)
+        let ahead = self.guests.update(i, |g| {
+            g.anticheat.drift.tick_end(rate);
+            g.anticheat
+                .timer
+                .tick_end(rate, config)
+                .filter(|_| !stalled && g.anticheat.timer.take_flag_window())
+        });
+        // The balance only logs, once in 10 seconds: a stall's backlog takes it there as well.
+        if let Some(ahead) = ahead
+            && let Some(ac) = self.anticheat.as_deref_mut()
+            && self.guests[i].left_reason.is_empty()
         {
-            // Count only the first timer flag per 10-second wall-clock window with weight 2,
-            // so lag-spike bursts do not stack onto clean connections.
-            if self
-                .guests
-                .update(i, |g| g.anticheat.timer.take_flag_window())
-            {
-                self.flag(
-                    i,
-                    Check::Timer,
-                    2.0,
-                    &format!("{ahead:.0} ms ahead"),
-                    events,
-                );
-            }
+            let name = &self.guests[i].name;
+            ac.write_log(&format!(
+                "{name} ran {ahead:.0} ms ahead of the timer's balance; log only"
+            ));
         }
     }
 

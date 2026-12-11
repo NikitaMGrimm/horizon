@@ -2638,8 +2638,9 @@ impl Hub {
             self.pending_logouts
                 .retain(|_, guard| guard.strong_count() != 0);
         }
-        self.anticheat_tick(ctx.tick_rate);
+        let timer = self.anticheat_tick(ctx.tick_rate);
         let mut events = self.begin_payload_poll();
+        events.extend(timer);
         self.finish_fake_kicks(&mut events);
         self.expire_arrivals(&mut events);
         let mut credits = Vec::new();
