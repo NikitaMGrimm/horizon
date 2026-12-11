@@ -127,7 +127,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     while let Some(arg) = rest.next() {
         match (arg.as_str(), rest.next()) {
             ("--take", Some(prefix)) => take.push(prefix.clone()),
-            ("--url", Some(address)) => url = Some(address.clone()),
+            ("--url", Some(address)) => {
+                if url.is_some() {
+                    return Err("--url given more than once".into());
+                }
+                url = Some(address.clone());
+            }
             _ => return Err(USAGE.into()),
         }
     }
@@ -278,6 +283,21 @@ mod tests {
         )
         .unwrap();
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn a_repeated_url_is_refused_before_any_file_is_read() {
+        let args: Vec<String> = [
+            "example.jar",
+            "--url",
+            "https://edge.forgecdn.net/files/1/2/example.jar",
+            "--url",
+            "https://edge.forgecdn.net/files/1/2/example.jar",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        assert_eq!(run(&args).unwrap_err(), "--url given more than once");
     }
 
     #[test]

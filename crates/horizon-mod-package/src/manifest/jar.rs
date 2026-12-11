@@ -108,6 +108,9 @@ impl TryFrom<RequirementFields> for JarRequirement {
                 fields.jar.id
             ));
         }
+        if let Some(url) = &fields.url {
+            checked_download_url(&fields.jar.id, url)?;
+        }
         let unique: std::collections::BTreeSet<_> = fields.owners.iter().collect();
         if fields.owners.is_empty()
             || fields.owners.iter().any(|id| !super::valid_mod_id(id))
@@ -303,6 +306,20 @@ pub fn missing_jars(
     Ok(missing)
 }
 
+/// A pinned download address: `https` with a host, no port and no user info.
+fn checked_download_url(id: &str, url: &str) -> Result<(), String> {
+    url.strip_prefix("https://")
+        .map(|rest| {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .filter(|authority| !authority.is_empty() && !authority.contains(['@', ':']))
+        .ok_or_else(|| {
+            format!("jar {id}: url {url:?} must be https://<host>/<path>, with no port or user info")
+        })?;
+    Ok(())
+}
+
 impl JarRef {
     /// The exact file's path in the supplied jar-cache directory.
     pub fn cache_path(&self, store: &Path) -> PathBuf {
@@ -343,18 +360,7 @@ impl JarRef {
     /// `https` with no port and no user info; the SHA-512 still decides which bytes are kept,
     /// so the address never decides what is loaded.
     pub fn with_url(mut self, url: String) -> Result<Self, String> {
-        url.strip_prefix("https://")
-            .map(|rest| {
-                let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .filter(|authority| !authority.is_empty() && !authority.contains(['@', ':']))
-            .ok_or_else(|| {
-                format!(
-                    "jar {}: url {url:?} must be https://<host>/<path>, with no port or user info",
-                    self.id
-                )
-            })?;
+        checked_download_url(&self.id, &url)?;
         self.url = Some(url);
         Ok(self)
     }
@@ -495,6 +501,25 @@ mod tests {
         let mut invalid = valid.clone();
         invalid["jar"]["sha512"] = serde_json::json!("A".repeat(128));
         assert!(serde_json::from_value::<JarRequirement>(invalid).is_err());
+        for url in [
+            "http://cdn.modrinth.com/x.jar",
+            "https://cdn.modrinth.com:8443/x.jar",
+            "https://user@cdn.modrinth.com/x.jar",
+        ] {
+            let mut invalid = valid.clone();
+            invalid["url"] = serde_json::json!(url);
+            assert!(
+                serde_json::from_value::<JarRequirement>(invalid).is_err(),
+                "{url}"
+            );
+        }
+        let mut pinned = valid.clone();
+        pinned["url"] = serde_json::json!("https://edge.forgecdn.net/files/1/2/x.jar");
+        let requirement: JarRequirement = serde_json::from_value(pinned).unwrap();
+        assert_eq!(
+            requirement.url.as_deref(),
+            Some("https://edge.forgecdn.net/files/1/2/x.jar")
+        );
         let mut invalid = valid;
         invalid["extra"] = serde_json::json!(true);
         assert!(serde_json::from_value::<JarRequirement>(invalid).is_err());

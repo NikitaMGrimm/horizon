@@ -303,8 +303,8 @@ every owner of a shared missing file.
 `url` from that address, the rest from Modrinth by SHA-512. The player is asked before the first download, so a
 fetch never happens behind their back. Each file is written beside its destination and renamed only once its
 SHA-512 matches, nothing larger than 512 MiB is kept, and a transfer that takes longer than 15 minutes is
-abandoned. A pinned address allows its own host and no other: a redirect to a different host, to plain `http`,
-to a port or to a local service is refused before it is contacted. The game itself never downloads, so a jar
+abandoned. A pinned address allows its own host and no other: a redirect to a different host, to plain `http`
+or to a port is refused before it is contacted. The game itself never downloads, so a jar
 that cannot be fetched stays missing: the refusal above names it, the content mod owning it is refused, and the
 game goes on without it with the reason in its Mods screen panel.
 
