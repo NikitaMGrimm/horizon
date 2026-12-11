@@ -8,6 +8,7 @@ use horizon_core::nbt::{JavaString, Tag};
 pub(crate) use horizon_gameplay::api_values::{
     BlockEntitySnapshotError, StackReadError, TryIntoApi, TryIntoEngine,
     TryIntoEnginePreservingCount, block_metadata_table, finish_block_entity_writeback, stack_value,
+    with_mod_held,
 };
 use horizon_items::items::{ItemStack as EngineStack, Items};
 use mod_api::item::item_stack::{ItemStack as ApiStack, StackWriteError};
@@ -2023,6 +2024,10 @@ pub(in crate::game) fn install_test_platform() {
             profiler_stop: mod_platform::__private::profiler::stop,
             profiler_summary: mod_platform::__private::profiler::summary,
             profiler_firefox_profile: mod_platform::__private::profiler::firefox_profile,
+            profiler_rotate: mod_platform::__private::profiler::rotate,
+            profiler_trace_set: mod_platform::__private::profiler::trace_set,
+            profiler_trace_take: mod_platform::__private::profiler::trace_take,
+            profiler_set_turn: mod_platform::__private::profiler::set_turn,
         });
         assert!(
             result.is_ok()
