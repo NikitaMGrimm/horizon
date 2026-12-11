@@ -249,12 +249,15 @@ impl UpscaleSampler {
         let last: [i32; 3] = std::array::from_fn(|i| maximum[i].div_euclid(self.axes[i].cell_size));
         let sample_min: [i32; 3] =
             std::array::from_fn(|i| first[i].wrapping_sub(self.axes[i].mode.samples_before()));
+        // `UpscaleFunction.Axis.planUpsample`: the cells after the last one are
+        // `max(samplesAfter - 1, 0)` when the volume ends on a vertex the mode
+        // passes through exactly, else `samplesAfter`.
         let sample_max: [i32; 3] = std::array::from_fn(|i| {
+            let mode = self.axes[i].mode;
             let aligned = maximum[i].rem_euclid(self.axes[i].cell_size) == 0;
-            let after = self.axes[i].mode.sample_count()
-                - 1
-                - i32::from(self.axes[i].mode.exact_value_on_vertex() && aligned);
-            last[i].wrapping_add(after).max(sample_min[i])
+            let samples_after = mode.sample_count() - 1 - mode.samples_before();
+            let after = (samples_after - i32::from(mode.exact_value_on_vertex() && aligned)).max(0);
+            last[i].wrapping_add(after)
         });
         let sample_sizes: [i32; 3] =
             std::array::from_fn(|i| sample_max[i].wrapping_sub(sample_min[i]).wrapping_add(1));

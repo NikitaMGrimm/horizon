@@ -1394,3 +1394,33 @@ fn reset_recycles_cache_and_plane_buffers_until_clear_scratch() {
     context.clear_scratch();
     assert!(context.cache_buffers.is_empty());
 }
+
+/// `UpscaleFunction.Axis.planUpsample` keeps the last cell of a nearest-neighbour axis whose
+/// volume ends on a cell vertex: every block takes the input at its cell's corner.
+#[test]
+fn nearest_neighbour_upscale_keeps_the_last_cell_of_an_aligned_volume() {
+    let input = Arc::new(GradientSampler::new(
+        Axis::X,
+        TilingMode::ClampToEdge,
+        0,
+        16,
+        0.0,
+        16.0,
+    ));
+    let nearest = graph::UpscaleAxis {
+        mode: graph::UpscaleMode::NearestNeighbor,
+        cell_size: 4,
+    };
+    let sampler = UpscaleSampler::new(input.clone(), [nearest; 3]).unwrap();
+    let mut context = SamplerContext::default();
+    let volume = DensityVolume::new([9, 1, 1], [0; 3], [1; 3]).unwrap();
+    let mut output = [f32::NAN; 9];
+    sampler
+        .sample_volume(&mut context, &mut output, volume)
+        .unwrap();
+    for (x, value) in output.iter().enumerate() {
+        let corner = x as i32 / 4 * 4;
+        let expected = input.sample_value(&mut context, [corner, 0, 0]).unwrap();
+        assert_eq!(value.to_bits(), expected.to_bits(), "block {x}");
+    }
+}
