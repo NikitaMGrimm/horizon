@@ -37,6 +37,9 @@ fn distance_after(ticks: i32) -> Option<f64> {
                 0.0,
             );
             crate::mobs::ai::register(&mut m);
+            // `RangedZombie.shouldDoRangedAttack`: only with an ice ball in hand, as it spawns.
+            m.extra
+                .set_main_hand_stack(Some(crate::items::ItemStack::new("minecraft:ice_ball", 1)));
             m.persistent = true;
             m.ai.target = Some(Who::Player);
             let mut level = crate::health::TestLevel::new(0);
