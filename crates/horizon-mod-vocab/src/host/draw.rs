@@ -436,7 +436,8 @@ pub trait BlockEntityDrawContext {
     /// model is not drawn: draw it with [`block`](Self::block). The copy's
     /// `keep` does nothing, and its `spin` parts are turned to this frame. The
     /// part sees this frame's block position and no world around it, as a
-    /// scene's block (`Scene`) does. False, with nothing drawn, for an unknown
+    /// scene's block (`Scene`) does, so `block_entity_render_bounding_box` is
+    /// not asked for the copy. False, with nothing drawn, for an unknown
     /// state, a block entity no part drew, and a call from inside such a draw
     /// (one level only).
     fn block_entity(&mut self, state: BlockState, entity: &SceneBlockEntity) -> bool {
