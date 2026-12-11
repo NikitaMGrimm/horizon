@@ -310,13 +310,28 @@ pub fn main() -> Result<(), Error> {
         Ok(preset) => {
             OverworldGenerator::flat(data.clone(), seed, &flat_preset(&resources, &preset)?, true)?
         }
-        Err(_) => OverworldGenerator::for_world(
-            data.clone(),
-            seed,
-            "minecraft:normal",
-            &dimension,
-            std::env::var_os("HORIZON_NO_STRUCTURES").is_none(),
-        )?,
+        Err(_) => {
+            let stem = preset_text
+                .map(|text| -> Result<Value, Error> {
+                    let mut world_preset: Value = serde_json::from_str(&text)?;
+                    let Some(stem) = world_preset["dimensions"].get_mut(&dimension) else {
+                        return Err(
+                            format!("world preset {preset} has no {dimension} dimension").into(),
+                        );
+                    };
+                    Ok(stem.take())
+                })
+                .transpose()?;
+            OverworldGenerator::for_world_with_settings(
+                data.clone(),
+                seed,
+                preset,
+                &dimension,
+                std::env::var_os("HORIZON_NO_STRUCTURES").is_none(),
+                stem.as_ref(),
+                None,
+            )?
+        }
     };
     let mut worker = generator.worker();
     let old_spec = std::env::var("HORIZON_OLD_CHUNKS").ok();

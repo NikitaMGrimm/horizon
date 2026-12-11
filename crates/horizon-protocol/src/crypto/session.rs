@@ -210,7 +210,7 @@ impl SessionKeys {
         base32_hex(&digest[..25])
     }
 
-    /// `IVGenerator(integrityDigest).generatePair()`: the server's IVs, then the client's.
+    /// `IVGenerator(integrityDigest).generatePair()`: `(server to client, client to server)` IVs.
     pub fn iv_pair(&self) -> ([u8; 16], [u8; 16]) {
         let seed = java_array_hash(&self.integrity_digest());
         let mut random = horizon_core::random::LegacyRandom::new(i64::from(seed));

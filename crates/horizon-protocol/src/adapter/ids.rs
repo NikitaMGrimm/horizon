@@ -699,7 +699,8 @@ mod tests {
         let raw = |kind: i32| ids.data_component_type.down(kind).unwrap();
         // A stone as 1.21.5 sends it, with two attribute modifiers (holders: armor is 0 in 1.21.5, 1 in
         // 26.4, so the holder is its id plus one, 1 and 3; attack damage is 2 and 3 in 26.4, so 3 and 4)
-        // and an equippable for the chest: no display, no shearing fields.
+        // and an equippable for the chest: no display, no shearing fields. Its equip sound is a holder:
+        // item.armor.equip_generic, 70 in 1.21.5 and 50 in 26.4.
         let mut sent = Writer::new();
         sent.varint(1);
         sent.varint(1);

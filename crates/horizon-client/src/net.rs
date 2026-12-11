@@ -1162,32 +1162,6 @@ fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersio
     (version != ServerVersion::Current).then_some(version)
 }
 
-/// `ClientHandshakePacketListenerImpl.applyConnectionOptions`: each option bit
-/// applies inbound, then the acknowledgement goes out, then the outbound half.
-/// `ApplyOptions` and `LoginFinished` both use it.
-fn apply_connection_options(
-    c: &mut Connection,
-    options: u8,
-    pending_compression: &Option<i32>,
-    pending_keys: &mut Option<SessionKeys>,
-    response: &[u8],
-    lang: &Language,
-) -> Result<(), Reason> {
-    let keys = if options & OPTION_ENCRYPTION != 0 {
-        pending_keys.take()
-    } else {
-        None
-    };
-    horizon_protocol::login_client::apply_connection_options(
-        c,
-        options,
-        *pending_compression,
-        keys.as_ref(),
-        response,
-    )
-    .map_err(|e| connection_lost(e, lang))
-}
-
 /// `Connection.exceptionCaught`: a read that timed out ends with
 /// `disconnect.timeout`, any other failure with `disconnect.genericReason`
 /// ("Internal Exception: ...") and the exception kept for its report
@@ -1366,8 +1340,8 @@ fn run(
             }
         }
         if let Some(version) = adapted {
-            // An older server's login: the pre-26.4 RSA key exchange and compression packet in its
-            // own layout, and the login finished in 26.3's (profile, then session id).
+            // An older server's login: the pre-26.4 RSA key exchange, compression packet and
+            // login finished, decoded from its own layout (the adapter only renumbers ids).
             use horizon_protocol::buf::{Codec, Reader, Writer};
             let mut r = Reader::new(&payload);
             match id {

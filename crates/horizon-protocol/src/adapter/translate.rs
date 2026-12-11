@@ -346,21 +346,6 @@ pub fn clientbound(
             }
             strip_id(p.encode())
         }
-        // Every older release numbers its menus apart from the pin (26.4 added the jukebox's).
-        (State::Play, cb::OPEN_SCREEN) => {
-            let mut r = Reader::new(payload);
-            let mut screen = play::OpenScreen::read(&mut r)?;
-            if r.remaining() != 0 {
-                return Err(crate::Error::new("bytes left after an open_screen"));
-            }
-            screen.menu = ids
-                .menu
-                .up(screen.menu)
-                .ok_or_else(|| crate::Error::new("unknown legacy menu type"))?;
-            let mut w = Writer::new();
-            play::OpenScreen::write(&screen, &mut w);
-            w.data
-        }
         (State::Play, cb::BLOCK_UPDATE) => {
             let mut p = decode_play(ids, id, payload)?;
             if let play::Clientbound::BlockUpdate(b) = &mut p {
@@ -575,7 +560,11 @@ pub fn serverbound(
             };
             renumbered(id, body)
         }
-        // 26.3 also states where the client was teleported to; 26.2 only the teleport's id.
+        // 26.3 folded the confirming MovePlayerPosRot into AcceptTeleportation; older
+        // servers expect AcceptTeleportation followed by MovePlayerPosRot (1.21.3 sends
+        // MovePlayerPosRot first, then AcceptTeleportation). AcceptTeleportation carries
+        // no on-ground/horizontal-collision flags, so the synthesized move hardcodes 0;
+        // the next real move packet corrects them.
         (State::Play, sb::ACCEPT_TELEPORTATION)
             if session.version.at_most(ServerVersion::V26_2) =>
         {

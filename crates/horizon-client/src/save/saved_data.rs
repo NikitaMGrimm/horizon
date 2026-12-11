@@ -1,6 +1,6 @@
 //! `SavedDataStorage`'s files under `data/minecraft/`, moved out of `save.rs` unchanged.
-use super::{Result, Tag, WORLD_DATA_VERSION, read_dat, write_dat};
-use std::path::{Path, PathBuf};
+use super::{Tag, WORLD_DATA_VERSION, read_dat, write_dat};
+use std::path::{Component, Path, PathBuf};
 
 /// `SavedDataStorage.getDataFile`: the id's path under the data folder, with
 /// the containment vanilla enforces (`resolveAgainst` normalizes and refuses
@@ -40,12 +40,53 @@ pub(super) fn read_saved_data(world: &Path, name: &str) -> Option<Tag> {
         None
     })
 }
-pub(super) fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
-    write_dat(
-        &saved_data_path(world, name),
+/// `SavedDataStorage.tryWrite`: a failed write is logged and swallowed, never
+/// propagated, so one unwritable file does not abort the rest of the save.
+pub(super) fn write_saved_data(world: &Path, name: &str, data: Tag) {
+    let path = saved_data_path(world, name);
+    if let Err(error) = write_dat(
+        &path,
         Tag::compound([
             ("data", data),
             ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
         ]),
-    )
+    ) {
+        log::warn!(
+            "Horizon: could not save data to {}: {error}",
+            path.file_name().map_or_else(
+                || "?".to_owned(),
+                |name| name.to_string_lossy().into_owned()
+            )
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `SavedDataStorage.getDataFile` refuses a name that escapes `data/`.
+    #[test]
+    #[should_panic(expected = "outside of data directory")]
+    fn a_name_escaping_the_data_folder_is_refused() {
+        saved_data_path(Path::new("world"), "../../evil");
+    }
+
+    #[test]
+    fn a_name_with_subdirectories_stays_inside() {
+        assert_eq!(
+            saved_data_path(Path::new("world"), "raid/status"),
+            Path::new("world/data/minecraft/raid/status.dat")
+        );
+    }
+
+    /// `tryWrite` logs and swallows: an unwritable target (here `data` is a
+    /// plain file, so no folder can be made) does not panic or abort.
+    #[test]
+    fn an_unwritable_write_is_swallowed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data"), b"not a directory").unwrap();
+        write_saved_data(dir.path(), "weather", Tag::compound([("x", Tag::Int(0))]));
+        assert!(!dir.path().join("data/minecraft/weather.dat").exists());
+    }
 }

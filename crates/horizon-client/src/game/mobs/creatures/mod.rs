@@ -5093,9 +5093,11 @@ impl Game<'_> {
             self.player_hit(&victim, "minecraft:thrown", Some(direct), amount);
         }
     }
-    /// `ThrowableBallProjectile.onHitEntity` for the ball `kind` doing `amount`: the mob hurt (its
-    /// enchantments' post-attack effects when that is more than 0) or the vehicle shaken, or the player hit.
-    fn ball_hit(
+    /// `ThrowableBallProjectile.onHitEntity` for a snowball, an ice ball or a mod's
+    /// copy of the snowball (`kind`): `amount` of thrown damage, and a mob it hurt
+    /// for more than 0 runs its post-attack effects. A boat or minecart is shaken
+    /// even by 0 (`VehicleEntity.hurtServer`).
+    fn ball_hit_entity(
         &mut self,
         p: &Projectile,
         hit: Hit,
@@ -5108,14 +5110,13 @@ impl Game<'_> {
             Hit::Entity {
                 who: Who::Mob(id), ..
             } => {
-                if self.damage_projectile_with_weapon(p, id, amount, source, aim) {
+                if !self.mobs.iter().any(|m| m.id == id) {
+                    self.hurt_vehicle(p, id, amount);
+                } else if self.damage_projectile_with_weapon(p, id, amount, source, aim) {
                     self.thrown_hurt_mob(p, id, kind, amount);
                     if amount > 0.0 {
                         self.shot_post_attack(p, Who::Mob(id), kind, "minecraft:thrown");
                     }
-                } else if !self.mobs.iter().any(|m| m.id == id) {
-                    // VehicleEntity.hurtServer: the ball's damage.
-                    self.hurt_vehicle(p, id, amount);
                 }
             }
             // Player.hurtServer observes invulnerability before refusing 0 damage.
@@ -5125,7 +5126,7 @@ impl Game<'_> {
                 let from = [p.previous.x, p.previous.y, p.previous.z];
                 self.mob_hits_player(amount, from, "minecraft:thrown");
             }
-            _ => {}
+            Hit::None | Hit::Block { .. } => {}
         }
     }
     /// `projectile_hit` for a projectile the guest `conn` shot, run as them;
@@ -6106,11 +6107,12 @@ impl Game<'_> {
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
             }
-            // IceBall.getDamage: ceil(speed * 1.3), then `entity.ice_ball.break`.
+            // IceBall.getDamage: ceil(speed * 1.3).
             (ProjectileKind::IceBall, hit) => {
-                self.ball_hit(p, hit, "minecraft:ice_ball", p.ice_ball_damage(), source, aim);
+                let amount = p.ice_ball_damage();
+                self.ball_hit_entity(p, hit, "minecraft:ice_ball", amount, source, aim);
                 self.thrown_break_event(p.id, atp);
-                self.item_burst(atp, "minecraft:ice_ball");
+                self.item_burst(atp, p);
                 // ThrowableBallProjectile.onHit after onHitEntity: the break sound.
                 let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
                 self.audio
@@ -6118,7 +6120,7 @@ impl Game<'_> {
             }
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
-                self.ball_hit(p, hit, t.id, t.damage, source, aim);
+                self.ball_hit_entity(p, hit, t.id, t.damage, source, aim);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
             }

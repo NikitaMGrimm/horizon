@@ -3596,6 +3596,19 @@ impl MobWorld<'_> {
     pub fn level_difficulty(&self) -> u8 {
         self.difficulty.id
     }
+    /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
+    /// type tag `tag`, as the world's packs bind it.
+    pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {
+        match self.entity_tags {
+            Some(tags) => tags.get(tag).is_some_and(|members| members.contains(id)),
+            None => self.data.entity_has(tag, id),
+        }
+    }
+    /// The entity type tags `EntityType.is` reads in this world: the data
+    /// packs' when the world has some, the game's own otherwise.
+    pub fn entity_type_tags(&self) -> &HashMap<String, std::collections::HashSet<String>> {
+        self.entity_tags.unwrap_or(&self.data.entity_tags)
+    }
 
     /// The currently selected player view. The ordinary tick uses `player`;
     /// target-change callbacks can switch a scoped selection during a tick.

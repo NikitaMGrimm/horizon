@@ -168,7 +168,12 @@ mod tests {
     #[test]
     fn hanging_fields_move_but_other_entity_fields_stay() {
         let session = Session::new(ServerVersion::V1_21_5);
-        for kind in [62, 76, 96, 161] {
+        for kind in [
+            entity::GLOW_ITEM_FRAME,
+            entity::ITEM_FRAME,
+            entity::PAINTING,
+            entity::PLAYER,
+        ] {
             session.kinds.lock().unwrap().insert(42, kind);
             let mut data = play::SetEntityData {
                 id: 42,
@@ -182,7 +187,7 @@ mod tests {
             let indices: Vec<_> = data.values.iter().map(|v| v.0).collect();
             assert_eq!(
                 indices,
-                if kind == 161 {
+                if kind == entity::PLAYER {
                     vec![0, 8, 9]
                 } else {
                     vec![0, 9, 10]

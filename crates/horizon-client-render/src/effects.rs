@@ -750,6 +750,35 @@ mod tests {
         );
     }
 
+    /// `modifiers_match` says what `applied == modifiers()` says: for the list itself, a changed amount, one entry
+    /// short and one entry over, with effects that give no modifier among them.
+    #[test]
+    fn modifiers_match_is_the_comparison_with_the_list() {
+        let mut fx = PlayerEffects::default();
+        assert!(fx.modifiers_match(&[]));
+        for (id, amplifier) in [
+            ("speed", 1),
+            ("regeneration", 0),
+            ("strength", 2),
+            ("slowness", 0),
+        ] {
+            fx.add(EffectInstance::new(id, 600, amplifier));
+            let applied = fx.modifiers();
+            assert!(fx.modifiers_match(&applied), "{id}");
+            let mut short = applied.clone();
+            if short.pop().is_some() {
+                assert!(!fx.modifiers_match(&short), "{id}: one short");
+            }
+            let mut over = applied.clone();
+            over.push(("minecraft:armor", "minecraft:x", 1.0, "add_value"));
+            assert!(!fx.modifiers_match(&over), "{id}: one over");
+            let mut other = applied.clone();
+            if let Some(first) = other.first_mut() {
+                first.2 += 0.5;
+                assert!(!fx.modifiers_match(&other), "{id}: another amount");
+            }
+        }
+    }
     /// `HealOrHarmMobEffect`: Java's `<<` shifts by the amplifier modulo
     /// 32 and wraps, so amplifier 32 is amplifier 0 again; a ticked heal is
     /// at least 0 (#11386).

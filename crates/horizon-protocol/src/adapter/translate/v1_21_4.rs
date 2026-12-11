@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn a_saddle_moves_to_equipment_and_boost_stays_in_the_pig_field() {
         let session = Session::new(ServerVersion::V1_21_4);
-        session.kinds.lock().unwrap().insert(42, 103);
+        session.kinds.lock().unwrap().insert(42, entity::PIG);
         let (id, body) = super::super::clientbound(
             &session,
             State::Play,
@@ -569,7 +569,7 @@ mod tests {
         };
         assert_eq!(
             (p.id, p.slots[0].0, p.slots[0].1.as_ref().unwrap().item),
-            (42, 7, 972)
+            (42, 7, item::SADDLE)
         );
     }
 
@@ -578,9 +578,9 @@ mod tests {
         let session = Session::new(ServerVersion::V1_21_4);
         // Field ids independently obtained from vanilla SynchedEntityData accessors.
         for (kind, old, expected) in [
-            (36, vec![17, 18, 19], vec![17, 18]),
-            (143, vec![17, 18, 19, 20, 21, 22], vec![17, 18]),
-            (89, vec![17], vec![17]),
+            (entity::DOLPHIN, vec![17, 18, 19], vec![17, 18]),
+            (entity::TURTLE, vec![17, 18, 19, 20, 21, 22], vec![17, 18]),
+            (entity::MOOSHROOM, vec![17], vec![17]),
         ] {
             session.kinds.lock().unwrap().insert(42, kind);
             let mut p = play::SetEntityData {
@@ -593,7 +593,7 @@ mod tests {
             entity_data(&session, &mut p);
             assert_eq!(p.values.iter().map(|v| v.0).collect::<Vec<_>>(), expected);
         }
-        session.kinds.lock().unwrap().insert(42, 88);
+        session.kinds.lock().unwrap().insert(42, entity::MINECART);
         for (values, expected) in [
             (vec![(11, serializer::INT, Value::Int(7006))], 0),
             (vec![(13, serializer::BOOLEAN, Value::Bool(true))], 10393),

@@ -473,9 +473,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // Actual full ClientboundOpenScreenPacket writers and readers from both vanilla jars.
-        // 765 and 26.3 insert crafter at 7 and 26.4 its jukebox at 8: 764's merchant 18 must become 20, rather
-        // than the loom (19).
-        for (name, old, current) in [
+        // 765 inserts crafter at 7; 764's merchant 18 must become 765's 19, rather than Loom 18.
+        // 26.4 inserts the jukebox at 8, so the pin numbers every later menu one higher than 765.
+        for (name, old, v765) in [
             (
                 "minecraft:generic_9x1",
                 "0700177b2274657874223a22486f72697a6f6e206d656e75227d",
@@ -648,10 +648,6 @@ mod tests {
         invalid.varint(7);
         invalid.varint(24);
         invalid.string(r#"{"text":"Horizon menu"}"#);
-        assert!(
-            super::super::clientbound(&old_session, State::Play, cb::OPEN_SCREEN, &invalid.data)
-                .is_err()
-        );
         assert!(
             super::super::clientbound(&old_session, State::Play, cb::OPEN_SCREEN, &invalid.data)
                 .is_err()

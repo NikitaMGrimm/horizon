@@ -1047,10 +1047,13 @@ mod tests {
         ] {
             let ids = version.ids().unwrap();
             for (pinned, expected) in [
-                (15, ParticleData::Scalar(1.0)),
-                (23, ParticleData::ColorPower(-1, 1.0)),
-                (57, ParticleData::ColorPower(-1, 1.0)),
-                (53, ParticleData::Color(-1)),
+                (particle_type::DRAGON_BREATH, ParticleData::Scalar(1.0)),
+                (particle_type::EFFECT, ParticleData::ColorPower(-1, 1.0)),
+                (
+                    particle_type::INSTANT_EFFECT,
+                    ParticleData::ColorPower(-1, 1.0),
+                ),
+                (particle_type::FLASH, ParticleData::Color(-1)),
             ] {
                 let mut w = Writer::new();
                 w.varint(ids.particle_type.down(pinned).unwrap());

@@ -140,13 +140,13 @@ fn vanilla_recipe_serializers_become_pinned_displays_with_canonical_item_ids() {
         let list = (0..n).map(|_| r.varint().unwrap()).collect::<Vec<_>>();
         sets.insert(name, list);
     }
-    assert_eq!(sets["minecraft:furnace_input"], [107]);
+    assert_eq!(sets["minecraft:furnace_input"], [107]); // iron_ore
     assert_eq!(r.varint().unwrap(), 1);
     assert_eq!(HolderSet::read(&mut r).unwrap(), HolderSet::Items(vec![1]));
     let SlotDisplay::ItemStack(stack) = SlotDisplay::read(&mut r).unwrap() else {
         panic!("stonecutting")
     };
-    assert_eq!((stack.item, stack.count), (367, 2));
+    assert_eq!((stack.item, stack.count), (367, 2)); // stone_slab
     assert_eq!(r.remaining(), 0);
 }
 

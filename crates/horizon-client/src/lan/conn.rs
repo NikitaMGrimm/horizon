@@ -1548,6 +1548,7 @@ fn authenticate(
             profile
         }
         Ok(None) => {
+            super::flood::reached(super::flood::Stage::VerifyFailed);
             let text = refuse(
                 c,
                 shared,
@@ -1562,6 +1563,7 @@ fn authenticate(
             return Ok(Err(text));
         }
         Err(_) => {
+            super::flood::reached(super::flood::Stage::VerifyUnavailable);
             let text = refuse(
                 c,
                 shared,
@@ -2086,21 +2088,20 @@ fn configure(
             c.set_compression(threshold);
         }
     }
-    let mut finished = login::Clientbound::LoginFinished(login::LoginFinished {
-        profile: login::GameProfile {
-            uuid,
-            name: name.to_owned(),
-            properties: properties.clone(),
-        },
-        session: uuid,
-        options: if compress { OPTION_COMPRESSION } else { 0 },
-    })
-    .encode();
-    if older {
-        finished.pop();
-    }
-    c.send(&finished).map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
+    c.send(
+        &login::Clientbound::LoginFinished(login::LoginFinished {
+            profile: login::GameProfile {
+                uuid,
+                name: name.to_owned(),
+                properties: properties.clone(),
+            },
+            session: uuid,
+            options: if compress { OPTION_COMPRESSION } else { 0 },
+        })
+        .encode(),
+    )
+    .map_err(e)?;
+    let (id, payload) = recv_acknowledgment(c, &mut automatic)?;
     match login::Serverbound::decode(id, &payload).map_err(e)? {
         login::Serverbound::LoginAcknowledged(_) => {}
         // handleCustomQueryPacket and handleCookieResponse: this server sends no query and no

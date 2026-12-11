@@ -1167,7 +1167,7 @@ impl Game<'_> {
                                 };
                                 let new = !m.has_effect(name);
                                 let at = [m.position.x, m.position.y, m.position.z];
-                                m.add_effect(name, duration, amp);
+                                m.add_effect_from(name, instance);
                                 if new
                                     && m.has_effect(name)
                                     && let Some(sound) = sound_on_added(name)

@@ -1,5 +1,6 @@
-//! The client's half of the 26.4 login options (`ClientHandshakePacketListenerImpl`). The game's
-//! client and the proxy, which is its backend's client, both run it.
+//! The client's half of the 26.4 login (docs: `ClientHandshakePacketListenerImpl`):
+//! switching on the connection options the server names. The client and the
+//! proxy's connection to its game (where the proxy is the client) run this one code.
 use crate::{
     Result,
     connection::Connection,
@@ -24,30 +25,25 @@ pub fn apply_connection_options(
     } else {
         None
     };
-    let encryption =
-        if options & OPTION_ENCRYPTION != 0 {
-            Some(pending_keys.ok_or_else(|| {
-                crate::Error::new("encryption was enabled before the key exchange")
-            })?)
-        } else {
-            None
-        };
+    let encryption = if options & OPTION_ENCRYPTION != 0 {
+        let keys = pending_keys
+            .ok_or_else(|| crate::Error::new("encryption was enabled before the key exchange"))?;
+        Some((keys.stream_keys(Side::B), keys.iv_pair()))
+    } else {
+        None
+    };
     if let Some(threshold) = compression {
         c.set_compression_inbound(threshold);
     }
-    if let Some(keys) = encryption {
-        let (inbound, _) = keys.stream_keys(Side::B);
-        let (server_to_client, _) = keys.iv_pair();
-        c.enable_inbound_encryption(&inbound, &server_to_client);
+    if let Some(((inbound, _), (server_to_client, _))) = &encryption {
+        c.enable_inbound_encryption(inbound, server_to_client);
     }
     c.send(response)?;
     if let Some(threshold) = compression {
         c.set_compression_outbound(threshold);
     }
-    if let Some(keys) = encryption {
-        let (_, outbound) = keys.stream_keys(Side::B);
-        let (_, client_to_server) = keys.iv_pair();
-        c.enable_outbound_encryption(&outbound, &client_to_server);
+    if let Some(((_, outbound), (_, client_to_server))) = &encryption {
+        c.enable_outbound_encryption(outbound, client_to_server);
     }
     Ok(())
 }

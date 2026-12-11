@@ -299,63 +299,6 @@ impl CommandTree {
     }
 }
 
-/// An argument node's argument as 26.4's report gives it (`"argument": {"type": ..., ...}`). The
-/// trees Horizon builds itself (a native mod's commands, `/pregen`) still name a `parser` and its
-/// `properties` as 26.3's report did: those are read as the 26.4 argument they stand for.
-fn argument_of(child: &Value) -> Value {
-    if child["argument"].is_object() {
-        return child["argument"].clone();
-    }
-    let p = &child["properties"];
-    let ty = match child["parser"].as_str().unwrap_or_default() {
-        "brigadier:bool" => "minecraft:bool",
-        "brigadier:integer" => "minecraft:integer",
-        "brigadier:long" => "minecraft:long",
-        "brigadier:float" => "minecraft:float",
-        "brigadier:double" => "minecraft:double",
-        // 26.4 split StringArgumentType's three kinds into their own types.
-        "brigadier:string" => match p["type"].as_str() {
-            Some("phrase") => "minecraft:quoted_string",
-            Some("greedy") => "minecraft:greedy_string",
-            _ => "minecraft:word",
-        },
-        other => other,
-    };
-    let mut argument = serde_json::Map::new();
-    argument.insert("type".into(), ty.into());
-    match ty {
-        "minecraft:integer" | "minecraft:long" | "minecraft:float" | "minecraft:double"
-        | "minecraft:time" => {
-            for key in ["min", "max"] {
-                if !p[key].is_null() {
-                    argument.insert(key.into(), p[key].clone());
-                }
-            }
-        }
-        "minecraft:entity" => {
-            argument.insert("single_result".into(), (p["amount"] == "single").into());
-            argument.insert("players_only".into(), (p["type"] == "players").into());
-        }
-        "minecraft:score_holder" => {
-            argument.insert("multiple".into(), (p["amount"] == "multiple").into());
-        }
-        // `Vec2Argument.vec2()` and `Vec3Argument.vec3()` centre whole numbers; a native mod's
-        // `vec3(false)` marks its node `uncentered`.
-        "minecraft:vec2" => {
-            argument.insert("auto_center".into(), true.into());
-        }
-        "minecraft:vec3" => {
-            argument.insert("auto_center".into(), (child["uncentered"] != true).into());
-        }
-        _ => {
-            if !p["registry"].is_null() {
-                argument.insert("registry".into(), p["registry"].clone());
-            }
-        }
-    }
-    argument.into()
-}
-
 /// Commands.fillUsableCommands over the report: the children the source may use.
 #[allow(clippy::too_many_arguments)]
 fn fill(
@@ -414,7 +357,7 @@ fn fill(
             children: Vec::new(),
             redirect: redirect(child),
             parser: argument.then(|| {
-                let report = argument_of(child);
+                let report = argument_report(child);
                 (
                     report["type"].as_str().unwrap_or_default().to_owned(),
                     report,

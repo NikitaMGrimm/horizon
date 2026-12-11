@@ -1591,3 +1591,38 @@ fn a_signature_index_vanilla_never_sends_is_refused() {
             .is_ok()
     );
 }
+
+#[test]
+fn disguised_chat_roundtrips_inline_chat_type() {
+    let packet = DisguisedChat {
+        message: literal("hi"),
+        chat_type: ChatTypeBound {
+            chat_type: ChatTypeHolder::Direct(InlineChatType {
+                chat: ChatTypeDecoration {
+                    translation_key: "commands.message.display.incoming".into(),
+                    parameters: vec![0, 2],
+                    style: Tag::Compound(
+                        [(
+                            horizon_core::nbt::JavaString::from("color"),
+                            literal("gray"),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                },
+                narration: ChatTypeDecoration {
+                    translation_key: "chat.type.text.narrate".into(),
+                    parameters: vec![0, 2],
+                    style: Tag::Compound(Default::default()),
+                },
+            }),
+            name: literal("Steve"),
+            target: None,
+        },
+    };
+    round_trip(
+        Clientbound::DisguisedChat(packet),
+        Clientbound::encode,
+        Clientbound::decode,
+    );
+}
