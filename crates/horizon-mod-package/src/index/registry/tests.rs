@@ -3,7 +3,7 @@
 use super::*;
 
 const HMOD: &str = "f891bde88f4b841fd35c4f3305bc8904b671ebe9d5ad28d5aecc57e8b23fc3ce";
-const HPACK: &str = "4ad64fdf094fe3d4a52d7b0d22ee8ea5889d0b76cc3f12c588db501a0ad0c4bd";
+const HPACK: &str = "cc3990f378920afa8ddfe0e7e53f065528c82845efe754515642f1427ede5431";
 const HSHADER: &str = "9e7e2f54db26151ff30d4f39a0192b6f82144afa6507d4fffb3157977e15d178";
 
 fn fixtures() -> PathBuf {
@@ -63,7 +63,7 @@ version = "1.0.0"
 published = "2026-10-24"
 game = "26.4"
 file = "cozy-1.0.0.hpack"
-sha256 = "4ad64fdf094fe3d4a52d7b0d22ee8ea5889d0b76cc3f12c588db501a0ad0c4bd"
+sha256 = "cc3990f378920afa8ddfe0e7e53f065528c82845efe754515642f1427ede5431"
 "#;
 
 const GLOW: &str = r#"id = "glow"
