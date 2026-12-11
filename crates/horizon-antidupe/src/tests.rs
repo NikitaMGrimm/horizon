@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    ledger::{ActiveEntry, LocationKey, PlaceKey},
+    ledger::{ActiveEntry, Ledger, LocationKey, PlaceKey},
     wal::{self, RecordKind},
 };
 use horizon_core::provenance::{
@@ -3931,12 +3931,12 @@ fn gear_no_save_has_shown_for_an_hour_is_retired_at_a_save() {
         census(20 + crate::ledger::LOST_AFTER, 0, &[gear(kept, 10)]);
         ledger.flush(Flush::Save);
         assert!(
-            status(&*ledger).contains("missing=2"),
+            status(&*ledger).contains("missing=1"),
             "{}",
             status(&*ledger)
         );
         assert!(
-            status(&*ledger).contains("terminal=1"),
+            status(&*ledger).contains("terminal=2"),
             "{}",
             status(&*ledger)
         );
@@ -3947,7 +3947,7 @@ fn gear_no_save_has_shown_for_an_hour_is_retired_at_a_save() {
         .query(0, &horizon_core::provenance::Query::Status)
         .lines
         .join("\n");
-    assert!(mine.contains("missing=2"), "{mine}");
+    assert!(mine.contains("missing=1"), "{mine}");
     // Gone for good: a copy of it turning up is an ended ID's.
     ledger.census(&Census {
         tick: 1,
@@ -3957,4 +3957,14 @@ fn gear_no_save_has_shown_for_an_hour_is_retired_at_a_save() {
     });
     assert_alert(&*ledger, gone, AlertKind::Resurrection);
     let _ = (kept, late, own);
+}
+
+#[test]
+fn a_large_aged_missing_set_leaves_no_active_entries_in_checkpoint() {
+    let scratch = Scratch::new();
+    let config = crate::parse_section(ENABLED).unwrap();
+    let ledger = Ledger::open(config, &scratch.world()).unwrap();
+    let (active, terminal) = ledger.synthetic_missing_snapshot(500_000);
+    assert_eq!(active, 0);
+    assert_eq!(terminal, 500_000);
 }
