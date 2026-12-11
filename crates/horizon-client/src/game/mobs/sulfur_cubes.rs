@@ -185,11 +185,9 @@ impl Game<'_> {
                 return false;
             }
             self.eject_sulfur_block(index);
-            let held = self.inventory[self.selected]
-                .clone()
-                .map(|s| ItemStack { count: 1, ..s });
+            let held = self.held().cloned().map(|s| ItemStack { count: 1, ..s });
             self.mobs[index].extra.set_body_stack(held);
-            self.consume_held();
+            self.consume_held_for_transfer();
             self.sulfur_sound(index, "entity.sulfur_cube.absorb");
             // Entity.gameEvent(ENTITY_INTERACT): the cube is the source.
             let (id, at) = (self.mobs[index].id, self.mobs[index].position);
@@ -217,7 +215,9 @@ impl Game<'_> {
         );
         // getBucketItemStack, then saveToBucketTag.
         let mut filled = ItemStack::new("minecraft:sulfur_cube_bucket", 1);
-        filled.extra = Some(Box::new(horizon_client::entity_nbt::bucket_components(m)));
+        filled.extra = Some(std::sync::Arc::new(
+            horizon_client::entity_nbt::bucket_components(m),
+        ));
         self.trigger_item("minecraft:filled_bucket", &filled);
         // PlayerInteractTrigger: the bucket as it was, and the cube picked up.
         if let Some(stack) = &held {
