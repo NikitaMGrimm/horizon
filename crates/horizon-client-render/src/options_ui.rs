@@ -2757,37 +2757,49 @@ impl OptionsUi {
         let Some(page) = &m.native else {
             return rows;
         };
-        let mut category: Option<&str> = None;
-        for (j, setting) in page.settings.iter().enumerate() {
-            if setting.category.as_deref() != category {
-                category = setting.category.as_deref();
-                if let Some(category) = category {
-                    rows.push(Row::Heading(category.to_owned()));
-                }
+        // Settings sharing a category draw under one heading, even when registrations
+        // interleave categories: groups in first-appearance order, registration order
+        // within each, uncategorized settings headingless where they first appear. `j`
+        // stays the setting's index in the page, whatever order its row draws in.
+        let mut categories: Vec<Option<&str>> = Vec::new();
+        for setting in &page.settings {
+            let category = setting.category.as_deref();
+            if !categories.contains(&category) {
+                categories.push(category);
             }
-            let widget = match (&setting.value, u16::try_from(i), u16::try_from(j)) {
-                (crate::mod_list::NativeSettingValue::Range { .. }, Ok(i), Ok(j)) => Widget {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 310.0,
-                    h: 20.0,
-                    kind: WKind::Slider {
-                        label: mod_setting_label(setting),
-                        value: setting.value.fraction(),
-                        opt: Opt::ModSetting(i, j),
+        }
+        for group in categories {
+            if let Some(category) = group {
+                rows.push(Row::Heading(category.to_owned()));
+            }
+            for (j, setting) in page.settings.iter().enumerate() {
+                if setting.category.as_deref() != group {
+                    continue;
+                }
+                let widget = match (&setting.value, u16::try_from(i), u16::try_from(j)) {
+                    (crate::mod_list::NativeSettingValue::Range { .. }, Ok(i), Ok(j)) => Widget {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 310.0,
+                        h: 20.0,
+                        kind: WKind::Slider {
+                            label: mod_setting_label(setting),
+                            value: setting.value.fraction(),
+                            opt: Opt::ModSetting(i, j),
+                        },
+                        list: false,
+                        row: 0,
                     },
-                    list: false,
-                    row: 0,
-                },
-                _ => button(
-                    0.0,
-                    0.0,
-                    310.0,
-                    mod_setting_label(setting),
-                    Act::NativeSetting(i, j),
-                ),
-            };
-            rows.push(Row::Buttons(widget, None));
+                    _ => button(
+                        0.0,
+                        0.0,
+                        310.0,
+                        mod_setting_label(setting),
+                        Act::NativeSetting(i, j),
+                    ),
+                };
+                rows.push(Row::Buttons(widget, None));
+            }
         }
         rows
     }
@@ -5525,12 +5537,15 @@ mod tests {
                     ),
                     setting("jump", Some("test.movement"), V::Toggle(false)),
                     setting("sneak", Some("test.safety"), V::Toggle(false)),
+                    // Registered after another category began: still draws under the
+                    // movement heading, not a second one.
+                    setting("grip", Some("test.movement"), V::Toggle(false)),
                 ],
                 ..Default::default()
             }),
         });
         ui.show(Page::NativeMod(0));
-        // Headings appear in order at category changes; each setting's (i, j)
+        // One heading per category, at its first setting; each setting's (i, j)
         // is its index in the page, headings never taking one.
         let rows = ui.native_rows(&s, 0);
         let summary: Vec<String> = rows
@@ -5560,6 +5575,7 @@ mod tests {
                 "heading:test.movement",
                 "slider:1",
                 "button:2",
+                "button:4",
                 "heading:test.safety",
                 "button:3",
             ]

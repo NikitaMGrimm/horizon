@@ -35,5 +35,9 @@ pub trait SettingsRegistrar {
     /// settings sharing a category are drawn under one heading, in registration order.
     /// Called from `Hooks::register`, after `register_setting` for the same key; a key
     /// the calling mod never registered, or an empty category, is refused.
-    fn categorize_setting(&mut self, key: &str, category: &str) -> Result<(), crate::SettingError>;
+    fn categorize_setting(
+        &mut self,
+        key: &str,
+        category: &str,
+    ) -> Result<(), crate::CategorizeSettingError>;
 }

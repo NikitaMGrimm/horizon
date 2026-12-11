@@ -82,9 +82,7 @@ pub enum SettingError {
     InvalidKey(String),
     /// The mod registered a setting with this key already.
     Duplicate(String),
-    /// No setting with this key is registered by the calling mod.
-    UnknownSetting(String),
-    /// The label, the category, or an option of a choice is empty.
+    /// The label (or an option of a choice) is empty.
     EmptyLabel,
     /// A choice has no options, or its default is not one of them.
     InvalidChoice,
@@ -103,9 +101,6 @@ impl std::fmt::Display for SettingError {
         match self {
             Self::InvalidKey(key) => write!(f, "invalid setting key {key:?}"),
             Self::Duplicate(key) => write!(f, "setting {key:?} is registered twice"),
-            Self::UnknownSetting(key) => {
-                write!(f, "no setting {key:?} is registered by this mod")
-            }
             Self::EmptyLabel => f.write_str("a setting's label or option is empty"),
             Self::InvalidChoice => f.write_str("a choice needs options and a default among them"),
             Self::EmptyRange => f.write_str("a range needs finite bounds with min below max"),
@@ -117,6 +112,32 @@ impl std::fmt::Display for SettingError {
 }
 
 impl std::error::Error for SettingError {}
+
+/// Why `Registrar::categorize_setting` refused a category. Its own type, not
+/// [`SettingError`]: a variant added to `SettingError` would change that enum's
+/// layout and break every already-published mod that calls `register_setting`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum CategorizeSettingError {
+    /// No setting with this key is registered by the calling mod.
+    UnknownSetting(String),
+    /// The category is empty.
+    EmptyCategory,
+}
+
+impl std::fmt::Display for CategorizeSettingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownSetting(key) => {
+                write!(f, "no setting {key:?} is registered by this mod")
+            }
+            Self::EmptyCategory => f.write_str("a setting's category is empty"),
+        }
+    }
+}
+
+impl std::error::Error for CategorizeSettingError {}
 
 impl SettingSpec {
     fn new(key: impl Into<String>, label: impl Into<String>, kind: SettingKind) -> Self {

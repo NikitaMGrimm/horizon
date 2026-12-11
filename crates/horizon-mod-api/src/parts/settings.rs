@@ -55,11 +55,11 @@ pub mod tests {
         assert_eq!(registrar.categorize_setting("on", "first.group"), Ok(()));
         assert_eq!(
             registrar.categorize_setting("on", ""),
-            Err(SettingError::EmptyLabel)
+            Err(CategorizeSettingError::EmptyCategory)
         );
         assert_eq!(
             registrar.categorize_setting("missing", "first.group"),
-            Err(SettingError::UnknownSetting("missing".into()))
+            Err(CategorizeSettingError::UnknownSetting("missing".into()))
         );
         // A later call replaces the category instead of adding a second entry.
         assert_eq!(registrar.categorize_setting("on", "first.other"), Ok(()));
@@ -71,7 +71,7 @@ pub mod tests {
         registrar.mod_id = "second";
         assert_eq!(
             registrar.categorize_setting("on", "second.group"),
-            Err(SettingError::UnknownSetting("on".into()))
+            Err(CategorizeSettingError::UnknownSetting("on".into()))
         );
         assert_eq!(registrar.parts.setting_categories.len(), 1);
     }
@@ -91,14 +91,20 @@ impl SettingsRegistrar for PartRegistrar {
         self.parts.settings.push((self.mod_id, setting));
         Ok(())
     }
-    fn categorize_setting(&mut self, key: &str, category: &str) -> Result<(), crate::SettingError> {
+    fn categorize_setting(
+        &mut self,
+        key: &str,
+        category: &str,
+    ) -> Result<(), crate::CategorizeSettingError> {
         if category.is_empty() {
-            return Err(crate::SettingError::EmptyLabel);
+            return Err(crate::CategorizeSettingError::EmptyCategory);
         }
         if !self.parts.settings.iter().any(|(owner, spec)| {
             *owner == self.mod_id && spec.key.as_str() == key
         }) {
-            return Err(crate::SettingError::UnknownSetting(key.to_owned()));
+            return Err(crate::CategorizeSettingError::UnknownSetting(
+                key.to_owned(),
+            ));
         }
         if let Some(entry) = self.parts.setting_categories.iter_mut().find(|(owner, k, _)| {
             *owner == self.mod_id && k.as_str() == key
