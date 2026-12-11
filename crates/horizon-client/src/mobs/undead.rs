@@ -37,6 +37,31 @@ pub fn after_hurt(m: &mut Mob, source: &Damage) {
     }
 }
 
+/// A zombie conversion's level event (`ConversionTracker`, `Zombie.freezingTracker`): 1040,
+/// 1041 and 1058 draw the pitch `(a - b) * 0.2 + 1`, 1056 and 1057 `a * 0.1 + 0.9`, all at
+/// volume 2. The client draws it from its own random (`LevelEventHandler.levelEvent`), so
+/// nothing comes from the mob's.
+fn conversion_sound(m: &Mob, sound: &'static str, one_draw: bool) -> MobEvent {
+    let p = m.position;
+    let at = [p.x.floor() + 0.5, p.y.floor() + 0.5, p.z.floor() + 0.5];
+    if one_draw {
+        MobEvent::LevelEventSoundUniform {
+            sound,
+            at,
+            volume: 2.0,
+            scale: 0.1,
+            base: 0.9,
+        }
+    } else {
+        MobEvent::LevelEventSound {
+            sound,
+            at,
+            volume: 2.0,
+            spread: 0.2,
+        }
+    }
+}
+
 pub fn register(m: &mut Mob) {
     use Species as S;
     match m.species() {
@@ -157,7 +182,10 @@ pub fn register(m: &mut Mob) {
             g.add(
                 1,
                 FrostbiteRangedAttack {
-                    base: super::witch::RangedAttack::new(1.0, 20, 40, 16.0, frostbite_throw),
+                    // `RangedZombieRangedAttackGoal(..., false, false)`: it keeps
+                    // walking in while it throws.
+                    base: super::witch::RangedAttack::new(1.0, 20, 40, 16.0, frostbite_throw)
+                        .stop_when_in_range(false),
                     ranged: false,
                 },
             );
@@ -176,7 +204,7 @@ pub fn register(m: &mut Mob) {
             t.add(
                 5,
                 NearestTarget::new(
-                    super::goals::Prey::Filter(|s| s.species == Species::Turtle && s.baby),
+                    super::goals::Prey::Filter(super::tame::baby_turtle_on_land),
                     true,
                 )
                 .interval(10),
@@ -803,25 +831,14 @@ fn zombie_freezing(m: &mut Mob, cx: &mut Cx) {
             let species = m.species();
             convert(m, target, cx);
             // `Zombie.getFreezingConversionSound` per variant: level event
-            // 1056 for the zombie (pitch * 0.1 + 0.9), 1041 for the husk and
-            // 1058 for the drowned (pitch (a - b) * 0.2 + 1.0).
+            // 1056 for the zombie, 1041 for the husk and 1058 for the drowned.
             if !m.silent {
-                let (sound, pitch) = match species {
-                    Species::Husk => (
-                        "entity.husk.converted_to_zombie",
-                        (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0,
-                    ),
-                    Species::Drowned => (
-                        "entity.drowned.converted_to_zombie",
-                        (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0,
-                    ),
-                    _ => (
-                        "entity.zombie.converted_to_frostbite",
-                        m.random.next_float() * 0.1 + 0.9,
-                    ),
+                let (sound, one_draw) = match species {
+                    Species::Husk => ("entity.husk.converted_to_zombie", false),
+                    Species::Drowned => ("entity.drowned.converted_to_zombie", false),
+                    _ => ("entity.zombie.converted_to_frostbite", true),
                 };
-                cx.events
-                    .push(MobEvent::Sound(sound, m.center(), 2.0, pitch));
+                cx.events.push(conversion_sound(m, sound, one_draw));
             }
         }
     } else {
@@ -864,20 +881,26 @@ pub fn custom_server_ai_step(m: &mut Mob, cx: &mut Cx) {
         } else if m.extra.counter2 > 0 {
             m.extra.counter2 -= 1;
             if m.extra.counter2 == 0 {
-                let (kind, sound) = match m.species() {
-                    Species::Husk => ("minecraft:zombie", "entity.husk.converted_to_zombie"),
-                    // Frostbite.convertsToWhenDrowning: a Zombie.
-                    Species::Frostbite => {
-                        ("minecraft:zombie", "entity.frostbite.converted_to_zombie")
-                    }
-                    _ => ("minecraft:drowned", "entity.zombie.converted_to_drowned"),
+                let (kind, sound, one_draw) = match m.species() {
+                    Species::Husk => ("minecraft:zombie", "entity.husk.converted_to_zombie", false),
+                    // Frostbite.convertsToWhenDrowning: a Zombie, level event 1057.
+                    Species::Frostbite => (
+                        "minecraft:zombie",
+                        "entity.frostbite.converted_to_zombie",
+                        true,
+                    ),
+                    _ => (
+                        "minecraft:drowned",
+                        "entity.zombie.converted_to_drowned",
+                        false,
+                    ),
                 };
                 // ConversionTracker.doConversion: convertTo(type,
                 // ConversionParams.single(this, true, true)); levelEvent
-                // 1040 or 1041 unless the new mob is silent.
+                // 1040, 1041 or 1057 unless the new mob is silent.
                 convert(m, kind, cx);
                 if !m.silent {
-                    cx.events.push(MobEvent::Sound(sound, m.center(), 1.0, 1.0));
+                    cx.events.push(conversion_sound(m, sound, one_draw));
                 }
             }
         } else if m.fluids.eye_in_water {
@@ -1127,6 +1150,10 @@ impl Goal for BowAttack {
         }
     }
 }
+#[cfg(test)]
+#[path = "frostbite_ranged_tests.rs"]
+mod frostbite_ranged_tests;
+
 #[cfg(test)]
 mod use_overflow_tests {
     use super::*;

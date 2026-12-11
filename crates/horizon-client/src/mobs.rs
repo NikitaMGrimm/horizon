@@ -1987,6 +1987,15 @@ pub enum MobEvent {
         volume: f32,
         spread: f32,
     },
+    /// [`MobEvent::LevelEventSound`] for a level event whose pitch is one draw of
+    /// the client's random, `nextFloat() * scale + base`.
+    LevelEventSoundUniform {
+        sound: &'static str,
+        at: [f64; 3],
+        volume: f32,
+        scale: f32,
+        base: f32,
+    },
     /// `Level.gameEvent` from a mob's own movement (`GameEvent.STEP`): the
     /// game's sculk layer tracks steps itself, the mob AI probe hears them
     /// through the wardens (`warden::listen`).
