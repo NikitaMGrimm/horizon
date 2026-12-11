@@ -4790,7 +4790,9 @@ impl Game<'_> {
                         near.clear();
                     } else {
                         let reach = horizon_client::projectile_reach::TargetCells::reach(
-                            p.position, p.velocity,
+                            p.position,
+                            p.velocity,
+                            p.acceleration_power().unwrap_or(0.0),
                         );
                         let shulker_target = match p.kind {
                             ProjectileKind::ShulkerBullet { target, .. } => target,
