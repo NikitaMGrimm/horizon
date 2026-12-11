@@ -27,6 +27,10 @@ pub const OFFICIAL_SERVER_STATUS: &str = "play.playhorizon.dev:24454";
 /// files sends the player there.
 pub const WEBSITE: &str = "https://playhorizon.dev";
 
+/// The launcher's download page, named when the game refuses a folder the launcher never
+/// registered (a launcher too old to register it).
+pub const LAUNCHER_DOWNLOAD: &str = "https://playhorizon.dev/download";
+
 /// Minecraft's product links, offered by the official build's Mods screen.
 pub const MINECRAFT_WEBSITE: &str = "https://minecraft.net";
 pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
@@ -35,11 +39,11 @@ pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
 pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
 
 /// Horizon's license and issue tracker, offered by the official build's Mods screen.
-pub const LICENSE: &str = "https://gitlab.com/horizon-rust/horizon/-/blob/main/LICENSE";
-pub const ISSUES: &str = "https://gitlab.com/horizon-rust/horizon/-/issues";
+pub const LICENSE: &str = "https://github.com/horizon-rust/horizon/blob/main/LICENSE";
+pub const ISSUES: &str = "https://github.com/horizon-rust/horizon/issues";
 /// The launcher's README, linked from its settings.
 pub const LAUNCHER_README: &str =
-    "https://gitlab.com/horizon-rust/horizon/-/blob/main/launcher/README.md";
+    "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
 
 /// Modpack file hosts, including GitHub's release redirects and the loader's Maven repository.
 /// The launcher and porting CLI pass this policy to the platform's checked downloader.
@@ -55,7 +59,7 @@ pub const MODPACK_DOWNLOAD_HOSTS: &[&str] = &[
 
 /// The cosmetics service: cosmetics, emotes, "Show me as a Horizon player"
 /// (`HORIZON_COSMETICS_API` overrides it).
-pub const COSMETICS_API: &str = "https://cosmetics.playhorizon.dev";
+pub const COSMETICS_API: &str = "https://cosmetics2.playhorizon.dev";
 
 /// The telemetry ingest server (`crates/horizon-telemetry-server`): opt-in telemetry, the
 /// "I'm playing" ping, benchmark uploads (`HORIZON_TELEMETRY_URL` overrides it).
@@ -73,7 +77,7 @@ pub const STUN_SERVERS: &[&str] = &["stun.cloudflare.com:3478", "stun.l.google.c
 
 /// Play with Friends' troubleshooting page, shown to hosts nobody can reach.
 pub const FRIENDS_HELP: &str =
-    "https://gitlab.com/horizon-rust/horizon/-/blob/main/docs/play-with-friends.md#troubleshooting";
+    "https://github.com/horizon-rust/horizon/blob/main/docs/play-with-friends.md#troubleshooting";
 
 /// Horizon community invite used by launcher defaults.
 pub const COMMUNITY_DISCORD: &str = "https://discord.gg/playhorizon";

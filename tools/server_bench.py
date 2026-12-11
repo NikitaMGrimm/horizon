@@ -48,8 +48,8 @@ warm-up. The points come from `--seed`, so every run and every server gets the s
 `--pumpkin`: a black box, nothing of it is read or shipped. A first start in a scratch folder (on 127.0.0.1
 only, without telemetry) writes its default configuration; every run gets that file with the same settings
 as the others (seed, view and simulation distance 10, creative, offline, no encryption, 127.0.0.1) and
-Pumpkin's Bedrock and LAN listeners, query, plugins and telemetry off. docs/performance/server-vs-pumpkin.md
-has the comparison and its commands.
+Pumpkin's Bedrock and LAN listeners, query, plugins and telemetry off. docs/performance/server-benchmarks.md
+has the five-way comparison and its commands.
 """
 
 import argparse
@@ -208,7 +208,7 @@ def paper_jar():
     lock, _ = lab.config()
     version = lock['minecraft']['version']
     request = urllib.request.Request(PAPER_API.format(version=version),
-                                     headers={'User-Agent': 'horizon-server-bench (gitlab.com/horizon-rust/horizon)'})
+                                     headers={'User-Agent': 'horizon-server-bench (github.com/horizon-rust/horizon)'})
     with urllib.request.urlopen(request, timeout=30) as response:
         build = json.load(response)
     download = build['downloads']['server:default']

@@ -43,13 +43,13 @@ plan are in [server.md](server.md).
 Linux (x86-64) and macOS (Apple Silicon or Intel):
 
 ```sh
-curl -fsSL https://gitlab.com/horizon-rust/horizon/-/raw/main/packaging/server/install.sh | sh
+curl -fsSL https://dl.playhorizon.dev/install/install.sh | sh
 ```
 
 Windows (x64 or ARM64), in PowerShell:
 
 ```powershell
-irm https://gitlab.com/horizon-rust/horizon/-/raw/main/packaging/server/install.ps1 | iex
+irm https://dl.playhorizon.dev/install/install.ps1 | iex
 ```
 
 The script picks the machine's x64 or ARM64 archive, including when PowerShell runs under x64 emulation. It installs
@@ -375,21 +375,10 @@ on the running server, through its control API; `ban`, `pardon`, `ban-ip` and `p
 is running and edit the vanilla files directly while it is stopped. `players` reads the
 lists from the files when the server is stopped. Any console command works through
 `cmd`: `horizon-server cmd ban Griefer`, `horizon-server cmd say Restarting in 5 minutes`.
-#### Temporary bans
+#### Mutes and temporary bans
 
-`tempban PLAYER DURATION [REASON]` is a Horizon extra for dedicated servers (vanilla has only `ban`, which is
-permanent). Operators of level 3 (`/ban`'s level) run it in game as `/tempban`; the console takes the same words
-without the slash, and `horizon-server cmd tempban Griefer 12h griefing` runs it through the control API. The
-duration is a whole number and `s`, `m`, `h`, `d` or `w`: `30m`, `12h`, `7d`. It writes an entry with `expires` set
-to `banned-players.json`, the way vanilla writes a ban and the chat filter's automatic temporary ban does, so it
-survives a restart, `banlist` shows it, `pardon` lifts it and the entry goes away once it has ended. A player who
-is online is kicked with the reason and the time the ban ends, and the same message is what they read when they
-try to join. A player who is already banned (and whose ban has not ended) is left as they are: `pardon` first to
-change a ban. The player may be offline if the server has seen them. The console logs it as
-`[tempban] <operator> banned <player> for <duration>`, and the event stream (`GET /api/v1/events`) gets a `ban`
-event with `reason`, `by` and `until`. `tempbanlist` lists the bans that end by themselves, soonest first, with
-who banned, the time left, the end and the reason. Both are in operators' command tree (level 3 and above), so
-their clients complete them, as they do the [mute commands](chat-filter.md#muting-by-hand).
+Vanilla's `ban` is permanent and vanilla has no mutes; Horizon adds neither. Install the `punishments` server
+mod for them, and `chat_guard` to refuse slurs and spam ([mutes and temporary bans](mutes.md)).
 
 To generate the world around spawn ahead of the players, Horizon has its own `pregen` command, off until
 `server.toml` has `horizon-pregen = true` under `[properties]`: `horizon-server cmd pregen start 2500`
@@ -508,7 +497,7 @@ for a kick, only the reason `multiplayer.disconnect.server_shutdown` is held; ba
 player as they are.
 
 It is not a general proxy: one game, the one this server runs, and no routing (for several servers, see
-[#7484](https://gitlab.com/horizon-rust/horizon/-/issues/7484)). Clients of an older release (`accept_older_clients`)
+[#7484](https://github.com/horizon-rust/horizon/issues/7484)). Clients of an older release (`accept_older_clients`)
 can't join through it. The game's own port is private: a login that doesn't come from the proxy is refused.
 
 The server restarts the game by itself if it crashes: after 5 s, then waiting longer each time, up to 5
@@ -587,7 +576,7 @@ enabled = true                                     # false pauses it and keeps t
 
 The lines of each 2 seconds are drawn as one picture of the in-game chat (transparent, shadowed letters, colours
 included), and a channel gets at most one post every 2 seconds (more when Discord asks for it: a burst beyond 20
-lines is counted, not drawn). Only `chat` is forwarded, never a message the server's chat filter held back. Posts
+lines is counted, not drawn). Only `chat` is forwarded, never a message a mute or a server mod held back. Posts
 never ping: they allow no mention, and an `@everyone` typed in game reaches Discord defused. Every post comes
 from the webhook's own name and avatar (set them in Discord), never a player's; players' addresses are never sent,
 and a player is always named by their account's name (a nickname only next to it). The server only makes outgoing HTTPS calls to Discord;
@@ -807,7 +796,7 @@ the world first.
 
 Import `packaging/server/pterodactyl-egg.json` under Nests. Its Docker image is
 `ghcr.io/ptero-eggs/yolks:debian`. The `HORIZON_VERSION` variable picks the release to install (`nightly`, or a tag);
-it is read at install and reinstall. The install fetches `install.sh` from GitLab and runs it, so it installs only
+it is read at install and reinstall. The install fetches `install.sh` from GitHub and runs it, so it installs only
 what Horizon's signed releases list pins; it installs OpenSSL in the installer container when the image lacks it.
 
 **AMP** (CubeCoders): `packaging/server/amp/` is a template for AMP's generic module, the same setup with AMP's
@@ -822,7 +811,7 @@ No image is published: build one from the repository. The image holds none of Mi
 folder you prepared (step 2) read-only.
 
 ```sh
-git clone https://gitlab.com/horizon-rust/horizon && cd horizon
+git clone https://github.com/horizon-rust/horizon && cd horizon
 docker build -f packaging/server/Dockerfile -t horizon-server .
 
 docker run -d --name horizon -p 25565:25565 --stop-timeout 180 \
@@ -846,25 +835,23 @@ docker run -d --name horizon -p 25565:25565 --stop-timeout 180 \
 
 ## 10. How fast is it
 
-The latest bot benchmark compares Horizon with vanilla 26.3, Paper and Fabric + Lithium:
-[benchmarks/server-four-way-2026-10-19](https://gitlab.com/horizon-rust/horizon/-/blob/main/benchmarks/server-four-way-2026-10-19/README.md).
-It ran release v2026.10.19 on a 4-thread laptop CPU (i7-7500U), with 1 to 50 players walking, exploring and
-standing around spawn, the bots on another machine. All four servers did the same work. Against
-Pumpkin: [performance/server-vs-pumpkin.md](performance/server-vs-pumpkin.md). In short:
+The latest bot benchmark compares Horizon with vanilla 26.3, Paper, Fabric + Lithium and Pumpkin:
+[performance/server-benchmarks.md](performance/server-benchmarks.md). It ran main on 2026-12-07 on 4 cores of
+a Ryzen 5 5600X, with 0 to 100 players walking, exploring and standing around spawn. In short:
 
-- **Memory:** 0.7 GB with one player and 1.1 GB with 50, against 3.4 to 4.5 GB for the Java servers
-  (each with a 4 GB heap): 3.8 to 4.8 times less.
-- **Start:** ready in 8 to 9 s, against 15 s for vanilla, 17 s for Fabric and 19 to 22 s for Paper.
-- **CPU:** from 10 players up, the least of the four (1.4 cores at 50, against Paper's 2.1 and Fabric's 2.4).
-- **Average tick:** Paper's is shorter at every count (10.3 against 13.7 ms with one player, 46.9 against
-  47.8 with 50), and Fabric + Lithium's with 1 and 10 players. Horizon's is shorter than vanilla's (equal
-  with 10), and than Fabric's from 25 players up.
-- **Slow ticks:** from 10 players up, Horizon's slowest ticks (99th percentile) are the shortest of the
-  four (73 ms with 50, against 110 for Paper and 174 for Fabric).
-- **50 players:** Horizon and Paper keep 20 TPS, Fabric + Lithium drops to 17, and vanilla's watchdog
-  stopped it.
+- **Memory:** 0.35 GB idle, 0.8 GB with 10 players and 1.25 GB with 100, against 3.7 to 4.8 GB for the Java
+  servers (each with a 4 GB heap). Pumpkin uses less up to 50 players (80 MB idle).
+- **Start:** ready in 1.6 s, against 6 s for vanilla, 7 s for Fabric and 8 s for Paper (Pumpkin: 0.1 s).
+- **CPU:** the least of the five at every load (1.8 cores with 100 players, against Pumpkin's 2.4 and the
+  Java servers' 3.4 to 3.8).
+- **Average tick:** 34 to 44 % shorter than vanilla's. Pumpkin's is 5 to 15 % shorter than Horizon's, and
+  Paper's slightly shorter with 10 and 25 players; Horizon's is shorter than Paper's from 50 up.
+- **Slow ticks:** from 50 players up, Horizon's 99th percentile is the shortest of the five (61 ms with 100).
+- **100 players:** Horizon and Pumpkin keep 20 TPS; Paper, Fabric + Lithium and vanilla drop to 13 to 15.
+- **New terrain:** with players flying outwards, Horizon generates 1.9 times Pumpkin's chunks a second and
+  4 to 14 times the Java servers', at the cost of its tick (17.7 TPS with 25 explorers).
 
-For more than 50 active players, give it more cores.
+For more than 100 active players, give it more cores.
 
 ### Less memory: `low_memory`
 
@@ -941,4 +928,4 @@ the next start, and is the same switch as the environment variables `HORIZON_DAB
   open in your firewall. On a tailnet, use the server's tailnet address.
 - **It keeps restarting**: `horizon-server status` shows the last crash and `horizon-server logs -n 200` the log
   before it. Crash reports are in `crash-reports/`.
-- Report problems at <https://gitlab.com/horizon-rust/horizon/-/issues>, with the end of the log.
+- Report problems at <https://github.com/horizon-rust/horizon/issues>, with the end of the log.

@@ -404,7 +404,8 @@ impl Game<'_> {
             craft_result: None,
             menu_title: None,
             menu_title_snapshot: None,
-            state_id: 0,
+            inventory_state_id: 0,
+            menu_state_id: 0,
             use_target: None,
             menu_extra: None,
             entities: HashMap::new(),
@@ -421,6 +422,7 @@ impl Game<'_> {
             first_passenger: false,
             passenger_index: 0,
             pending_items: HashMap::new(),
+            entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
             flash_on_set_health: false,
             game_mode: 0,
@@ -471,6 +473,7 @@ impl Game<'_> {
             input: Default::default(),
             pending_keys: InputQueue::new(queued_keys::PENDING_KEYS),
             swap_answer: [false; 2],
+            unpredicted_use: [false; 2],
             stop_mining: false,
             placing: None,
             flat: false,
@@ -659,7 +662,8 @@ impl Game<'_> {
             craft_result: None,
             menu_title: None,
             menu_title_snapshot: None,
-            state_id: 0,
+            inventory_state_id: 0,
+            menu_state_id: 0,
             use_target: None,
             menu_extra: None,
             entities: HashMap::new(),
@@ -676,6 +680,7 @@ impl Game<'_> {
             first_passenger: false,
             passenger_index: 0,
             pending_items: HashMap::new(),
+            entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
             flash_on_set_health: false,
             game_mode: 0,
@@ -726,6 +731,7 @@ impl Game<'_> {
             input: Default::default(),
             pending_keys: InputQueue::new(queued_keys::PENDING_KEYS),
             swap_answer: [false; 2],
+            unpredicted_use: [false; 2],
             stop_mining: false,
             placing: None,
             flat: false,
@@ -751,6 +757,15 @@ impl Game<'_> {
         self.adv = Default::default();
         self.stats = Default::default();
         Ok(())
+    }
+
+    /// The window's streaming keeps the world's generator alive (and through
+    /// it the shared worldgen bundle) after a close. Replace it with the empty
+    /// generator a disconnected client keeps, so the bundle's last reference
+    /// goes and the streaming source leaves the worker pool (#19332).
+    pub(in crate::game) fn forget_streaming_terrain(&mut self) {
+        self.streaming = Streaming::new(Arc::new(NoTerrain), self.worker_context(), 1);
+        self.streaming.paused = true;
     }
 
     /// Disconnect: with a reason to DisconnectedScreen, whose Back leads to the server list,
@@ -844,6 +859,7 @@ impl Game<'_> {
         if let Some(mut r) = self.remote.take() {
             r.session.disconnect();
         }
+        self.set_server_items(None);
         super::super::lan::sync::forget_sync_data();
         self.gui.atlas.clear_object_skins();
         if transferring {
@@ -905,6 +921,10 @@ impl Game<'_> {
         if transferring {
             return Ok(());
         }
+        // The world is gone; a screen is next, not another world. (A transfer keeps its pages:
+        // the next connection follows at once and would only commit them again.)
+        // The peak's pages, the worldgen bundle and the loot tables go here (#19332).
+        self.give_back_memory_after_world_close();
         let saves = std::env::current_dir()?.join("saves");
         let mut title = self
             .new_title(saves.clone())

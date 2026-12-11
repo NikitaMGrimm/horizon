@@ -151,22 +151,73 @@ pub fn starting_roles() -> Result<dist::Roles, String> {
 /// stays.
 pub fn refresh() -> Result<(), String> {
     let built_in = built_in_bases()?;
-    dist_store::refresh(&store()?, &Anchor::built_in(), &built_in, |url, cap| {
-        let response = open(url)?.ok_or_else(|| format!("{url} answered 404"))?;
-        let mut body = Vec::new();
-        AtMost::new(response.into_reader(), cap as u64, url)
-            .read_to_end(&mut body)
-            .map_err(|e| format!("Download interrupted: {e}"))?;
-        Ok(body)
-    })
-    .map(drop)
+    let refreshed = dist_store::refresh(&store()?, &Anchor::built_in(), &built_in, fetch_capped);
+    remember(refreshed.as_ref().ok().map(|r| &r.snapshot));
+    refreshed.map(drop)
+}
+
+/// `url`'s body for a refresh, cut one byte past `cap`: the list's parser refuses a body that long
+/// as too large, so it is reported as refused, not as a host that didn't answer.
+fn fetch_capped(url: &str, cap: usize) -> Result<Vec<u8>, String> {
+    let response = open(url)?.ok_or_else(|| format!("{url} answered 404"))?;
+    let mut body = Vec::new();
+    (response.into_reader().take(cap as u64 + 1))
+        .read_to_end(&mut body)
+        .map_err(|e| format!("Download interrupted: {e}"))?;
+    Ok(body)
+}
+
+/// What the last refresh refused, by state folder: the records are read again after it
+/// ([`snapshot`]), and a list that arrived and was refused must not read as no host answering.
+static REFUSED: std::sync::Mutex<Option<(PathBuf, Refused)>> = std::sync::Mutex::new(None);
+
+/// A refresh's refused list copies: of which kind, and why ([`Snapshot::refused`]).
+type Refused = Vec<(dist::Kind, String)>;
+
+/// Keeps what `refreshed` refused for the snapshots read after it; a failed refresh forgets it.
+fn remember(refreshed: Option<&Snapshot>) {
+    *REFUSED.lock().unwrap_or_else(|e| e.into_inner()) =
+        refreshed.map(|s| (s.dir.clone(), s.refused.clone()));
+}
+
+/// `snapshot` with what the last refresh of its folder refused.
+fn recall(mut snapshot: Snapshot) -> Snapshot {
+    if let Some((dir, refused)) = &*REFUSED.lock().unwrap_or_else(|e| e.into_inner()) {
+        if *dir == snapshot.dir {
+            snapshot.refused = refused.clone();
+        }
+    }
+    snapshot
 }
 
 /// The records as they are now, for one operation. With an invalid [`DIST_VAR`] there are none:
 /// nothing is downloaded from a saved list's bases instead.
 pub fn snapshot() -> Result<Snapshot, String> {
     built_in_bases()?;
-    snapshot_in(&record_dir())
+    snapshot_in(&record_dir()).map(recall)
+}
+
+/// [`snapshot`], with `then` run on it under the records' shared lock
+/// ([`dist_store::with_snapshot`]): no refresh commits until `then` returns.
+pub fn with_snapshot<T>(then: impl FnOnce(Result<Snapshot, String>) -> T) -> T {
+    let dir = record_dir();
+    let ready = built_in_bases().and_then(|_| match dir.exists() {
+        true => private_dir(&dir),
+        false => Ok(()),
+    });
+    match ready {
+        Ok(()) => with_snapshot_in(&dir, &Anchor::built_in(), then),
+        Err(e) => then(Err(e)),
+    }
+}
+
+/// [`dist_store::with_snapshot`] on `dir`, with what the last refresh of it refused ([`recall`]).
+fn with_snapshot_in<T>(
+    dir: &Path,
+    anchor: &Anchor,
+    then: impl FnOnce(Result<Snapshot, String>) -> T,
+) -> T {
+    dist_store::with_snapshot(dir, anchor, |snapshot| then(snapshot.map(recall)))
 }
 
 /// The records in `dir`, read only: a missing `dir` is the empty state ([`refresh`] makes it).
@@ -222,36 +273,10 @@ fn store() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Creates `dir` if missing, on Unix private to this account (mode 0700). An existing `dir` that
-/// another account could write (group- or world-writable, or another user's) is refused: whoever
-/// can write it can replace the roles checkpoint.
+/// `dir` and the built-in anchor's state folder in it, made ready and private to this account
+/// ([`dist_store::private_dir`]).
 fn private_dir(dir: &Path) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(failed(e)),
-            _ => {}
-        }
-        let meta = std::fs::symlink_metadata(dir).map_err(failed)?;
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let me = unsafe { libc::geteuid() };
-        if !meta.is_dir() || meta.uid() != me || meta.permissions().mode() & 0o022 != 0 {
-            return Err(crate::i18n::trf(
-                "{dir} could be changed by another account, so Horizon's signed lists can't be \
-                 kept there: make it a folder of your own that only you can write \
-                 (`chmod 700 {dir}`).",
-                &[("dir", &dir.display().to_string())],
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(dir).map_err(failed)?;
-    Ok(())
+    dist_store::private_dir(dir, &Anchor::built_in())
 }
 
 /// The notice a list signed at `issued_at` shows when it is more than [`STALE_DAYS`] old at `now`
@@ -374,8 +399,33 @@ pub fn download(
     progress: &impl Fn(f32),
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    match fetch(bases, tag, pin, to, progress, stop)? {
+        Got::Saved => Ok(()),
+        Got::Nowhere => Err(format!(
+            "{tag}/{} is on none of Horizon's download hosts.",
+            pin.0
+        )),
+    }
+}
+
+/// What [`fetch`] got.
+pub enum Got {
+    Saved,
+    /// Every base answered that it has no such file.
+    Nowhere,
+}
+
+/// [`download`], telling a file no base has from a failure: when any base failed, that failure.
+pub fn fetch(
+    bases: &[String],
+    tag: &str,
+    pin: (&str, &str, Option<u64>),
+    to: &Path,
+    progress: &impl Fn(f32),
+    stop: &dyn Fn() -> Result<(), String>,
+) -> Result<Got, String> {
     let (name, sha256, size) = pin;
-    let mut failed = nowhere(tag, name);
+    let mut failed = None;
     for base in bases {
         let url = dist::fill(base, tag, name);
         let saved = open(&url).and_then(|r| {
@@ -399,20 +449,15 @@ pub fn download(
             .map(|()| true)
         });
         match saved {
-            Ok(true) => return Ok(()),
+            Ok(true) => return Ok(Got::Saved),
             Ok(false) => {}
             Err(e) => {
                 stop()?;
-                failed = e;
+                failed = Some(e);
             }
         }
     }
-    Err(failed)
-}
-
-/// [`download`]'s error when every base answered that it has no `(tag, name)`, and only then.
-pub fn nowhere(tag: &str, name: &str) -> String {
-    format!("{tag}/{name} is on none of Horizon's download hosts.")
+    failed.map_or(Ok(Got::Nowhere), Err)
 }
 
 #[cfg(test)]

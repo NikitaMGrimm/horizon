@@ -39,12 +39,16 @@ impl Game<'_> {
         if self.guest_message_command(conn, command, signed.as_ref()) {
             return;
         }
-        // ListPlayersCommand needs no permission and lists every player.
+        // ListPlayersCommand needs no permission and lists every player. A mod that took `list`
+        // over (`replace_vanilla_commands`) answers it instead, as every other path asks.
         let words: Vec<&str> = command.split(' ').collect();
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        if words[0] == "list" && (words.len() == 1 || words[1..] == ["uuids"]) {
+        if words[0] == "list"
+            && (words.len() == 1 || words[1..] == ["uuids"])
+            && self.native_commands.taken("list").is_none()
+        {
             let content = host.hub.list_reply(words.len() == 2);
             host.hub.send_to(
                 conn,
@@ -53,24 +57,6 @@ impl Game<'_> {
                     overlay: false,
                 }),
             );
-            return;
-        }
-        // The chat filter's mute commands (game/interface/chat_filter.rs), on servers that filter.
-        if crate::game::chat_filter::MUTE_COMMANDS.contains(&words[0]) && host.hub.chat_filter_on()
-        {
-            if let Some(mut host) = self.lan.take() {
-                self.guest_mute_command(&mut host, conn, &words);
-                self.lan = Some(host);
-            }
-            return;
-        }
-        // Horizon's `/tempban` (game/administration/tempban.rs), on dedicated servers.
-        if crate::game::tempban::TEMPBAN_COMMANDS.contains(&words[0]) && self.server_lists.is_some()
-        {
-            if let Some(mut host) = self.lan.take() {
-                self.guest_tempban_command(&mut host, conn, &words);
-                self.lan = Some(host);
-            }
             return;
         }
         // A native mod's command, for every player its level allows,
@@ -162,18 +148,19 @@ impl Game<'_> {
         c: GuestCommand,
     ) -> Option<(bool, Vec<horizon_client::text::Text>)> {
         let swap = self.enter_guest(c.conn)?;
-        self.chat_capture = Some(Vec::new());
-        let level = std::mem::replace(&mut self.ui.registries.permission, c.permission);
-        let mut ok = if self.perform_native_command(c.conn, c.permission, &c.command) {
-            true
-        } else if c.quiet {
-            self.run_command_quietly(&c.command)
-        } else {
-            self.run_command(&c.command)
-        };
-        self.ui.registries.permission = level;
-        let mut lines = self.chat_capture.take().unwrap_or_default();
-        self.leave_guest(swap);
+        let (mut ok, mut lines) = self.in_entered_turn(swap, |game| {
+            game.chat_capture = Some(Vec::new());
+            let level = std::mem::replace(&mut game.ui.registries.permission, c.permission);
+            let ok = if game.perform_native_command(c.conn, c.permission, &c.command) {
+                true
+            } else if c.quiet {
+                game.run_command_quietly(&c.command)
+            } else {
+                game.run_command(&c.command)
+            };
+            game.ui.registries.permission = level;
+            (ok, game.chat_capture.take().unwrap_or_default())
+        });
         if !self.save_after_guest_turn.is_empty() {
             let deferred = std::mem::take(&mut self.save_after_guest_turn);
             ok = self.finish_deferred_save_all(deferred, &mut lines) && ok;
@@ -268,9 +255,21 @@ impl Game<'_> {
         else {
             return;
         };
+        // The paths a permission node refuses this player, which their sent tree leaves out.
+        let hidden_paths = host
+            .hub
+            .guest(conn)
+            .map(|g| g.hidden_command_paths.clone())
+            .unwrap_or_default();
         let skip = usize::from(text.starts_with('/'));
         let command = &text[skip..];
-        let d = self.ui.dispatcher.0.clone();
+        // The shared dispatcher has a gated usage at level zero, so completing from it would offer
+        // a denied path: complete from the player's own tree, the one their client was sent.
+        let d = if hidden_paths.is_empty() {
+            self.ui.dispatcher.0.clone()
+        } else {
+            std::sync::Arc::new(self.ui.dispatcher.0.without_paths(&hidden_paths))
+        };
         // Server players and lists, not the host's registries: a dedicated server has no local player.
         let triggers =
             super::super::scoreboard::trigger_objectives_for(&self.score.board, &player_name);
