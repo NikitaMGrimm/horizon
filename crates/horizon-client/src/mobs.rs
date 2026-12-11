@@ -15,6 +15,7 @@ pub mod armor;
 pub mod axolotl;
 pub mod bat;
 pub mod bee;
+pub mod behaviour_flags;
 pub mod body_anim;
 pub mod brain;
 pub mod breeze;
@@ -1613,6 +1614,8 @@ pub struct Mob {
     pub standing_on: Option<String>,
     /// `NoAI`: no goals and no movement.
     pub no_ai: bool,
+    /// What a mod switched on this mob; not saved (`behaviour_flags`).
+    pub behaviour: behaviour_flags::BehaviourFlags,
     /// `Silent`.
     pub silent: bool,
     /// `Invulnerable`: immune to damage (but not to `/kill`).
@@ -2965,6 +2968,7 @@ impl Mob {
             owner: m.extra.owner,
             invisible: m.invisible || m.has_effect("minecraft:invisibility"),
             hostile: m.is_enemy(),
+            targetable: !m.behaviour.untargetable,
             target: m.ai.target,
             health: m.health,
             variant: m.extra.variant,
@@ -3438,6 +3442,8 @@ pub struct MobWorld<'a> {
     /// The owning side's attribute definitions for species-specific writes.
     pub attributes: &'a Arc<horizon_world::attributes::entity::Catalog>,
     pub movement: &'a horizon_world::movement_properties::BoundMovementProperties,
+    /// `LivingEntity.onClimbable` tags plus open trapdoors and ladders, O(1) by `BlockStateId`.
+    pub climbing: &'a horizon_world::climbing::ClimbingRegistry<'a>,
     pub collision: &'a BlockCollisionRegistry<'a>,
     pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'a>,
     pub data: &'a MobData,
@@ -3540,6 +3546,8 @@ pub struct MobWorld<'a> {
     pub asks_living_destroy_block: bool,
     /// Whether a server listener can cancel baby spawning.
     pub asks_baby_spawn: bool,
+    /// Whether any mod block part subscribes to `IBlockExtension.isLadder`.
+    pub asks_is_ladder: bool,
     /// `Level.getEntity(uuid)`, for the UUIDs a mob kept of entities that were
     /// not in the level (a warden's anger, `AngerManagement.angerByUuid`).
     /// None: this world keeps no entity UUIDs, so nothing is resolved.
@@ -3874,6 +3882,7 @@ impl Mob {
             supporting: None,
             standing_on: None,
             no_ai: false,
+            behaviour: Default::default(),
             silent: false,
             invulnerable_flag: false,
             attacker_aim: None,

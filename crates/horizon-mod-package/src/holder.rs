@@ -12,6 +12,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 pub const ENV: &str = "HORIZON_RUNTIME_HOLDER";
@@ -20,6 +21,13 @@ pub const ENTRY: &str = "HORIZON_RUNTIME_ENTRY";
 // comparisons to several immediate constants (notably on Apple Silicon).
 #[used]
 pub static CAPABILITY: [u8; 26] = *b"horizon-private-holder-v2;";
+static LAUNCHER_DOWNLOAD: OnceLock<&'static str> = OnceLock::new();
+/// The page where a player gets the newest launcher, named when the game refuses a folder the
+/// launcher never registered. The product gives it (docs/layers.md#built-in-addresses); without
+/// it the refusal names no site. A second call keeps the first page.
+pub fn set_launcher_download(page: &'static str) {
+    let _ = LAUNCHER_DOWNLOAD.set(page);
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tree {
@@ -110,7 +118,11 @@ fn acquire_snapshots(
                     {
                         refusal(
                             io::ErrorKind::NotFound,
-                            unregistered(&snapshot.tree.path, data),
+                            unregistered(
+                                &snapshot.tree.path,
+                                data,
+                                LAUNCHER_DOWNLOAD.get().copied(),
+                            ),
                         )
                     }
                     crate::runtime_leases::Error::Busy => {
@@ -264,7 +276,10 @@ fn run(encoded: OsString, claims: &mut Option<Acquired>) -> io::Result<ExitStatu
     drop(channel);
     let mut command = request.program.command()?;
     command.env(ENTRY, request.record.encode()?);
-    command.status()
+    command.status().map_err(|error| {
+        let program = Path::new(&request.program.executable).display();
+        io::Error::new(error.kind(), format!("cannot start {program}: {error}"))
+    })
 }
 /// Retain the contiguous capability marker without entering private holder mode.
 #[inline(never)]
@@ -282,6 +297,12 @@ pub fn enter() {
     };
     let mut claims = None;
     let result = run(encoded, &mut claims);
+    // The launcher shows the run's last line beside the exit code: without this one, a refusal
+    // here, such as a wrapper that can't start, left only "exit status: 78".
+    if let Err(error) = &result {
+        use io::Write;
+        let _ = writeln!(io::stderr(), "Horizon: {error}");
+    }
     // These claims are deliberately still owned when ExitProcess/exit closes the process.
     std::process::exit(result.map_or(78, |status| status.code().unwrap_or(1)));
 }
@@ -309,10 +330,14 @@ fn shown(path: &Path) -> String {
     text.strip_prefix(r"\\?\")
         .map_or_else(|| text.clone(), str::to_owned)
 }
-fn unregistered(path: &Path, data: &Path) -> String {
+fn unregistered(path: &Path, data: &Path, download: Option<&str>) -> String {
+    let update = download.map_or_else(
+        || "update it".to_owned(),
+        |page| format!("install it from {page}"),
+    );
     format!(
-        "{} isn't registered in {}. If your launcher isn't the newest, install it from \
-         https://playhorizon.dev/download, then start Horizon with its Play button.",
+        "{} isn't registered in {}. If your launcher isn't the newest, {update}, then start \
+         Horizon with its Play button.",
         shown(path),
         shown(&data.join("run-leases"))
     )

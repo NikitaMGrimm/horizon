@@ -695,7 +695,7 @@ fn mods_replace_and_cancel_received_chat() {
             C::DisguisedChat(play::DisguisedChat {
                 message: Tag::String(message.into()),
                 chat_type: play::ChatTypeBound {
-                    chat_type: 0,
+                    chat_type: play::ChatTypeHolder::Registry(0),
                     name: Tag::String("Steve".into()),
                     target: None,
                 },
@@ -1268,7 +1268,9 @@ fn dimension_transition_screen_is_selected_at_entry_drawn_and_dropped() {
 }
 
 /// Spawns the connected client in the overworld as entity 7, profile 42.
-fn spawn_menu_test(game: &mut super::Game<'_>) -> horizon_protocol::packets::play::SpawnInfo {
+pub(crate) fn spawn_menu_test(
+    game: &mut super::Game<'_>,
+) -> horizon_protocol::packets::play::SpawnInfo {
     use horizon_client::level_loading::Reason;
     use horizon_protocol::packets::play::SpawnInfo;
     let spawn = SpawnInfo {
@@ -4297,7 +4299,7 @@ fn chat_is_narrated_with_its_chat_types_narration_decoration() {
     use horizon_core::nbt::{JavaString, Tag, parse_snbt};
     use serde_json::json;
     let bound = play::ChatTypeBound {
-        chat_type: 0,
+        chat_type: play::ChatTypeHolder::Registry(0),
         name: Tag::String(JavaString::from("Steve")),
         target: None,
     };
@@ -4322,6 +4324,40 @@ fn chat_is_narrated_with_its_chat_types_narration_decoration() {
         chat_type_decorate(None, Decoration::Chat, &bound, &content)["translate"],
         "chat.type.text"
     );
+
+    let inline = play::InlineChatType {
+        chat: play::ChatTypeDecoration {
+            translation_key: "commands.message.display.incoming".into(),
+            parameters: vec![0, 2],
+            style: Tag::Compound(
+                [(
+                    JavaString::from("color"),
+                    Tag::String(JavaString::from("gray")),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+        },
+        narration: play::ChatTypeDecoration {
+            translation_key: "chat.type.text.narrate".into(),
+            parameters: vec![0, 2],
+            style: Tag::Compound(Default::default()),
+        },
+    };
+    let inline_bound = play::ChatTypeBound {
+        chat_type: play::ChatTypeHolder::Direct(inline.clone()),
+        name: Tag::String(JavaString::from("Steve")),
+        target: None,
+    };
+    let inline_tag = inline.to_tag();
+    let inline_chat =
+        chat_type_decorate(Some(&inline_tag), Decoration::Chat, &inline_bound, &content);
+    assert_eq!(
+        inline_chat["translate"],
+        "commands.message.display.incoming"
+    );
+    assert_eq!(inline_chat["color"], "gray");
+    assert_eq!(inline_chat["with"], json!(["Steve", "hi"]));
 }
 
 /// A cauldron's fill level is a use this client predicts, and a guest's
@@ -4850,6 +4886,7 @@ fn a_predicted_throw_from_a_slot_swings_the_hand() {
     };
     let mut menu = Menu::new(Kind::Inventory);
     let cobblestone = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: "minecraft:cobblestone".into(),
         count: 16,
         damage: 0,
@@ -5373,5 +5410,126 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
             game.tick_remote_entities(true);
         }
         assert_eq!(mannequin(game).extra.swim.amount(1.0), 1.0, "swum forward");
+    });
+}
+#[test]
+#[ignore = "daily"]
+fn mannequin_resolves_profile_texture_and_slim_model_overrides() {
+    use super::super::native_entity_refs::tests::with_client_game;
+    use horizon_client::mobs::Mob;
+    use horizon_core::geometry::Vec3;
+
+    with_client_game(|game| {
+        let Some(mannequin_type) = game.res.mob_types().get("minecraft:mannequin").cloned() else {
+            return;
+        };
+        let Some(sample_rect) = game.gui.atlas.sprites.values().next().copied() else {
+            return;
+        };
+
+        // 1. Vanilla texture override + slim model override (works even without remote connection)
+        game.gui
+            .atlas
+            .sprites
+            .insert("entity/player/slim/steve".to_string(), sample_rect);
+        let mut m1 = Mob::new(100, mannequin_type.clone(), Vec3::ZERO, 0.0);
+        m1.profile = Some(horizon_protocol::entity_data::Profile {
+            body: Some("minecraft:entity/player/slim/steve".to_string()),
+            slim: Some(true),
+            ..Default::default()
+        });
+
+        // 2. Mod/resource-pack texture override once loaded into the atlas
+        game.gui
+            .atlas
+            .sprites
+            .insert("patch/dloppi/companion".to_string(), sample_rect);
+        let mut m2 = Mob::new(101, mannequin_type.clone(), Vec3::ZERO, 0.0);
+        m2.profile = Some(horizon_protocol::entity_data::Profile {
+            body: Some("dloppi:companion".to_string()),
+            slim: Some(true),
+            ..Default::default()
+        });
+
+        // 3. Slim-only override with default skin
+        let mut m3 = Mob::new(102, mannequin_type, Vec3::ZERO, 0.0);
+        m3.profile = Some(horizon_protocol::entity_data::Profile {
+            slim: Some(true),
+            ..Default::default()
+        });
+
+        game.mobs.push(m1);
+        game.mobs.push(m2);
+        game.mobs.push(m3);
+
+        game.update_mannequin_skins();
+
+        let m1 = game.mobs.iter().find(|m| m.id == 100).unwrap();
+        assert_eq!(m1.skin.as_deref(), Some("entity/player/slim/steve"));
+        assert!(m1.slim);
+
+        let m2 = game.mobs.iter().find(|m| m.id == 101).unwrap();
+        assert_eq!(m2.skin.as_deref(), Some("patch/dloppi/companion"));
+        assert!(m2.slim);
+
+        let m3 = game.mobs.iter().find(|m| m.id == 102).unwrap();
+        assert_eq!(m3.skin, None);
+        assert!(m3.slim);
+    });
+}
+
+/// `ClientMannequin.tick` and `PlayerInfo.getSkin` resolve a skin whatever the HUD shows: a
+/// server's player gets its skin on a frame with chat open or the HUD hidden (F1), not only
+/// on frames that draw the tab list layer.
+#[test]
+#[ignore = "daily"]
+fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
+    use super::super::{Screen, native_entity_refs::tests::with_client_game};
+    use horizon_client::{mobs::Mob, motion::PlayerMotion};
+    use horizon_core::geometry::Vec3;
+
+    with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "skins-client").unwrap();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player.as_mut().unwrap().entity_id = 42;
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let player = crate::game::perspective::player_type(&root).unwrap();
+        game.mobs
+            .push(Mob::new(66, player, Vec3::new(2.0, 0.0, 0.0), 0.0));
+        let remote = game.remote.as_mut().unwrap();
+        remote.entity_id = 42;
+        remote.logged_in = true;
+        remote.level_players.insert(66, 0x1234);
+        let skin =
+            |game: &super::Game<'_>| game.mobs.iter().find(|m| m.id == 66).unwrap().skin.clone();
+
+        for (screen, hide_gui) in [
+            (Screen::Chat, false),
+            (Screen::Playing, true),
+            (Screen::Social, false),
+            (Screen::Social, true),
+        ] {
+            game.screen = screen;
+            game.ui.hide_gui = hide_gui;
+            game.mobs.iter_mut().find(|m| m.id == 66).unwrap().skin = None;
+            let saved_slots = std::mem::replace(
+                &mut game.skin_slots,
+                horizon_client::skins::SkinSlots::new(1),
+            );
+            assert_eq!(game.skin_slots.place("test:drawn".into()), Some((0, None)));
+            game.skin_downloads.borrow_mut().drawn("test:drawn");
+            let _ = game.hud_layers([320, 240]);
+            let evicted = game.skin_slots.place("test:other".into());
+            game.skin_slots = saved_slots;
+            assert!(
+                skin(game).is_some(),
+                "{screen:?}, hide_gui {hide_gui}: the player wears a skin"
+            );
+            assert_eq!(
+                evicted, None,
+                "{screen:?}, hide_gui {hide_gui}: skin slots flush only once per frame"
+            );
+        }
     });
 }
