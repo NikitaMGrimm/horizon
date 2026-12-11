@@ -1,5 +1,35 @@
 use super::*;
 
+thread_local! {
+    /// Name buffers of finished turns, for the next turn's `lan_acting_name` (`acting_name`, `keep_name`): a turn
+    /// copied the guest's name into a new `String` and dropped it at its end.
+    static NAME_BUFFERS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The most buffers kept (the turns nest only a few deep).
+const NAME_BUFFERS_KEPT: usize = 16;
+
+/// A copy of `name` for the acting name of a turn, in the buffer of an earlier turn's when there is one.
+fn acting_name(name: &str) -> String {
+    match NAME_BUFFERS.with_borrow_mut(Vec::pop) {
+        Some(mut buffer) => {
+            buffer.clear();
+            buffer.push_str(name);
+            buffer
+        }
+        None => name.to_owned(),
+    }
+}
+
+/// A turn's acting name is done with: its buffer waits for the next turn.
+fn keep_name(name: String) {
+    NAME_BUFFERS.with_borrow_mut(|buffers| {
+        if buffers.len() < NAME_BUFFERS_KEPT {
+            buffers.push(name);
+        }
+    });
+}
+
 impl Game<'_> {
     /// Run `f` as the guest `conn`: the host's player state is swapped for theirs.
     /// Returns `None` if the guest is missing or already active in a nested turn.
@@ -33,7 +63,13 @@ impl Game<'_> {
         outer_dimension: Dim,
         f: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, TurnRefused> {
+        // What the guest's action changes is theirs (`block_changed_by`).
+        let player = horizon_world::level::change_cause::active()
+            .then(|| self.lan.as_ref()?.hub.guest(conn).map(|g| g.uuid))
+            .flatten();
         let swap = self.enter_guest_at(gi, conn, outer_dimension)?;
+        // The mod calls this turn makes are this player's, for an event trace that follows them.
+        let _turn = crate::game::native_profile_session::turn(self.lan_acting_uuid);
         Ok(self.in_entered_turn(swap, |game| {
             crate::game::dedicated::crash_fixture("guest", || {
                 game.lan
@@ -42,7 +78,13 @@ impl Game<'_> {
             });
             let dimension = (game.serving.is_some() || game.options.dedicated.is_some())
                 .then_some(game.dim.id());
-            let result = horizon_client::block_contact::in_level(dimension, || f(game));
+            let result = horizon_client::block_contact::in_level(dimension, || match player {
+                Some(uuid) => horizon_world::level::change_cause::scope(
+                    || horizon_world::level::change_cause::ChangeCause::Player(uuid),
+                    || f(game),
+                ),
+                None => f(game),
+            });
             game.drain_entity_inside();
             result
         }))
@@ -59,6 +101,8 @@ impl Game<'_> {
     ) -> R {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.leave_guest(swap);
+        // On a panic the record now holds what the turn did before it, as the world does: crash
+        // teardown saves both.
         match result {
             Ok(result) => result,
             Err(payload) => std::panic::resume_unwind(payload),
@@ -178,13 +222,13 @@ impl Game<'_> {
             let initialized = host
                 .hub
                 .guests
-                .update(i, |guest| super::guest_body::initialize(self.motion, guest));
+                .update_nameless(i, |guest| super::guest_body::initialize(self.motion, guest));
             if !initialized {
                 return Err(TurnRefused::Gone);
             }
         }
         // Refusal must leave canonical records and loan state untouched.
-        let Some(mut motion) = host.hub.guests.update(i, |g| g.motion.take()) else {
+        let Some(mut motion) = host.hub.guests.update_nameless(i, |g| g.motion.take()) else {
             return Err(TurnRefused::Gone);
         };
         host.hub.guests[i].residency.extract();
@@ -219,7 +263,7 @@ impl Game<'_> {
             self.guest_combat.remove(&conn).unwrap_or_default()
         };
         let host_combat = std::mem::replace(&mut self.combat, guest_combat);
-        host.hub.guests.update(i, |g| {
+        host.hub.guests.update_nameless(i, |g| {
             self.potions.swap_player(&mut g.effects, &mut play.potions)
         });
         let g = &host.hub.guests[i];
@@ -261,7 +305,7 @@ impl Game<'_> {
         let (yaw, pitch) = (self.yaw, self.pitch);
         self.yaw = g.yaw;
         self.pitch = g.pitch;
-        host.hub.guests.update(i, |g| {
+        host.hub.guests.update_nameless(i, |g| {
             std::mem::swap(&mut self.inventory, &mut g.inventory);
             std::mem::swap(&mut self.armor, &mut g.armor);
             std::mem::swap(&mut self.location_armor, &mut g.location_armor);
@@ -370,7 +414,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             unreachable!("LanHost dropped inside a guest turn; closes are deferred");
         };
-        let simulated = host.hub.guests.update(i, |g| {
+        let simulated = host.hub.guests.update_nameless(i, |g| {
             std::mem::swap(&mut self.ender_items, &mut g.ender_items);
             g.participates_in_player_simulation()
         });
@@ -381,7 +425,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             unreachable!("LanHost dropped inside a guest turn; closes are deferred");
         };
-        host.hub.guests.update(i, |g| {
+        host.hub.guests.update_nameless(i, |g| {
             std::mem::swap(&mut self.adv.progress, &mut g.advancements);
             std::mem::swap(&mut self.adv.changed, &mut g.advancements_changed);
             std::mem::swap(&mut self.adv.unlocked, &mut g.recipes_unlocked);
@@ -409,7 +453,7 @@ impl Game<'_> {
         let known_movement = std::mem::replace(&mut self.known_movement, Vec3::new(x, y, z));
         let acting = (
             self.lan_acting.replace(conn),
-            self.lan_acting_name.replace(g.name.clone()),
+            self.lan_acting_name.replace(acting_name(&g.name)),
             self.lan_acting_uuid.replace(g.uuid),
             self.lan_acting_permission.replace(g.permission),
             self.lan_acting_entity.replace(g.entity_id as u32),
@@ -433,10 +477,23 @@ impl Game<'_> {
         );
         // Its equipment on its attributes, when it changed (once its tick saw a new hand item).
         let selected_item = self.inventory.get(self.selected).and_then(Option::as_ref);
+        // Wear alone (an armour hit) leaves the modifiers
+        // as they are: taking them off and putting the same ones back is a no-op, so a changed
+        // durability does not re-apply. A break empties the slot and still does. A mod that
+        // rewrites item modifiers or enchantment levels may read the wear, so with one listening every change counts.
+        let strict = mod_api::__private::listened(mod_api::HookId::ItemAttributeModifier)
+            || mod_api::__private::listened(mod_api::HookId::GetEnchantmentLevel);
+        let same = |a: Option<&ItemStack>, b: Option<&ItemStack>| match (a, b) {
+            (Some(a), Some(b)) if !strict => a.matches_ignoring_damage(b),
+            _ => a == b,
+        };
         let unchanged = play.equipped.as_deref().is_some_and(|eq| {
             eq.len() == self.armor.len() + 1
-                && eq[..self.armor.len()] == self.armor[..]
-                && eq[self.armor.len()].as_ref() == selected_item
+                && eq[..self.armor.len()]
+                    .iter()
+                    .zip(self.armor.iter())
+                    .all(|(a, b)| same(a.as_ref(), b.as_ref()))
+                && same(eq[self.armor.len()].as_ref(), selected_item)
         });
         if !unchanged && (play.equipped.is_none() || self.held_item_ticked()) {
             let mut equipped: Vec<Option<ItemStack>> = self.armor.to_vec();
@@ -807,6 +864,10 @@ impl Game<'_> {
         }
         host.hub.guests[i].residency.extract();
         self.hook.begin_loan();
+        // The guest's name buffer waits for the next turn (the outer name comes back).
+        if let Some(name) = self.lan_acting_name.take() {
+            keep_name(name);
+        }
         (
             self.lan_acting,
             self.lan_acting_name,
@@ -891,7 +952,7 @@ impl Game<'_> {
         let released_vehicle = host.hub.guests[i]
             .vehicle
             .filter(|id| Some(*id) != guest_vehicle);
-        let (stat_events, name, teleport) = host.hub.guests.update(i, |g| {
+        let (stat_events, name, teleport) = host.hub.guests.update_nameless(i, |g| {
             let mut teleport = None;
             g.attachments = std::mem::replace(&mut self.player_state.attachments, attachments);
             let left_vehicle = g.vehicle.filter(|_| guest_vehicle.is_none());
@@ -1042,7 +1103,7 @@ impl Game<'_> {
         }
         // The turn's previous mode, as `Game::set_mode` kept it: the mode left
         // by the turn's last change, when it changed more than once.
-        host.hub.guests.update(i, |g| {
+        host.hub.guests.update_nameless(i, |g| {
             g.previous_game_mode = turn_previous.map(GameMode::id);
             // The turn's abilities: a mode change made in it set the flags first
             // (`Game::set_mode`), then a mod's writes won, as in vanilla.
@@ -1083,6 +1144,24 @@ impl Game<'_> {
             self.release_removed_vehicle(vehicle);
         }
         self.bind_current_hook_residency();
+        if self
+            .lan
+            .as_ref()
+            .is_some_and(|host| host.hub.provenance_on())
+        {
+            if self.lan_guest_swaps.is_empty() {
+                self.observe_finished_guest(i);
+                while let Some(conn) = self.provenance_finished_guests.pop() {
+                    if let Some(index) = self.guest_index(conn) {
+                        self.observe_finished_guest(index);
+                    }
+                }
+            } else if !self.provenance_finished_guests.contains(&conn)
+                && self.provenance_guest_pending(i)
+            {
+                self.provenance_finished_guests.push(conn);
+            }
+        }
         for event in turn_events {
             match event {
                 MotionEvent::Health(horizon_client::health::HealthEvent::DamageBroadcast {
@@ -1208,3 +1287,25 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "tests/crash_teardown_tests.rs"]
 mod crash_teardown_tests;
+
+#[cfg(test)]
+mod name_buffer_tests {
+    use super::{acting_name, keep_name};
+
+    /// The copy is the name whatever buffer it is made in, and a kept buffer is the next copy's (its allocation: no
+    /// new one for a name that fits).
+    #[test]
+    fn a_kept_buffer_is_the_next_names() {
+        let first = acting_name("LongerName_1234");
+        assert_eq!(first, "LongerName_1234");
+        let at = first.as_ptr();
+        keep_name(first);
+        let second = acting_name("Name_2");
+        assert_eq!(second, "Name_2");
+        assert_eq!(second.as_ptr(), at, "the kept buffer is reused");
+        keep_name(second);
+        let third = acting_name("Name_3");
+        assert_eq!(third, "Name_3");
+        assert_eq!(third.as_ptr(), at);
+    }
+}
