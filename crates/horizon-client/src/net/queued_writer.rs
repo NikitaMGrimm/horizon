@@ -262,7 +262,6 @@ impl QueuedWriter {
     pub(crate) fn biome_seed(&self) -> Option<i64> {
         (self.biome_seed)()
     }
-    }
     pub(crate) fn legacy_secure_chat_enforcement(&self) -> Option<bool> {
         (self.secure_chat)()
     }

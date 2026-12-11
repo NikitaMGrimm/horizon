@@ -720,7 +720,6 @@ impl ClientSession {
             }
             None => payload,
         };
-<<<<<<< HEAD
         let clued;
         let payload = match self.enchant_clue(state, id, payload)? {
             Some(p) => {
@@ -729,7 +728,6 @@ impl ClientSession {
             }
             None => payload,
         };
-=======
         if (state, id)
             == (
                 State::Configuration,
@@ -738,7 +736,6 @@ impl ClientSession {
         {
             self.note_biomes(payload);
         }
->>>>>>> 9f6f105c0f (fix(protocol): 26.4's spawn info and per-block biomes on the wire (#21350))
         // 1.21.1 has no entity_position_sync: the teleport it stands in for is sent under teleport_entity's id.
         let synced = if self.version.at_most(ServerVersion::V1_21_1) {
             step_1_21_1::entity_position_sync(state, id, payload)?
@@ -1163,7 +1160,13 @@ fn layout_then_ids(
         return Ok(Sent::Rewritten(layout_26_2::advancements(ids, payload)?));
     }
     if version.at_most(ServerVersion::V26_2) && layout_26_2::enabled() {
-        match layout_26_2::clientbound(ids, state, id, payload)? {
+        match layout_26_2::clientbound(
+            ids,
+            state,
+            id,
+            payload,
+            self.biome_bits.load(Ordering::Acquire),
+        )? {
             layout_26_2::Out::Untouched => {}
             layout_26_2::Out::Rewritten(p) => return Ok(Sent::Rewritten(p)),
             layout_26_2::Out::Dropped => return Ok(Sent::Dropped),

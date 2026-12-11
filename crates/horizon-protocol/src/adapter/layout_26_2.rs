@@ -38,7 +38,13 @@ pub enum Out {
 }
 
 /// The pinned `payload` of packet `id` in `state`, as a 26.2 client (`ids`) reads it.
-pub fn clientbound(ids: &'static Ids, state: State, id: i32, payload: &[u8]) -> Result<Out> {
+pub fn clientbound(
+    ids: &'static Ids,
+    state: State,
+    id: i32,
+    payload: &[u8],
+    biome_bits: u8,
+) -> Result<Out> {
     use packet_ids::play::clientbound as cb;
     Ok(match (state, id) {
         (State::Configuration, packet_ids::configuration::clientbound::REGISTRY_DATA) => {
@@ -49,6 +55,10 @@ pub fn clientbound(ids: &'static Ids, state: State, id: i32, payload: &[u8]) -> 
         (State::Play, cb::UPDATE_ADVANCEMENTS) => Out::Rewritten(advancements(ids, payload)?),
         (State::Play, cb::MAP_ITEM_DATA) => Out::Rewritten(map_item_data(ids, payload)?),
         (State::Play, cb::AWARD_STATS) => Out::Rewritten(award_stats(ids, payload)?),
+        (State::Play, cb::LEVEL_CHUNK_WITH_LIGHT) => {
+            Out::Rewritten(level_chunk(payload, biome_bits)?)
+        }
+        (State::Play, cb::CHUNKS_BIOMES) => Out::Rewritten(chunks_biomes(payload, biome_bits)?),
         _ => Out::Untouched,
     })
 }
@@ -112,6 +122,39 @@ fn respawn(payload: &[u8]) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     spawn_info(&p.spawn, &mut w);
     w.i8(p.keep);
+    Ok(w.data)
+}
+
+/// 26.4 stores one biome per block. Clients through 26.2 still read one biome per quart cell.
+fn level_chunk(payload: &[u8], biome_bits: u8) -> Result<Vec<u8>> {
+    let mut p = play::LevelChunkWithLight::read(&mut Reader::new(payload))?;
+    let mut r = Reader::new(&p.chunk.buffer);
+    let mut sections = Vec::new();
+    while r.remaining() > 0 {
+        let mut section = crate::chunk::Section::read(&mut r, 0, 0)?;
+        section.biomes = crate::chunk::noise_biomes_of(&section.biomes, biome_bits);
+        sections.push(section);
+    }
+    p.chunk.buffer = crate::chunk::ChunkData::from_sections(&sections);
+    let mut w = Writer::new();
+    play::LevelChunkWithLight::write(&p, &mut w);
+    Ok(w.data)
+}
+
+fn chunks_biomes(payload: &[u8], biome_bits: u8) -> Result<Vec<u8>> {
+    let mut p = play::ChunksBiomes::read(&mut Reader::new(payload))?;
+    for chunk in &mut p.chunks {
+        let mut r = Reader::new(&chunk.buffer);
+        let mut biomes = Vec::new();
+        while r.remaining() > 0 {
+            let blocks =
+                crate::chunk::Paletted::read(&mut r, crate::chunk::Strategy::BlockBiomes, 0)?;
+            biomes.push(crate::chunk::noise_biomes_of(&blocks, biome_bits));
+        }
+        *chunk = play::ChunkBiomeData::from_biomes(chunk.pos, &biomes);
+    }
+    let mut w = Writer::new();
+    play::ChunksBiomes::write(&p, &mut w);
     Ok(w.data)
 }
 

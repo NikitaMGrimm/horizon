@@ -1348,17 +1348,7 @@ impl Chunk {
     /// cell's (`ChunkAccess.getNoiseBiome` through 26.3, which `BiomeManager`'s zoom reads).
     #[inline(always)]
     pub fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
-<<<<<<< HEAD
         biome_in_sections(self.min_y, &self.sections, x, y, z)
-=======
-        let y = (y - self.min_y).clamp(0, self.sections.len() as i32 * 16 - 1);
-        let biomes = &self.sections[(y >> 4) as usize].biomes;
-        let index = if biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes {
-            (y & 15) << 8 | (z & 15) << 4 | (x & 15)
-        } else {
-            (y >> 2 & 3) << 4 | ((z & 15) >> 2) << 2 | (x & 15) >> 2
-        };
-        biomes.get(index as usize) as u16
     }
     /// Whether the column holds a biome per block (from a 26.4 server) rather than per quart cell:
     /// its biomes are read as they are, with no zoom.
@@ -1366,7 +1356,6 @@ impl Chunk {
         self.sections
             .first()
             .is_some_and(|s| s.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes)
->>>>>>> 9f6f105c0f (fix(protocol): 26.4's spawn info and per-block biomes on the wire (#21350))
     }
     /// Sets the biome of one quart cell (`qy` counts from the column's bottom).
     /// A column holding a biome per block takes it in each of the cell's 64 blocks.
