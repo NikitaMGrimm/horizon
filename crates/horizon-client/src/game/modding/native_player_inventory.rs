@@ -121,6 +121,11 @@ impl Game<'_> {
         let mut set = false;
         let ran = self.native_as_player_handle(player, |game| {
             set = game.slot_set(&target, stack.filter(|s| s.count > 0));
+            if set {
+                game.after_commit(super::transactions::After::ProvenanceModWrite(
+                    player.uuid(),
+                ));
+            }
             if set && game.player.is_some() {
                 game.after_commit(super::transactions::After::InventoryTrigger(player.uuid()));
             }
@@ -157,6 +162,11 @@ impl Game<'_> {
             } else {
                 game.slot_set(&target, stack)
             };
+            if set {
+                game.after_commit(super::transactions::After::ProvenanceModWrite(
+                    player.uuid(),
+                ));
+            }
             if set && game.player.is_some() {
                 game.after_commit(super::transactions::After::InventoryTrigger(player.uuid()));
             }

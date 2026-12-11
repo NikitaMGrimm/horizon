@@ -534,6 +534,16 @@ impl Game<'_> {
             .clone()
     }
 
+    /// [`Self::block_name`] without the `Arc` clone (an atomic count up and down per look), for a caller that only
+    /// compares the name.
+    pub(super) fn block_name_ref(&self, p: [i32; 3]) -> &str {
+        &self
+            .res
+            .facts()
+            .get(self.world.block(p[0], p[1], p[2]))
+            .name
+    }
+
     /// EnderEyeItem.use's `getPlayerPOVHitResult`: whether the block aimed
     /// at is an End portal frame (the use passes there).
     pub(super) fn aims_at_end_portal_frame(&self) -> bool {
@@ -2221,6 +2231,7 @@ mod tests {
                 Tag::compound([("minecraft:custom_name", Tag::String("Seeker".into()))]);
             let (damage, extra) = horizon_client::item_data::decode_components(Some(&components));
             let thrown = ItemStack {
+                stack_id: Default::default(),
                 item: "minecraft:ender_eye".into(),
                 count: 3,
                 damage,
