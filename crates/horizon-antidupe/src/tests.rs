@@ -151,7 +151,13 @@ fn a_chunk_written_before_player_file_is_left_unsealed_until_the_next_load() {
             held,
         });
     };
-    census(&*ledger, 1, Pass::Load, Place::Player(1), &[player.clone()]);
+    census(
+        &*ledger,
+        1,
+        Pass::Load,
+        Place::Player(1),
+        std::slice::from_ref(&player),
+    );
     census(&*ledger, 2, Pass::Save, Place::Player(1), &[player]);
     ledger.flush(Flush::Save);
     let crashed = Scratch::new();
