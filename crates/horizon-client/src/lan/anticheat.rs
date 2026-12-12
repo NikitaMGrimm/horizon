@@ -133,7 +133,7 @@ impl Anticheat {
         None
     }
 
-    fn write_log(&mut self, line: &str) {
+    pub(super) fn write_log(&mut self, line: &str) {
         if self.config.log.is_empty() {
             return;
         }
@@ -670,6 +670,7 @@ impl Hub {
         // as fast as the client tells which item the server thought was in use.
         let dimension = &format!("{dimension}, using {using}");
         if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
+            self.anticheat_movement(i, &over.movement, dimension, &mut events);
             let runs_blatant = self
                 .anticheat
                 .as_deref()

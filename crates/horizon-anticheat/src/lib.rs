@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub mod combat;
+pub mod movement;
 pub mod recorder;
 pub mod shadow;
 pub mod timer;
@@ -220,6 +221,17 @@ checks! {
     /// player's attacks are dropped. A vanilla client never trips it, so it kicks by default; it bans
     /// only with a `ban_after` set (0, never, by default).
     combat: Combat => CombatConfig [2.0, 5.0, 20.0, 0.5, 0] {}
+
+    /// Movement: what the replay's ticks show a vanilla client can't do (horizon-client's
+    /// `lan::prediction::movement`): take less than 0.6 of a push the server sent, step higher than
+    /// 0.65 blocks on the ground, or send no position for more than 25 ticks (2 each); and, with
+    /// `speed_acts`, go farther across than its keys allow tick after tick (the blocks it went
+    /// farther). It kicks by default, at a level a client in step never reaches.
+    movement: Movement => MovementConfig [0.0, 4.0, 8.0, 0.25, 0] {
+        /// The speed rule weighs on the level. Off: it keeps a shadow score with the same `kick`
+        /// and `decay`, and writes "would be kicked" lines only ([`movement::State::shadow`]).
+        speed_acts: bool = false,
+    }
 }
 
 /// How many checks there are.
@@ -347,6 +359,8 @@ pub struct Player {
     pub timer: timer::Balance,
     /// The timer's acting rule ([`timer::Drift`]).
     pub drift: timer::Drift,
+    /// `movement`'s weight not yet flagged, and its speed rule's shadow score.
+    pub movement: movement::State,
     /// The server tick and height where the ground last held the player.
     pub ground: Option<(u64, f64)>,
     /// Where `ground` last dropped a claim of the ground.
@@ -451,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn on_by_default_but_only_combat_timer_and_ground_act() {
+    fn on_by_default_but_only_combat_timer_ground_and_movement_act() {
         let c = Config::from_server_toml("[server]\nport = 25565\n").unwrap();
         assert_eq!(c, Config::default());
         for &check in Check::ALL {
@@ -460,7 +474,10 @@ mod tests {
             let acts = [a.setback, a.alert, a.kick] != [0.0; 3];
             assert_eq!(
                 acts,
-                matches!(check, Check::Combat | Check::Timer | Check::Ground),
+                matches!(
+                    check,
+                    Check::Combat | Check::Timer | Check::Ground | Check::Movement
+                ),
                 "{}",
                 check.name()
             );

@@ -85,6 +85,9 @@ pub(super) fn live() -> Config {
     c.prediction.setback = 5.0;
     c.prediction.alert = 15.0;
     c.prediction.kick = 60.0;
+    // `movement`'s speed rule acting, as it would once trusted: the honest flights must keep its
+    // level low with it on.
+    c.movement.speed_acts = true;
     c
 }
 
@@ -528,6 +531,10 @@ pub(super) struct Flown {
     pub(super) first_over: Option<usize>,
     pub(super) first_gross: Option<usize>,
     pub(super) prediction_kick: Option<usize>,
+    /// The highest `movement` level, its counts, and the tick it reached its kick.
+    pub(super) movement: f32,
+    pub(super) moves: crate::lan::prediction::movement::MovementOver,
+    pub(super) movement_kick: Option<usize>,
     /// How far the client got across from its start, and the highest it was above it.
     pub(super) across: f64,
     pub(super) up: f64,
@@ -1253,7 +1260,8 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
                 format!("tick {}: {}", i + 1 + k - played, tick.describe()),
             );
         }
-        if over.ticks == 0 && over.gross == 0 {
+        let movement = over.movement.counted();
+        if over.ticks == 0 && over.gross == 0 && !movement {
             spin = spin.saturating_sub(1);
             continue;
         }
@@ -1276,6 +1284,35 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
         if server_glide || glides {
             flown.glide += over.ticks;
             replay.excuse();
+            continue;
+        }
+        // `movement` before the two below: the game excuses neither, and its rules count none of
+        // what the replay can't judge.
+        if movement {
+            let m = over.movement;
+            let v = levels.flag(
+                config,
+                Check::Movement,
+                m.weight(config.movement.speed_acts),
+                tick,
+            );
+            flown.movement = flown.movement.max(v.vl);
+            let all = &mut flown.moves;
+            (all.ahead, all.ahead_ticks) = (all.ahead + m.ahead, all.ahead_ticks + m.ahead_ticks);
+            (all.pushes, all.steps, all.unsent) = (
+                all.pushes + m.pushes,
+                all.steps + m.steps,
+                all.unsent + m.unsent,
+            );
+            all.worst = all.worst.or(m.worst);
+            if flown.first.is_none() && cheat.is_none() {
+                flown.first = Some(format!("{over:?}\n{}", Vec::from(trail.clone()).join("\n")));
+            }
+            if v.kick {
+                flown.movement_kick.get_or_insert(i);
+            }
+        }
+        if over.ticks == 0 && over.gross == 0 {
             continue;
         }
         // The game excuses neither of these two: the ticks after them count as any other.
@@ -1363,6 +1400,11 @@ fn an_honest_client_is_never_flagged_wherever_it_goes() {
     // explains (how many, and the ticks).
     let (mut failed, mut late, mut glides, mut lost) = (Vec::new(), (0, 0u32), 0u32, 0u32);
     let mut noisiest = 0.0_f32;
+    // `movement`: its highest level in a flight, and all it counted.
+    let (mut moved, mut moves) = (
+        0.0_f32,
+        crate::lan::prediction::movement::MovementOver::default(),
+    );
     for seed in seeds(2) {
         for (t, &terrain) in TERRAINS.iter().enumerate() {
             let mut rng = Rng::new(seed.wrapping_mul(1000).wrapping_add(t as u64));
@@ -1406,14 +1448,23 @@ fn an_honest_client_is_never_flagged_wherever_it_goes() {
                 glides += flown.glide;
                 lost += flown.lost;
                 noisiest = noisiest.max(flown.noise);
-                if flown.over > 0 || flown.gross > 0 {
+                moved = moved.max(flown.movement);
+                moves.ahead += flown.moves.ahead;
+                moves.ahead_ticks += flown.moves.ahead_ticks;
+                moves.pushes += flown.moves.pushes;
+                moves.steps += flown.moves.steps;
+                moves.unsent += flown.moves.unsent;
+                // A movement level of 1 is an eighth of its kick: a client in step never gets near.
+                if flown.over > 0 || flown.gross > 0 || flown.movement >= 1.0 {
                     failed.push(format!(
-                        "seed {seed}, {terrain:?}, flight {flights} from {at:?} with {kit:?}: {} ticks over (worst {:.3}), {} gross, blatant VL {}, prediction VL {}, {} setbacks, kicked {:?}\n{}",
+                        "seed {seed}, {terrain:?}, flight {flights} from {at:?} with {kit:?}: {} ticks over (worst {:.3}), {} gross, blatant VL {}, prediction VL {}, movement VL {} ({:?}), {} setbacks, kicked {:?}\n{}",
                         flown.over,
                         flown.worst,
                         flown.gross,
                         flown.blatant,
                         flown.prediction,
+                        flown.movement,
+                        flown.moves,
                         flown.setbacks,
                         flown.kicked,
                         flown.first.unwrap_or_default()
@@ -1422,6 +1473,10 @@ fn an_honest_client_is_never_flagged_wherever_it_goes() {
             }
         }
     }
+    println!(
+        "honest movement: level {moved:.2} at most; {:.3} blocks ahead in {} ticks, {} pushes, {} steps, {} unsent",
+        moves.ahead, moves.ahead_ticks, moves.pushes, moves.steps, moves.unsent
+    );
     println!(
         "honest: {flights} flights, {flown_ticks} ticks ({ticks} a terrain and seed); in {} of them, {} ticks off by an item's use in a burst (never gross); {glides} ticks off in a glide, excused as the game does; {lost} ticks off soon after a start from lost history (never gross); the prediction level those ticks come to in a flight is {noisiest:.1} at most",
         late.0, late.1

@@ -23,6 +23,7 @@ use std::collections::VecDeque;
 
 pub mod excuse;
 pub mod launch;
+pub mod movement;
 pub mod record;
 pub mod turn;
 pub mod window;
@@ -76,6 +77,8 @@ pub struct Over {
     pub gross_from: Option<[f64; 3]>,
     /// Worst gross tick in this catch-up, for logging.
     pub gross_worst: Option<Played>,
+    /// The `movement` check's rules on these ticks ([`movement`]).
+    pub movement: movement::MovementOver,
 }
 
 /// The blocks a player may go faster than the replay on the ground with no direction key told
@@ -415,6 +418,7 @@ pub struct Replay {
     air_hover_ticks: u8,
     /// Whether this replay has already used its one bounded unseen-change excuse chain.
     unseen_excused: bool,
+    movement: movement::Movement,
     /// What is left of the backlog ticks it may excuse, in [`LAG_COST`]s.
     pub(crate) lag_credit: u32,
     /// The excuse in force (`drift`) is a backlog's: the ticks it covers are paid from the credit.
@@ -477,6 +481,7 @@ impl Replay {
             gross_quiet: 0,
             air_hover_ticks: 0,
             unseen_excused: false,
+            movement: Default::default(),
             lag_credit: LAG_CREDIT,
             lag_drift: false,
             launch: None,
@@ -502,6 +507,7 @@ impl Replay {
         };
         let mut replay = Self::new(server, &restart).dressed(record);
         replay.excuse();
+        replay.movement = movement::Movement::lost_history();
         replay
     }
 
@@ -655,6 +661,7 @@ impl Replay {
             while let Some(&&(sent, change)) = changes.peek()
                 && tick.seen.is_some_and(|seen| sent <= seen)
             {
+                self.movement.pushed(change, self.body.velocity);
                 self.apply(change, record.worn(self.applied, change), server);
                 self.applied += 1;
                 changes.next();
@@ -838,6 +845,8 @@ impl Replay {
                     self.gross_from = None;
                 }
             }
+            let judged = !exempted && self.drift == 0;
+            self.judge_movement(&played, tick.position.is_some(), judged, new > 1, &mut over);
             // A launch from the ground: vanilla's lift ends the client's ground, and a client that
             // keeps it slows on the push's tick as on the ground. The tick after it takes the
             // client's velocity, that tick alone.
@@ -1450,6 +1459,7 @@ mod tests {
     mod corpus;
     mod fuzz;
     mod lag_credit;
+    mod movement_rules;
     mod rejoin;
     mod stealth;
     mod windows;

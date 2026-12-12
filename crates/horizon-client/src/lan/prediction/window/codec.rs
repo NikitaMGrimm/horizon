@@ -1053,6 +1053,7 @@ pub fn put_over(w: &mut W, o: &Over) {
         gross_air,
         gross_from,
         gross_worst,
+        movement: _,
     } = o;
     w.u32(*ticks);
     w.f64(*worst);
@@ -1078,6 +1079,7 @@ pub fn get_over(r: &mut R) -> Result<Over> {
         gross_air: r.bool()?,
         gross_from: r.opt(R::three)?,
         gross_worst: r.opt(get_played)?,
+        movement: Default::default(),
     })
 }
 
@@ -1229,5 +1231,6 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         seen_use,
         ticks,
         boundaries: Default::default(),
+        movement: Default::default(),
     })
 }
