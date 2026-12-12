@@ -64,6 +64,7 @@ use horizon_protocol::{
     secure_chat::{self, Signature},
     text::{Language, plain},
 };
+use horizon_server_files::profiles::ServicesKeySets;
 use mod_api::InteractionKey;
 use std::{
     collections::{HashMap, VecDeque},
@@ -477,12 +478,20 @@ fn stepped_move(
 /// a server, off the game thread.
 pub(super) enum ServicesKeys {
     Pending,
-    Ready {
-        certificate: Vec<RsaPublicKey>,
-        property: Vec<RsaPublicKey>,
-    },
+    Ready(ServicesKeySets),
     /// `canValidateProfileKeys()` is false: none could be had.
     Missing,
+}
+
+/// `Services.canValidateProfileKeys()`: the PROFILE_KEY (player-certificate)
+/// set is non-empty — profile-property keys settling never counts here.
+/// `None` while the keys are still on their way.
+fn can_validate_profile_keys(keys: &ServicesKeys) -> Option<bool> {
+    match keys {
+        ServicesKeys::Ready(sets) => Some(!sets.player_certificate.is_empty()),
+        ServicesKeys::Missing => Some(false),
+        ServicesKeys::Pending => None,
+    }
 }
 
 /// A listed profile's unpacked `textures` property beside the raw property
@@ -2339,7 +2348,7 @@ impl Remote {
     /// and a secure lookup then shows the default skin.
     pub(super) fn settled_property_keys(&self) -> Option<Vec<RsaPublicKey>> {
         match &*self.services_keys.lock().unwrap_or_else(|e| e.into_inner()) {
-            ServicesKeys::Ready { property, .. } => Some(property.clone()),
+            ServicesKeys::Ready(sets) => Some(sets.profile_property.clone()),
             _ => None,
         }
     }
@@ -2378,11 +2387,9 @@ impl Remote {
         if !self.enforces_secure_chat {
             return Some(false);
         }
-        match &*self.services_keys.lock().unwrap_or_else(|e| e.into_inner()) {
-            ServicesKeys::Ready { .. } => Some(true),
-            ServicesKeys::Missing => Some(false),
-            ServicesKeys::Pending => None,
-        }
+        can_validate_profile_keys(
+            &self.services_keys.lock().unwrap_or_else(|e| e.into_inner()),
+        )
     }
     /// `PlayerInfo.getMessageValidator().updateAndValidate(message)` for `message.sender`.
     fn validate_chat(
@@ -2408,35 +2415,43 @@ impl Remote {
     /// while the keys are not known yet.
     fn new_chat_validator(&self, sender: u128) -> (secure_chat::MessageValidator, bool) {
         let keys = self.services_keys.lock().unwrap_or_else(|e| e.into_inner());
-        let (can_validate, settled) = match &*keys {
-            ServicesKeys::Ready { .. } => (true, true),
-            ServicesKeys::Missing => (false, true),
-            ServicesKeys::Pending => (false, false),
+        // `canValidateProfileKeys()` looks at the PROFILE_KEY set alone: a
+        // settled answer whose player-certificate keys are empty validates
+        // nothing (settled, like `Missing`), however many profile-property
+        // keys it carried for skin resolution.
+        let (can_validate, settled) = match can_validate_profile_keys(&keys) {
+            Some(can_validate) => (can_validate, true),
+            None => (false, false),
         };
         let fallback =
             secure_chat::MessageValidator::fallback(can_validate && self.enforces_secure_chat);
-        let (
-            ServicesKeys::Ready {
-                certificate: keys, ..
-            },
-            Some(Some((id, expires_at, key, signature))),
-        ) = (&*keys, self.chat_sessions.get(&sender))
+        let missing_certificate_keys = match &*keys {
+            ServicesKeys::Missing => true,
+            ServicesKeys::Ready(sets) => sets.player_certificate.is_empty(),
+            ServicesKeys::Pending => false,
+        };
+        if missing_certificate_keys
+            && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
+        {
+            log::warn!(
+                "Ignoring chat session from {sender:032x} due to missing Services public key"
+            );
+        }
+        let (ServicesKeys::Ready(sets), Some(Some((id, expires_at, key, signature)))) =
+            (&*keys, self.chat_sessions.get(&sender))
         else {
-            if matches!(&*keys, ServicesKeys::Missing)
-                && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
-            {
-                log::warn!(
-                    "Ignoring chat session from {sender:032x} due to missing Services public key"
-                );
-            }
             return (fallback, settled);
         };
+        if sets.player_certificate.is_empty() {
+            return (fallback, settled);
+        }
         let profile_key = secure_chat::ProfileKey {
             expires_at: *expires_at,
             key: key.clone(),
             signature: signature.clone(),
         };
-        match secure_chat::ChatSession::validate(*id, profile_key, keys, sender) {
+        match secure_chat::ChatSession::validate(*id, profile_key, &sets.player_certificate, sender)
+        {
             Ok(session) => (secure_chat::MessageValidator::keyed(session), true),
             Err(why) => {
                 log::error!("Failed to validate profile key for player {sender:032x}: {why}");

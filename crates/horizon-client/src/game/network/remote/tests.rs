@@ -4382,6 +4382,44 @@ fn every_cauldron_counts_as_hand_operated() {
     assert!(!super::hand_operated("minecraft:water"));
 }
 
+/// `Services.canValidateProfileKeys()` reads the PROFILE_KEY
+/// (player-certificate) set alone: a settled answer carrying only
+/// profile-property keys settles skin verification but validates no chat
+/// profile key.
+#[test]
+fn property_keys_alone_do_not_make_profile_keys_validatable() {
+    use horizon_protocol::rsa::RsaPublicKey;
+    use horizon_server_files::profiles::ServicesKeySets;
+    let key = RsaPublicKey {
+        modulus: vec![0xff; 128],
+        exponent: vec![1, 0, 1],
+    };
+    let property_only = ServicesKeySets {
+        profile_property: vec![key.clone()],
+        player_certificate: Vec::new(),
+    };
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Ready(property_only)),
+        Some(false)
+    );
+    let certificate_only = ServicesKeySets {
+        profile_property: Vec::new(),
+        player_certificate: vec![key],
+    };
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Ready(certificate_only)),
+        Some(true)
+    );
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Pending),
+        None
+    );
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Missing),
+        Some(false)
+    );
+}
+
 /// An NPC plugin lists the NPC, spawns it, and takes the entry off the list:
 /// the entity keeps the skin it found; a player spawned before its entry
 /// arrives takes the entry once it comes.

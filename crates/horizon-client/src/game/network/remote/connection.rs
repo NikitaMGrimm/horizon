@@ -322,14 +322,15 @@ impl Game<'_> {
                 use horizon_server_files::profiles;
                 let keys = profiles::fetch_services_key_sets(&profiles::discovery_url());
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = match keys {
+                    // Settled when either set landed, so profile-property
+                    // keys can settle skins even with no certificate keys;
+                    // `canValidateProfileKeys()` still checks the
+                    // player-certificate set alone downstream.
                     Ok(sets)
                         if !sets.player_certificate.is_empty()
                             || !sets.profile_property.is_empty() =>
                     {
-                        ServicesKeys::Ready {
-                            certificate: sets.player_certificate,
-                            property: sets.profile_property,
-                        }
+                        ServicesKeys::Ready(sets)
                     }
                     Ok(_) => ServicesKeys::Missing,
                     Err(why) => {
@@ -601,10 +602,9 @@ impl Game<'_> {
         self.clear_waypoints();
         self.boss_overlay.reset();
         let chat_tree = self.chat_tree_for(None);
-        let services_keys = Arc::new(std::sync::Mutex::new(ServicesKeys::Ready {
-            certificate: Vec::new(),
-            property: Vec::new(),
-        }));
+        let services_keys = Arc::new(std::sync::Mutex::new(ServicesKeys::Ready(
+            ServicesKeySets::default(),
+        )));
 
         self.ui.registries.selector_tokens.clear();
         self.replay.connections += 1;
