@@ -253,7 +253,7 @@ checks! {
     /// one client tick (0: never) and a totem clicked into the offhand within `totem_ticks` client
     /// ticks of one being used up (an auto-totem; 0: never).
     inventory: Inventory => InventoryConfig [0.0, 0.0, 0.0, 0.5, 0] {
-        burst: u32 = 30,
+        burst: u32 = 100,
         totem_ticks: u32 = 4,
     }
 }

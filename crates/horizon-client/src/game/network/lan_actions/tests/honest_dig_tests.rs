@@ -5,7 +5,7 @@
 use super::world_parity_tests::{CONN, guest_server};
 use super::*;
 use horizon_anticheat::Check;
-use horizon_protocol::packets::play::{PlayerAction, Serverbound};
+use horizon_protocol::packets::play::{PlayerAction, Serverbound, SetCarriedItem};
 
 const TARGET: [i32; 3] = [9, 200, 9];
 
@@ -172,4 +172,45 @@ fn leaves_taken_by_shears_in_one_hit_are_not_flagged() {
         assert_eq!(game.world.block(9, 200, 9), air, "broken in one hit");
     }
     assert_eq!(level(&game), 0.0);
+}
+
+/// Stone dug just after a switch from an Efficiency V diamond pickaxe to a plain one: the server
+/// takes up the new tool's attributes at once, its client only when they arrive (a round trip
+/// later), mining at the old speed till then. Digs in that while are not flagged (26.3's server
+/// finishes them with its delayed destroy); the same quick digs long after the switch are.
+#[test]
+#[ignore = "daily"]
+fn digs_at_the_old_speed_right_after_a_tool_switch_are_never_flagged() {
+    let mut resources = None;
+    let mut game = miner(&mut resources);
+    assert!(game.run_command("item replace entity WorldGuest hotbar.0 with diamond_pickaxe"));
+    assert!(game.run_command("enchant WorldGuest minecraft:efficiency 5"));
+    assert!(game.run_command("item replace entity WorldGuest hotbar.1 with diamond_pickaxe"));
+    let carry = |slot| Serverbound::SetCarriedItem(SetCarriedItem { slot });
+    let mut sequence = 0;
+    // Diamond pickaxe 8 + 26 over stone's 1.5 ×30 is 0.756 a tick: the client's progress reaches 1
+    // in its second tick (one end after START). Plain, it takes six.
+    for lag in [0, 1, 3, 6] {
+        game.lan_guest_packet(CONN, carry(0));
+        for _ in 0..2 {
+            game.tick_guests();
+            game.lan.as_mut().unwrap().hub.client_tick_end(CONN);
+        }
+        game.lan_guest_packet(CONN, carry(1));
+        for _ in 0..lag {
+            game.tick_guests();
+            game.lan.as_mut().unwrap().hub.client_tick_end(CONN);
+        }
+        for _ in 0..3 {
+            dig_for(&mut game, "stone", 1, &mut sequence);
+        }
+        assert_eq!(level(&game), 0.0, "{lag} ticks of lag");
+    }
+    // Long after the switch, the same two-tick digs are a third of the plain pickaxe's six.
+    for _ in 0..80 {
+        game.tick_guests();
+        game.lan.as_mut().unwrap().hub.client_tick_end(CONN);
+    }
+    dig_for(&mut game, "stone", 1, &mut sequence);
+    assert!(level(&game) >= 1.0, "fast break {}", level(&game));
 }

@@ -5024,6 +5024,16 @@ impl Hub {
         };
         self.guests.update(i, |g| {
             g.anticheat.world.game_ticks += 1;
+            // The mining speed inputs as the server has them now, for `fast_break`'s best speed.
+            let attribute =
+                |g: &Guest, name: &str| g.motion.as_ref().and_then(|m| m.attribute(name).ok());
+            let speeds = horizon_anticheat::world::Speeds {
+                efficiency: attribute(g, "minecraft:mining_efficiency").unwrap_or(0.0),
+                break_speed: attribute(g, "minecraft:block_break_speed").unwrap_or(1.0),
+                haste: g.effects.haste_mining_factor(),
+            };
+            let tick = g.anticheat.world.game_ticks;
+            g.anticheat.world.speeds.note(tick, speeds);
             if !g.movement_this_tick {
                 g.known_movement = [0.0; 3];
             }

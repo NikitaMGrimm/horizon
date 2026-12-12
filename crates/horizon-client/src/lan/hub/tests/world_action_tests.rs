@@ -13,6 +13,7 @@ use horizon_world::{
 use std::sync::Arc;
 
 const STONE: BlockStateId = BlockStateId(1);
+const WATER: BlockStateId = BlockStateId(2);
 const FEET: [f64; 3] = [0.5, 64.0, 0.5];
 
 fn shape_tag(shape: &VoxelShape) -> Tag {
@@ -57,11 +58,18 @@ fn shape_tag(shape: &VoxelShape) -> Tag {
     Tag::compound(fields)
 }
 
-/// Air and stone, stone a full cube.
+/// Air, stone and water, stone a full cube.
 pub(super) fn air_and_stone() -> (BlockRegistry, Tag) {
     let states = vec![
         Tag::compound([("id", Tag::String("minecraft:air".into()))]),
         Tag::compound([("id", Tag::String("minecraft:stone".into()))]),
+        Tag::compound([
+            ("id", Tag::String("minecraft:water".into())),
+            (
+                "properties",
+                Tag::compound([("level", Tag::String("0".into()))]),
+            ),
+        ]),
     ];
     let registry = BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -71,6 +79,7 @@ pub(super) fn air_and_stone() -> (BlockRegistry, Tag) {
             Tag::compound([
                 ("minecraft:air", Tag::Int(0)),
                 ("minecraft:stone", Tag::Int(1)),
+                ("minecraft:water", Tag::Int(2)),
             ]),
         ),
     ]))
@@ -85,7 +94,7 @@ pub(super) fn air_and_stone() -> (BlockRegistry, Tag) {
                 shape_tag(&VoxelShape::block()),
             ]),
         ),
-        ("cached_shapes", Tag::IntArray(vec![0, 1])),
+        ("cached_shapes", Tag::IntArray(vec![0, 1, 0])),
     ]);
     (registry, table)
 }
@@ -154,11 +163,12 @@ fn player() -> Hub {
     hub
 }
 
-/// The hub's state table, knowing stone isn't air.
+/// The hub's state table, knowing stone isn't air and water holds a fluid.
 pub(super) fn stone_table() -> ChunkEncoder {
-    let states: [(Arc<str>, bool); 2] = [
+    let states: [(Arc<str>, bool); 3] = [
         ("minecraft:air".into(), false),
         ("minecraft:stone".into(), false),
+        ("minecraft:water".into(), true),
     ];
     ChunkEncoder::new(
         states,
@@ -180,8 +190,19 @@ fn send(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent> {
     send_in(hub, packets, &blocks)
 }
 
-/// `send`, with stone only at `stone`.
+/// `send`, with stone only at `stone`. Each STOP handed to the game breaks its block, as the game
+/// does with one it accepts, before the next drain.
 fn send_in(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent> {
+    send_wet(hub, packets, stone, &[])
+}
+
+/// `send_in`, with water at `water`.
+fn send_wet(
+    hub: &mut Hub,
+    packets: Vec<S>,
+    stone: &[[i32; 3]],
+    water: &[[i32; 3]],
+) -> Vec<HostEvent> {
     let (registry, table) = air_and_stone();
     let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
@@ -195,6 +216,9 @@ fn send_in(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent>
     }
     for &[x, y, z] in stone {
         world.set(x, y, z, STONE).unwrap();
+    }
+    for &[x, y, z] in water {
+        world.set(x, y, z, WATER).unwrap();
     }
     hub.guests.update(0, |g| {
         g.inbox
@@ -224,7 +248,22 @@ fn send_in(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent>
         if hub.guests[0].inbox.is_empty() {
             break;
         }
-        events.extend(hub.drain_packets(&mut ctx));
+        let heard = hub.drain_packets(&mut ctx);
+        let broken: Vec<(i32, i32, i32)> = heard
+            .iter()
+            .filter_map(|e| match e {
+                HostEvent::Packet(_, p) => match &**p {
+                    S::PlayerAction(a) if a.action == 3 => Some((a.pos[0], a.pos[1], a.pos[2])),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        for &(x, y, z) in &broken {
+            ctx.world.set(x, y, z, BlockStateId(0)).unwrap();
+        }
+        hub.anticheat_blocks_changed(&broken);
+        events.extend(heard);
         hub.ticks += 1;
     }
     events
@@ -438,6 +477,29 @@ fn a_dig_past_blocks_the_client_just_broke_is_clean() {
     assert_eq!(level(&honest, Check::Dig), 0.0);
 }
 
+/// Digs started and aborted on the blocks of a wall break nothing: the block behind it is still
+/// out of sight.
+#[test]
+fn a_dig_past_blocks_only_started_flags() {
+    let mut cheat = player();
+    let wall = [[2, 65, 0], [3, 65, 0], [2, 66, 0], [3, 66, 0]];
+    let mut packets = Vec::new();
+    for b in wall {
+        packets.extend([aim(b), dig(0, b), dig(2, b), tick_end()]);
+    }
+    packets.extend([aim([4, 65, 0]), dig(0, [4, 65, 0]), tick_end()]);
+    let mut stone: Vec<[i32; 3]> = Vec::new();
+    for x in 2..=3 {
+        for y in 60..72 {
+            for z in -4..=4 {
+                stone.push([x, y, z]);
+            }
+        }
+    }
+    send(&mut cheat, packets, &stone);
+    assert!(level(&cheat, Check::Dig) > 0.0);
+}
+
 /// Placing against the bottom of the block under the feet: the eyes are 1.6 above that face.
 #[test]
 fn a_use_on_a_face_the_eyes_are_behind_flags() {
@@ -491,6 +553,79 @@ fn a_placement_off_the_ticks_look_flags() {
         &[behind],
     );
     assert_eq!(level(&scaffold, Check::Place), 1.0);
+}
+
+/// A player crawling under a low ceiling or swimming while the server still has it standing places
+/// on the face ahead of its low eyes, looking straight ahead: clean. The same from the open, where
+/// it stands, is a placement off its look.
+#[test]
+fn a_placement_from_low_eyes_while_the_server_has_it_standing_is_clean() {
+    let ahead = [0, 64, 1];
+    let ceiling = [0, 65, 0];
+    let cursor = [0.5, 0.4, 0.0];
+    let mut crawling = player();
+    send(
+        &mut crawling,
+        vec![use_on(ahead, 2, cursor), look(0.0, 0.0), tick_end()],
+        &[ceiling],
+    );
+    assert_eq!(level(&crawling, Check::Place), 0.0);
+
+    // The first tick of a swim: the same placement from eyes in water.
+    let mut swimming = player();
+    send_wet(
+        &mut swimming,
+        vec![use_on(ahead, 2, cursor), look(0.0, 0.0), tick_end()],
+        &[ahead],
+        &[[0, 64, 0], [0, 65, 0]],
+    );
+    assert_eq!(level(&swimming, Check::Place), 0.0);
+
+    let mut standing = player();
+    send(
+        &mut standing,
+        vec![use_on(ahead, 2, cursor), look(0.0, 0.0), tick_end()],
+        &[],
+    );
+    assert_eq!(level(&standing, Check::Place), 1.0);
+}
+
+/// A burst of STARTs on a block behind walls in one client tick is judged once: one flag, and none
+/// of them reaches the game.
+#[test]
+fn a_burst_of_starts_on_one_block_is_judged_once() {
+    let mut cheat = player();
+    let target = [4, 65, 0];
+    let mut stone: Vec<[i32; 3]> = Vec::new();
+    for x in 2..=3 {
+        for y in 60..72 {
+            for z in -4..=4 {
+                stone.push([x, y, z]);
+            }
+        }
+    }
+    let mut packets = vec![aim(target)];
+    packets.extend((0..50).map(|_| dig(0, target)));
+    packets.push(tick_end());
+    let events = send(&mut cheat, packets, &stone);
+    assert_eq!(level(&cheat, Check::Dig), 1.0);
+    assert!(handed(&events).is_empty());
+}
+
+/// A client from before 1.21.2 sends no tick ends: its digs of blocks one after another are not
+/// blocks of one tick.
+#[test]
+fn an_older_clients_digs_without_tick_ends_are_not_one_tick() {
+    let mut old = player();
+    old.guests.update(0, |g| {
+        g.sender.older_client = Some(horizon_protocol::adapter::ServerVersion::V1_21_1);
+    });
+    let mut packets = Vec::new();
+    for b in [[0, 63, 1], [0, 63, 2], [1, 63, 1]] {
+        packets.extend([aim(b), dig(0, b), dig(3, b)]);
+    }
+    send(&mut old, packets, &[[0, 63, 1], [0, 63, 2], [1, 63, 1]]);
+    assert_eq!(level(&old, Check::Dig), 0.0);
 }
 
 /// Fast break: the client's STOP right after START, a fifth of the way through stone with a

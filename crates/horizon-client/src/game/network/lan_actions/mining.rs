@@ -28,8 +28,12 @@ impl Game<'_> {
         };
         // The anticheat's `fast_break`: a STOP before the block could be dug is refused, and the
         // block goes back to the client.
+        let recent = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.anticheat_speed_floor(conn));
         if per_tick > 0.0
-            && let Some(best) = self.as_guest(conn, |g| g.best_destroy_progress(pos))
+            && let Some(best) = self.as_guest(conn, |g| g.best_destroy_progress(pos, recent))
             && let Some(host) = self.lan.as_mut()
         {
             let (events, refused) = host.hub.anticheat_dig_stopped(conn, pos, best);

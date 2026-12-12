@@ -32,6 +32,9 @@ pub struct Targets {
     first: Option<[i32; 3]>,
     /// Other blocks targeted in the same tick (at most a few are kept: one is already a foul).
     others: Vec<[i32; 3]>,
+    /// The tick's sight verdicts: the block, whether for a placement, and whether it was dropped.
+    /// A block is judged once a tick, however often it is named.
+    judged: Vec<([i32; 3], bool, bool)>,
 }
 
 impl Targets {
@@ -54,10 +57,92 @@ impl Targets {
         Some(self.others.len() as u32)
     }
 
+    /// Whether block `pos` was dropped when the tick judged it (`place`: for a placement), if it
+    /// was judged.
+    pub fn verdict(&self, pos: [i32; 3], place: bool) -> Option<bool> {
+        self.judged
+            .iter()
+            .find(|&&(p, k, _)| p == pos && k == place)
+            .map(|&(_, _, dropped)| dropped)
+    }
+
+    /// The tick's verdict on block `pos`.
+    pub fn judge(&mut self, pos: [i32; 3], place: bool, dropped: bool) {
+        if self.judged.len() < 64 {
+            self.judged.push((pos, place, dropped));
+        }
+    }
+
     /// ServerboundClientTickEndPacket: the next tick picks its block again.
     pub fn tick_end(&mut self) {
         self.first = None;
         self.others.clear();
+        self.judged.clear();
+    }
+}
+
+/// A player's mining speed inputs: its `mining_efficiency` and `block_break_speed` attributes and
+/// its haste factor (haste or conduit power).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Speeds {
+    pub efficiency: f64,
+    pub break_speed: f64,
+    pub haste: f32,
+}
+
+impl Speeds {
+    /// Each input at its larger.
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            efficiency: self.efficiency.max(other.efficiency),
+            break_speed: self.break_speed.max(other.break_speed),
+            haste: self.haste.max(other.haste),
+        }
+    }
+}
+
+/// Client ticks a speed input is remembered after the server changed it. The server updates the
+/// equipment attributes (`LivingEntity.detectEquipmentUpdates`, server only) and effects, and the
+/// client mines at the old ones until the update reaches it, a round trip of client ticks later.
+pub const SPEED_WINDOW: u64 = 40;
+
+/// The speed inputs a player had over the last [`SPEED_WINDOW`] client ticks.
+#[derive(Clone, Debug, Default)]
+pub struct SpeedMemory {
+    /// Each input set, with the client tick (in the game's order) it was first seen at.
+    held: Vec<(u64, Speeds)>,
+}
+
+impl SpeedMemory {
+    /// The inputs at the end of client tick `tick`.
+    pub fn note(&mut self, tick: u64, speeds: Speeds) {
+        if self.held.last().is_some_and(|&(_, last)| last == speeds) {
+            return;
+        }
+        self.held.push((tick, speeds));
+        // A set is kept while the one after it began within the window.
+        while self.held.len() > 1 && self.held[1].0 + SPEED_WINDOW < tick {
+            self.held.remove(0);
+        }
+        if self.held.len() > 64 {
+            self.held.remove(0);
+        }
+    }
+
+    /// The largest of each input held within the window before client tick `now`.
+    pub fn best(&self, now: u64) -> Option<Speeds> {
+        let mut best: Option<Speeds> = None;
+        for (k, &(_, speeds)) in self.held.iter().enumerate() {
+            if self
+                .held
+                .get(k + 1)
+                .is_some_and(|&(ended, _)| ended + SPEED_WINDOW < now)
+            {
+                continue;
+            }
+            best = Some(best.map_or(speeds, |b| b.max(speeds)));
+        }
+        best
     }
 }
 
@@ -90,11 +175,14 @@ pub struct Actions {
     pub dig: Option<Dig>,
     /// Timed STOPs in a row that came before `fast_break_log` of the block.
     pub fast_digs: u32,
+    /// The mining speed inputs of the last client ticks, for `fast_break`.
+    pub speeds: SpeedMemory,
     /// Looks to judge at the end of the tick: the eyes' feet, the eye height the server has, and
     /// what the tick's pick hit (a point, or a block).
     pub looks: Vec<Look>,
-    /// Blocks the client broke or used lately, with the hub tick: the client has them as it
-    /// predicted them, before the server's answer, so they hide nothing.
+    /// Blocks the client used or placed against lately, with the hub tick: its client may have
+    /// them as it predicted them, so a use on one that is air on the server is no news. Walls
+    /// count only the changes the game made, never these.
     pub own: Vec<([i32; 3], u64)>,
     /// Client ticks in a row that used an item.
     pub use_streak: u32,
@@ -108,7 +196,7 @@ pub struct Actions {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub feet: [f64; 3],
-    pub eye: f64,
+    pub eye: Eye,
     pub hit: Hit,
     /// A placement (the `place` check's), not a dig.
     pub place: bool,
@@ -132,7 +220,7 @@ impl Actions {
         true
     }
 
-    /// The client broke or used block `pos`: its client has the block as it predicted it.
+    /// The client used block `pos` or placed at it: its client may have it as it predicted it.
     pub fn own_change(&mut self, pos: [i32; 3], hub_tick: u64) {
         self.own.retain(|&(p, t)| p != pos && hub_tick < t + 100);
         if self.own.len() >= 64 {
@@ -165,12 +253,29 @@ impl Actions {
     }
 }
 
+/// A player's eye height on the server, and whether its client may be in a low pose (swimming or
+/// crawling) the server doesn't have it in yet: in water or under a low ceiling, where a client
+/// takes one on its own, a tick or more ahead of the server.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    pub height: f64,
+    pub low: bool,
+}
+
+impl From<f64> for Eye {
+    fn from(height: f64) -> Self {
+        Self { height, low: false }
+    }
+}
+
 /// The eyes of a player whose feet are at `feet`, for each pose it may be in on its client: the
-/// server's eye height `eye` for it, standing and crouching, and the low poses too when the server
-/// has it in one (a client enters and leaves them on its own, a tick apart from the server).
-pub fn eyes(feet: [f64; 3], eye: f64) -> impl Iterator<Item = [f64; 3]> {
-    let low = eye < 1.0;
-    std::iter::once(eye)
+/// server's eye height for it, standing and crouching, and the low poses too when the server has
+/// it in one or it may be in one (a client enters and leaves them on its own, a tick apart from
+/// the server).
+pub fn eyes(feet: [f64; 3], eye: impl Into<Eye>) -> impl Iterator<Item = [f64; 3]> {
+    let eye = eye.into();
+    let low = eye.height < 1.0 || eye.low;
+    std::iter::once(eye.height)
         .chain(EYE_HEIGHTS.into_iter().filter(move |&h| low || h > 1.0))
         .map(move |h| [feet[0], feet[1] + h, feet[2]])
 }
@@ -188,7 +293,7 @@ pub fn block_distance(eye: [f64; 3], pos: [i32; 3]) -> f64 {
 }
 
 /// How far past `range` block `pos` is from the nearest of the player's eyes (below 0: in reach).
-pub fn reach_over(feet: [f64; 3], eye: f64, pos: [i32; 3], range: f64) -> f64 {
+pub fn reach_over(feet: [f64; 3], eye: impl Into<Eye>, pos: [i32; 3], range: f64) -> f64 {
     eyes(feet, eye)
         .map(|e| block_distance(e, pos))
         .fold(f64::INFINITY, f64::min)
@@ -197,7 +302,7 @@ pub fn reach_over(feet: [f64; 3], eye: f64, pos: [i32; 3], range: f64) -> f64 {
 
 /// How far behind the plane of `face` (a unit direction) through `hit` the best of the player's eyes
 /// is: 0 or below for an eye in front of it, as every eye whose look hit that face is.
-pub fn face_behind(feet: [f64; 3], eye: f64, hit: [f64; 3], face: [i32; 3]) -> f64 {
+pub fn face_behind(feet: [f64; 3], eye: impl Into<Eye>, hit: [f64; 3], face: [i32; 3]) -> f64 {
     eyes(feet, eye)
         .map(|e| {
             -(0..3)
@@ -273,7 +378,7 @@ pub fn ray_miss_block(eye: [f64; 3], look: [f64; 3], pos: [i32; 3]) -> f64 {
 
 /// How far the tick's pick `hit` lies off the look `look` from the best of the eyes: 0 for a vanilla
 /// client.
-pub fn look_miss(feet: [f64; 3], eye: f64, look: [f64; 3], hit: Hit) -> f64 {
+pub fn look_miss(feet: [f64; 3], eye: impl Into<Eye>, look: [f64; 3], hit: Hit) -> f64 {
     eyes(feet, eye)
         .map(|e| match hit {
             Hit::Point(p) => ray_miss_point(e, look, p),
@@ -340,7 +445,7 @@ pub fn block_points(pos: [i32; 3]) -> impl Iterator<Item = [f64; 3]> + Clone {
 /// the first clear sight.
 pub fn fewest_walls(
     feet: [f64; 3],
-    eye: f64,
+    eye: impl Into<Eye>,
     points: impl Iterator<Item = [f64; 3]> + Clone,
     target: [i32; 3],
     mut solid: impl FnMut([i32; 3]) -> bool,
@@ -360,6 +465,31 @@ pub fn fewest_walls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swap from an Efficiency V tool: its efficiency is remembered for the window, then
+    /// forgotten.
+    #[test]
+    fn a_speed_is_remembered_for_the_window_after_it_changed() {
+        let fast = Speeds {
+            efficiency: 26.0,
+            break_speed: 1.0,
+            haste: 1.0,
+        };
+        let slow = Speeds {
+            efficiency: 0.0,
+            break_speed: 1.0,
+            haste: 1.0,
+        };
+        let mut memory = SpeedMemory::default();
+        for t in 0..10 {
+            memory.note(t, fast);
+        }
+        for t in 10..60 {
+            memory.note(t, slow);
+            let expected = if t <= 10 + SPEED_WINDOW { 26.0 } else { 0.0 };
+            assert_eq!(memory.best(t).unwrap().efficiency, expected, "tick {t}");
+        }
+    }
 
     #[test]
     fn one_block_a_tick_is_clean_and_a_second_one_is_counted() {
@@ -400,6 +530,12 @@ mod tests {
         // 5 below is out of reach standing, but in reach of a swimmer's eyes.
         assert!(reach_over(feet, 1.62, [0, 59, 0], 4.5) > 0.0);
         assert!(reach_over(feet, 0.4, [0, 59, 0], 4.5) < 0.0);
+        // Standing on the server, maybe swimming on its client.
+        let swimming = Eye {
+            height: 1.62,
+            low: true,
+        };
+        assert!(reach_over(feet, swimming, [0, 59, 0], 4.5) < 0.0);
         assert!((block_distance([0.5, 65.62, 0.5], [0, 70, 0]) - 4.38).abs() < 1e-9);
         // 10 blocks along x: 9.5 from every eye.
         assert!((reach_over(feet, 1.62, [10, 65, 0], 4.5) - 5.0).abs() < 1e-9);
