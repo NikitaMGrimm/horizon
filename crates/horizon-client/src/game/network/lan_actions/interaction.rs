@@ -1465,6 +1465,9 @@ fn provenance_menu_inputs(
 }
 
 #[cfg(test)]
+#[path = "tests/honest_dig_tests.rs"]
+mod honest_dig_tests;
+#[cfg(test)]
 #[path = "tests/world_parity_tests.rs"]
 mod world_parity_tests;
 

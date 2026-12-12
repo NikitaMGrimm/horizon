@@ -134,6 +134,13 @@ impl Hub {
         }
     }
 
+    /// The server changed block `pos` lately: a client may not have it yet.
+    fn anticheat_changed_lately(&self, pos: [i32; 3]) -> bool {
+        self.anticheat
+            .as_deref()
+            .is_some_and(|ac| ac.world.changed(pos, self.ticks))
+    }
+
     /// The fewest solid blocks between guest `i`'s eyes and `points` of block `target`, by the
     /// server's blocks as the last tick left them: a block the guest broke or used lately, one the
     /// server changed lately, and one in a chunk the server doesn't have are left out, as its client
@@ -317,6 +324,15 @@ impl Hub {
         }
         let (pos, now) = (p.pos, self.ticks);
         let beside = std::array::from_fn(|k| pos[k] + normal[k]);
+        // Vanilla's pick hits only a block with an outline, so a use on air is one on a block its
+        // client has and the server doesn't: one it placed or broke lately (a refused placement's
+        // ghost), or one the server changed lately.
+        let on_air = ctx.world.loaded(pos[0], pos[2])
+            && self
+                .encoder
+                .is_air(ctx.world.block(pos[0], pos[1], pos[2]).0)
+            && !self.guests[i].anticheat.world.owns(pos)
+            && !self.anticheat_changed_lately(pos);
         let other = self.guests.update(i, |g| {
             g.anticheat.world.own_change(pos, now);
             g.anticheat.world.own_change(beside, now);
@@ -324,6 +340,10 @@ impl Hub {
             g.anticheat.world.targets.target(pos).zip(first)
         });
         let mut dropped = false;
+        if on_air && self.world_judged(i) {
+            let detail = format!("used block {}, which is air", block_text(pos));
+            dropped |= self.flag(i, Check::Place, 1.0, &detail, events);
+        }
         if let Some((n, first)) = other {
             let detail = format!(
                 "used block {} after block {} in one client tick ({n} other blocks)",
@@ -379,6 +399,26 @@ impl Hub {
     pub(in crate::lan) fn anticheat_use(&mut self, i: usize) {
         if self.anticheat.is_some() {
             self.guests.update(i, |g| g.anticheat.world.used());
+        }
+    }
+
+    /// ServerboundContainerClosePacket from guest `i`: `inventory`.
+    pub(in crate::lan) fn anticheat_close(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+        let Some(ac) = self.anticheat.as_deref() else {
+            return;
+        };
+        if !ac.config.runs(Check::Inventory) || self.guests[i].spectator() {
+            return;
+        }
+        let foul = self.guests.update(i, |g| {
+            let input = g.input;
+            g.anticheat.clicks.close(input)
+        });
+        if let Some(inventory::Foul::WhileMoving(apart)) = foul {
+            let detail = format!(
+                "closed a window while moving, {apart} client ticks after a click made moving"
+            );
+            self.flag(i, Check::Inventory, 1.0, &detail, events);
         }
     }
 

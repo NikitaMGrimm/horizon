@@ -58,6 +58,14 @@ impl Clicks {
         None
     }
 
+    /// ServerboundContainerClosePacket, with the client's last input flags: a close made moving as
+    /// long after a click made moving is the same, and the next screen's count starts again.
+    pub fn close(&mut self, input: u8) -> Option<Foul> {
+        let first = self.moving_click.take()?;
+        let apart = self.ticks - first;
+        (input & MOVING != 0 && apart >= 2).then_some(Foul::WhileMoving(apart))
+    }
+
     /// ServerboundClientTickEndPacket, with the client's input flags then: movement keys all let go
     /// start the count again.
     pub fn tick_end(&mut self, input: u8) {
@@ -112,6 +120,33 @@ impl Totem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chest stealer walks on through its clicks and closes the chest still walking; a player
+    /// closing it while still running let go of the keys when the screen opened, and pressed them
+    /// again only once it closed.
+    #[test]
+    fn a_close_made_walking_since_a_click_made_walking_counts() {
+        let mut stealer = Clicks::default();
+        stealer.click(FORWARD, 30);
+        stealer.tick_end(FORWARD);
+        stealer.tick_end(FORWARD);
+        assert_eq!(stealer.close(FORWARD), Some(Foul::WhileMoving(2)));
+
+        let mut runner = Clicks::default();
+        runner.tick_end(FORWARD);
+        runner.tick_end(0);
+        runner.click(0, 30);
+        runner.tick_end(0);
+        runner.tick_end(0);
+        assert_eq!(runner.close(FORWARD), None);
+        // A screen the server opened under a walking player: its click comes a frame before the
+        // tick that lets go of the keys, and it closes the screen running on.
+        let mut walker = Clicks::default();
+        walker.click(FORWARD, 30);
+        walker.tick_end(0);
+        walker.tick_end(0);
+        assert_eq!(walker.close(FORWARD), None);
+    }
 
     /// A totem clicked into the offhand the tick after the use counts; one clicked there by a
     /// human, many ticks later, and one put there without a click (a swap key) don't.

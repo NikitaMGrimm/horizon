@@ -4990,6 +4990,10 @@ impl Hub {
                 }
                 // ContainerInput's codec (ByIdMap, OutOfBoundsStrategy.ZERO) reads an
                 // unknown click type as PICKUP.
+                S::ContainerClose(p) => {
+                    self.anticheat_close(i, events);
+                    events.push(HostEvent::Packet(conn, Box::new(S::ContainerClose(p))));
+                }
                 S::ContainerClick(mut p) => {
                     self.anticheat_click(i, events);
                     if !(0..=6).contains(&p.input) {

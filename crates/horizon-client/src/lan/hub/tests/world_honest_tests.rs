@@ -4,7 +4,7 @@
 //! sneak's edge, god-bridging diagonally, towering up, instamining a wall with haste and spamming
 //! clicks, each heard in bursts as a slow or jittery connection delivers them. None may flag.
 use super::pending_move_tests::{InboxItem, standing};
-use super::world_action_tests::{air_and_stone, quiet};
+use super::world_action_tests::{air_and_stone, quiet, stone_table};
 use super::*;
 use horizon_anticheat::Check;
 use horizon_world::{
@@ -233,16 +233,7 @@ impl Server {
         let mut hub = standing(false, Vec::new());
         hub.set_anticheat(quiet());
         // The hub's state table knows stone isn't air, so standing on it is no floating.
-        let states: [(Arc<str>, bool); 2] = [
-            ("minecraft:air".into(), false),
-            ("minecraft:stone".into(), false),
-        ];
-        hub.encoder = ChunkEncoder::new(
-            states,
-            &horizon_protocol::registry::Builtin::default(),
-            &[],
-            &[],
-        );
+        hub.encoder = stone_table();
         hub.guests.update(0, |g| {
             g.position = feet;
             g.first_good = feet;

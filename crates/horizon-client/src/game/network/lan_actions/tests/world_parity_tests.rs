@@ -14,14 +14,14 @@ use horizon_protocol::packets::{
 };
 use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
-const CONN: u32 = 2;
+pub(super) const CONN: u32 = 2;
 /// The stone the guest stands on, the stone beside it it builds on, and the cell above that.
 const BESIDE: [i32; 3] = [9, 199, 8];
 const PLACED: [i32; 3] = [9, 200, 8];
 const CHEST: (i32, i32, i32) = (9, 200, 9);
 
 /// A dedicated server with one guest (`CONN`) standing on a stone floor, holding stone.
-fn guest_server(resources: &mut Option<Arc<crate::game::Resources>>) -> Game<'_> {
+pub(super) fn guest_server(resources: &mut Option<Arc<crate::game::Resources>>) -> Game<'_> {
     let mut game = crate::game::game_tests::tests::server_game(resources);
     game.options.execution_role = crate::game::execution_role::ExecutionRole::DedicatedServer;
     game.build_registries();
@@ -166,8 +166,16 @@ fn an_inventory_click_with_a_chest_open_does_nothing() {
     };
     // Slot 9 of the inventory's window: its first slot above the hotbar.
     game.lan_guest_packet(CONN, click_slot(0, 9));
-    assert_eq!(guest(&game), (diamonds(), None), "the chest's window is open");
+    assert_eq!(
+        guest(&game),
+        (diamonds(), None),
+        "the chest's window is open"
+    );
     game.guest_close_all(CONN);
     game.lan_guest_packet(CONN, click_slot(0, 9));
-    assert_eq!(guest(&game), (None, diamonds()), "with it closed, the click picks up");
+    assert_eq!(
+        guest(&game),
+        (None, diamonds()),
+        "with it closed, the click picks up"
+    );
 }

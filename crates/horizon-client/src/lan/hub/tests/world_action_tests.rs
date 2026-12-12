@@ -145,6 +145,7 @@ fn looking_at(to: [f64; 3]) -> (f32, f32) {
 fn player() -> Hub {
     let mut hub = standing(false, Vec::new());
     hub.set_anticheat(quiet());
+    hub.encoder = stone_table();
     hub.guests.update(0, |g| {
         g.position = FEET;
         g.first_good = FEET;
@@ -153,9 +154,34 @@ fn player() -> Hub {
     hub
 }
 
-/// Guest 0 of `hub` sends `packets`, in a world with stone at `stone` (the chunks around the
-/// player held), drained until its inbox is empty. The events the hub handed on.
+/// The hub's state table, knowing stone isn't air.
+pub(super) fn stone_table() -> ChunkEncoder {
+    let states: [(Arc<str>, bool); 2] = [
+        ("minecraft:air".into(), false),
+        ("minecraft:stone".into(), false),
+    ];
+    ChunkEncoder::new(
+        states,
+        &horizon_protocol::registry::Builtin::default(),
+        &[],
+        &[],
+    )
+}
+
+/// Guest 0 of `hub` sends `packets`, in a world with stone at `stone` and at each block it uses,
+/// as its client sees them (the chunks around the player held), drained until its inbox is empty.
+/// The events the hub handed on.
 fn send(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent> {
+    let mut blocks = stone.to_vec();
+    blocks.extend(packets.iter().filter_map(|p| match p {
+        S::UseItemOn(u) => Some(u.pos),
+        _ => None,
+    }));
+    send_in(hub, packets, &blocks)
+}
+
+/// `send`, with stone only at `stone`.
+fn send_in(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent> {
     let (registry, table) = air_and_stone();
     let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
@@ -527,6 +553,63 @@ fn early_stops_block_after_block_flag_dig() {
     assert_eq!(level(&cheat, Check::Dig), 1.0);
     mine(&mut cheat, 11);
     assert_eq!(level(&cheat, Check::Dig), 2.0);
+}
+
+/// Vanilla's pick hits only blocks with an outline: a use on air (an air place) flags. A use on the
+/// block the client placed a tick before, which the server hasn't placed yet, doesn't.
+#[test]
+fn a_use_on_air_flags_but_not_on_a_block_just_placed() {
+    let top = [0.5, 1.0, 0.5];
+    let (floor, placed) = ([0, 63, 1], [0, 64, 1]);
+    let mut honest = player();
+    send_in(
+        &mut honest,
+        vec![
+            aim(floor),
+            use_on(floor, 1, top),
+            tick_end(),
+            aim(placed),
+            use_on(placed, 1, top),
+            tick_end(),
+        ],
+        &[floor],
+    );
+    assert_eq!(level(&honest, Check::Place), 0.0);
+
+    let mut cheat = player();
+    let events = send_in(
+        &mut cheat,
+        vec![aim(placed), use_on(placed, 1, top), tick_end()],
+        &[floor],
+    );
+    assert_eq!(level(&cheat, Check::Place), 1.0);
+    assert!(handed(&events).is_empty());
+}
+
+/// Placements at a face's very corners and edges, looking at the point clicked: the top of the
+/// block in front and the near side of one a step further, as a bridger reaches for them.
+#[test]
+fn placements_at_a_faces_corners_and_edges_are_clean() {
+    let (front, further) = ([0, 63, 1], [0, 64, 2]);
+    let at = |pos: [i32; 3], cursor: [f32; 3]| -> [f64; 3] {
+        std::array::from_fn(|k| f64::from(pos[k]) + f64::from(cursor[k]))
+    };
+    let mut packets = Vec::new();
+    for (pos, face, cursor) in [
+        (front, 1, [0.0, 1.0, 0.0]),
+        (front, 1, [0.999, 1.0, 0.999]),
+        (front, 1, [0.0, 1.0, 0.999]),
+        (front, 1, [0.5, 1.0, 0.0]),
+        (further, 2, [0.0, 0.0, 0.0]),
+        (further, 2, [0.999, 0.999, 0.0]),
+        (further, 2, [0.5, 0.001, 0.0]),
+    ] {
+        let (yaw, pitch) = looking_at(at(pos, cursor));
+        packets.extend([look(yaw, pitch), use_on(pos, face, cursor), tick_end()]);
+    }
+    let mut honest = player();
+    send(&mut honest, packets, &[]);
+    assert_eq!(level(&honest, Check::Place), 0.0);
 }
 
 /// Creative players and spectators aren't judged.
