@@ -1,0 +1,162 @@
+//! `combat` beyond the tick being heard ([`horizon_anticheat::combat::Context`]): where the targets
+//! are, the states the server has the player in, and the replay's ticks for a critical hit's fall.
+use super::super::entity::EntityState;
+use super::super::guest::Guest;
+use super::super::hub::Hub;
+use horizon_anticheat::combat::{Foul, Hint, Replayed, Seen};
+
+/// The items whose use ends only when the client lets go (or the server ends it, which the
+/// server's own flag shows at once): no use of theirs ends by itself on one side before the other.
+const HELD_USES: [&str; 5] = [
+    "minecraft:shield",
+    "minecraft:bow",
+    "minecraft:crossbow",
+    "minecraft:trident",
+    "minecraft:spyglass",
+];
+
+/// What a target's position may be off from where the server has it, in blocks, besides its own
+/// speed over the client's ping: the middle of a box taken as 0.9 above its feet.
+const TARGET_SLACK: f64 = 0.6;
+/// The ping, in server ticks, taken for a client the replay doesn't record (300 ms).
+const UNKNOWN_PING: u64 = 6;
+/// The jump key in ServerboundPlayerInputPacket's flags.
+const JUMP: u8 = 16;
+
+impl Hub {
+    /// Where the server has entity `target` for guest `i`'s attack, with how far it may have moved
+    /// since the guest's client saw it: its speed over the client's ping and two ticks more.
+    fn combat_seen(&self, i: usize, target: i32, entities: &[EntityState]) -> Option<Seen> {
+        let g = &self.guests[i];
+        let ping = g
+            .record
+            .as_deref()
+            .and_then(|r| r.seen())
+            .map_or(UNKNOWN_PING, |seen| self.ticks.saturating_sub(seen))
+            .min(40);
+        let (at, velocity) = if let Some(other) = self
+            .guests
+            .iter()
+            .find(|o| o.entity_id == target && o.conn != g.conn && o.dimension == g.dimension)
+        {
+            (other.position, other.known_movement)
+        } else {
+            let e = entities.iter().find(|e| e.id == target)?;
+            (e.position, e.velocity)
+        };
+        let speed =
+            (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2])
+                .sqrt()
+                .min(4.0);
+        let slack = speed * (ping + 2) as f64 + TARGET_SLACK;
+        let at = [at[0], at[1] + 0.9, at[2]];
+        at.iter()
+            .all(|v| v.is_finite())
+            .then_some(Seen { at, slack })
+    }
+
+    /// Guest `i`'s attack on `target` as `combat` judges it beyond the tick: the tick's own foul
+    /// (`foul`, from [`horizon_anticheat::combat::Attacks`]) made wide where its two targets are
+    /// far apart, or else the click rate's. The hints it gives are logged.
+    pub(super) fn combat_attack(
+        &mut self,
+        i: usize,
+        target: i32,
+        foul: Option<Foul>,
+        entities: &[EntityState],
+    ) -> Option<Foul> {
+        let seen = self.combat_seen(i, target, entities);
+        let now = self.ticks;
+        let mut hints = Vec::new();
+        let foul = self.guests.update(i, |g| {
+            let eye_height = if g.sneaking { 1.27 } else { 1.62 };
+            let eye = [g.position[0], g.position[1] + eye_height, g.position[2]];
+            let foul = foul.map(|f| g.anticheat.combat.widen(f, seen, eye, now));
+            let rate = g
+                .anticheat
+                .combat
+                .attack(target, seen, eye, now, &mut hints);
+            let using = held_use(g) && g.living_flags & 1 != 0;
+            g.anticheat.combat.attacked_in(using, now, &mut hints);
+            // Player.canCriticalAttack: off the ground, as the server has the player.
+            if !g.on_ground
+                && let Some(record) = g.record.as_deref()
+            {
+                g.anticheat.combat.falling_attack(record.ended());
+            }
+            foul.or(rate)
+        });
+        for hint in hints {
+            self.combat_hint(i, hint);
+        }
+        foul
+    }
+
+    /// ServerboundClientTickEndPacket from guest `i`, for `combat`: the states the server has the
+    /// player in, and the attacks the replay has played the ticks of since.
+    pub(super) fn combat_tick_end(&mut self, i: usize) {
+        let now = self.ticks;
+        let mut hints = Vec::new();
+        self.guests.update(i, |g| {
+            let seen = g.record.as_deref().and_then(|r| r.seen());
+            let states = [
+                g.menu.as_ref().map(|_| g.menu_generation),
+                g.sleeping.then_some(0),
+            ];
+            let using = g.heard_use.is_some();
+            g.anticheat
+                .combat
+                .tick_end(seen, states, using, now, &mut hints);
+            if let (Some(record), Some(replay)) = (g.record.as_deref(), g.replay.as_deref()) {
+                let (played, kept) = (replay.played(), &replay.ticks);
+                let tick = |n: u64| {
+                    let back = usize::try_from(played.checked_sub(n)?).ok()?;
+                    let p = kept.get(kept.len().checked_sub(back + 1)?)?;
+                    let replay_ground = p.state & super::super::prediction::Played::GROUND != 0;
+                    // `ground` is the two agreeing about the ground.
+                    let said_ground = replay_ground == p.ground;
+                    Some(Replayed {
+                        replay_ground,
+                        said_air: !said_ground,
+                        client_dy: p.client[1],
+                        offset: p.offset,
+                        jump: p.input & JUMP != 0,
+                    })
+                };
+                g.anticheat
+                    .combat
+                    .judge_crits(played, record.ended(), tick, &mut hints);
+            }
+        });
+        for hint in hints {
+            self.combat_hint(i, hint);
+        }
+    }
+
+    /// A [`Hint`] for guest `i`: a line in the log, at most one each five seconds of each kind.
+    fn combat_hint(&mut self, i: usize, hint: Hint) {
+        let now = self.ticks;
+        if !self.guests[i].left_reason.is_empty() {
+            return;
+        }
+        let (write, name) = self.guests.update(i, |g| {
+            (g.anticheat.combat.hinted(hint, now), g.name.clone())
+        });
+        if write && let Some(ac) = self.anticheat.as_deref_mut() {
+            ac.write_log(&format!(
+                "{name} would fail combat: {}; log only",
+                hint.describe()
+            ));
+        }
+    }
+}
+
+/// The client said it uses an item it lets go of itself (a shield, a bow...) and hasn't let go.
+fn held_use(g: &Guest) -> bool {
+    let stack = match g.heard_use {
+        Some(true) => g.offhand.as_ref(),
+        Some(false) => g.inventory.get(g.selected).and_then(Option::as_ref),
+        None => return false,
+    };
+    stack.is_some_and(|s| HELD_USES.contains(&&*s.item))
+}

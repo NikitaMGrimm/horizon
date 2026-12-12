@@ -11,6 +11,8 @@ use crate::collisions::SceneCollisions;
 use horizon_anticheat::{Check, Config, Strikes};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
+mod combat;
+
 use std::{
     collections::HashMap,
     io::{self, Write},
@@ -353,10 +355,11 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        if ac.config.runs(Check::Combat)
-            && let Some(foul) = self.guests.update(i, |g| g.anticheat.attacks.tick_end())
-        {
-            self.combat_foul(i, foul, events);
+        if ac.config.runs(Check::Combat) {
+            if let Some(foul) = self.guests.update(i, |g| g.anticheat.attacks.tick_end()) {
+                self.combat_foul(i, foul, events);
+            }
+            self.combat_tick_end(i);
         }
         let Some(ac) = self.anticheat.as_deref() else {
             return;
@@ -411,12 +414,14 @@ impl Hub {
         }
     }
 
-    /// ServerboundAttackPacket on entity `target`: `combat`. Returns whether the attack is dropped:
-    /// from `setback` on, every attack is, until the level decays below it.
+    /// ServerboundAttackPacket on entity `target` (`entities`: the level's, for where it is):
+    /// `combat`. Returns whether the attack is dropped: from `setback` on, every attack is, until
+    /// the level decays below it.
     pub(super) fn anticheat_attack(
         &mut self,
         i: usize,
         target: i32,
+        entities: &[super::entity::EntityState],
         events: &mut Vec<HostEvent>,
     ) -> bool {
         let Some(ac) = self.anticheat.as_deref() else {
@@ -425,9 +430,10 @@ impl Hub {
         if !ac.config.runs(Check::Combat) {
             return false;
         }
-        if let Some(foul) = self
+        let foul = self
             .guests
-            .update(i, |g| g.anticheat.attacks.attack(target))
+            .update(i, |g| g.anticheat.attacks.attack(target));
+        if let Some(foul) = self.combat_attack(i, target, foul, entities)
             && self.combat_foul(i, foul, events)
         {
             return true;
@@ -464,8 +470,14 @@ impl Hub {
             Foul::TwoTargets(first, then) => {
                 format!("attacked entities {first} and {then} in one tick")
             }
+            Foul::WideTargets(first, then, angle) => {
+                format!(
+                    "attacked entities {first} and {then} in one tick, {angle:.0} degrees apart"
+                )
+            }
+            Foul::Rate(attacks, ticks) => format!("attacked {attacks} times in {ticks} ticks"),
         };
-        self.flag(i, Check::Combat, 1.0, &detail, events)
+        self.flag(i, Check::Combat, foul.weight(), &detail, events)
     }
 
     /// `ground`, for a move from guest `i` that says it ends on the ground at `to` (`stands`: the move

@@ -4725,7 +4725,7 @@ impl Hub {
                 // the player (or land them on the ground, losing a falling attack's critical
                 // hit) before the game checks their reach and state.
                 S::Attack(p) => {
-                    if !self.anticheat_attack(i, p.id, events) {
+                    if !self.anticheat_attack(i, p.id, ctx.entities, events) {
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
                     }
