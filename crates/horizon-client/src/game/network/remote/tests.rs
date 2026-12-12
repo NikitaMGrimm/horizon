@@ -4389,11 +4389,16 @@ fn every_cauldron_counts_as_hand_operated() {
 fn a_player_entity_keeps_the_skin_its_entry_gave() {
     use horizon_client::skins::Textures;
     use std::collections::HashMap;
-    let npc = Textures {
+    let stored = |textures: Textures| super::StoredTextures {
+        textures,
+        property: None,
+        verified: true,
+    };
+    let npc = stored(Textures {
         skin: Some("http://textures.minecraft.net/texture/npc".into()),
         signed: true,
         ..Textures::default()
-    };
+    });
     let (mut listed, mut kept) = (HashMap::from([(7u128, npc.clone())]), HashMap::new());
     let mut players = HashMap::from([(2i32, 7u128), (3, 8)]);
     assert_eq!(
@@ -4406,10 +4411,10 @@ fn a_player_entity_keeps_the_skin_its_entry_gave() {
         [(7, npc.clone())]
     );
     // Player 8's entry comes after its entity.
-    let late = Textures {
+    let late = stored(Textures {
         skin: Some("http://textures.minecraft.net/texture/late".into()),
-        ..npc.clone()
-    };
+        ..npc.textures.clone()
+    });
     listed.insert(8, late.clone());
     let mut entries = super::skin_entries(&players, &listed, &mut kept);
     entries.sort_by_key(|(u, _)| *u);

@@ -345,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn services_key_sets() {
+    fn services_key_sets_split_by_purpose() {
         // The 1024-bit test key of horizon-protocol's RSA tests, base64.
         let key = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCrAmB0+SRQqPcm84lbsRF2yo8GXzEAzUFDusT302dO3P+VtBoFJdI2WlScEG7GaFiBs5IXdCD9Mf9cFE/xG6JDEedRzSxrXRgXtq9mhqQ8ldYSQ2EwBeaUW2CTzZUiPOxeiFaCbanS7hsyM2KsHOvqs2WcvEUxmptUDdqBakeY/wIDAQAB";
         let answer = format!(

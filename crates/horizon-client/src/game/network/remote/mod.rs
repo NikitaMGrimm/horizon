@@ -489,7 +489,7 @@ pub(super) enum ServicesKeys {
 /// it came from, so its signature can be verified once the services'
 /// profile-property keys settle (`verified`): until then it is never
 /// counted signed.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct StoredTextures {
     pub(super) textures: horizon_client::skins::Textures,
     /// The property's `(value, signature)` as the server sent it, when the

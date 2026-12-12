@@ -24,11 +24,7 @@ pub enum Signature {
 /// decoded. No signature is unsigned; a signature no key vouches for —
 /// including while the keys are pending or missing, when the set is empty —
 /// is invalid, never signed on presence alone.
-pub fn verify_property(
-    value: &str,
-    signature: Option<&str>,
-    keys: &[RsaPublicKey],
-) -> Signature {
+pub fn verify_property(value: &str, signature: Option<&str>, keys: &[RsaPublicKey]) -> Signature {
     let Some(signature) = signature else {
         return Signature::Unsigned;
     };
@@ -89,7 +85,9 @@ fn parse_profile_property_keys(body: &[u8]) -> Vec<RsaPublicKey> {
         .iter()
         .map(|e| {
             let text = e.get("publicKey")?.as_str()?;
-            let der = base64::engine::general_purpose::STANDARD.decode(text).ok()?;
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .ok()?;
             RsaPublicKey::from_der(&der).ok()
         })
         .collect::<Option<Vec<_>>>()
@@ -787,8 +785,7 @@ fn prepare_head(profile: &serde_json::Value) -> HeadProfile {
 struct HeadProfiles {
     entries: std::collections::HashMap<serde_json::Value, std::sync::Arc<HeadProfile>>,
     nbt: std::collections::HashMap<horizon_core::nbt::Tag, std::sync::Arc<serde_json::Value>>,
-    resolved:
-        std::collections::HashMap<(String, Option<String>), std::sync::Arc<HeadProfile>>,
+    resolved: std::collections::HashMap<(String, Option<String>), std::sync::Arc<HeadProfile>>,
 }
 
 impl HeadProfiles {
@@ -2613,7 +2610,7 @@ mod tests {
                 .encode(key.sign(SignatureHash::Sha1, payload.as_bytes()).unwrap())
         };
         let valid = sign(&value);
-        let keys = [&key.public];
+        let keys = [key.public.clone()];
         assert_eq!(
             super::verify_property(&value, Some(&valid), &keys),
             super::Signature::Signed
@@ -2675,7 +2672,8 @@ mod tests {
             (valid.as_str(), Some(Some(super::skin_location("skin1")))),
             (forged.as_str(), None),
         ] {
-            let state = super::verify_property(&value, Some(signature), &[key.public.clone()]);
+            let state =
+                super::verify_property(&value, Some(signature), std::slice::from_ref(&key.public));
             let textures = super::unpack(&value, state, &super::TEXTURE_URIS);
             assert_eq!(
                 super::lookup(&textures, true, |_, _| super::Download::Ready),
