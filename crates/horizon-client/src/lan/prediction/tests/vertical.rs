@@ -15,6 +15,11 @@ const KIT: (f32, f32) = (28.0, 0.3);
 /// The z of the wall [`Scene::Wall`] puts across the room.
 const WALL: i32 = 30;
 
+/// The z of the wall [`Scene::Ladder`]'s ladders are on, and the z the ceiling of
+/// [`Scene::Ceiling`] ends at.
+const LADDER: i32 = 12;
+const CEILING: i32 = 9;
+
 /// What the client lies in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Scene {
@@ -26,6 +31,10 @@ enum Scene {
     Water,
     /// The same of lava.
     Lava,
+    /// Ladders on a wall across the room at z [`LADDER`], eight high.
+    Ladder,
+    /// Water two deep on the floor, under a stone ceiling up to z [`CEILING`].
+    Ceiling,
 }
 
 fn world(f: &'static crate::test_fixtures::Vanilla, scene: Scene) -> crate::world::World {
@@ -53,6 +62,34 @@ fn world(f: &'static crate::test_fixtures::Vanilla, scene: Scene) -> crate::worl
                 for z in 9..46 {
                     for y in [FLOOR - 2, FLOOR - 1] {
                         world.set(x + ox, y, z + oz, fluid).unwrap();
+                    }
+                }
+            }
+        }
+        Scene::Ladder => {
+            for x in 1..46 {
+                for y in FLOOR..FLOOR + 8 {
+                    world
+                        .set(x + ox, y, LADDER + oz, state("minecraft:stone"))
+                        .unwrap();
+                    world
+                        .set(x + ox, y, LADDER - 1 + oz, state("minecraft:ladder"))
+                        .unwrap();
+                }
+            }
+        }
+        Scene::Ceiling => {
+            for x in 1..46 {
+                for z in 1..46 {
+                    for y in [FLOOR, FLOOR + 1] {
+                        world
+                            .set(x + ox, y, z + oz, state("minecraft:water"))
+                            .unwrap();
+                    }
+                    if z < CEILING {
+                        world
+                            .set(x + ox, FLOOR + 2, z + oz, state("minecraft:stone"))
+                            .unwrap();
                     }
                 }
             }
@@ -105,6 +142,24 @@ fn jesus<const G: bool>(t: Tick) -> Option<(Vec3, Option<bool>)> {
     })
 }
 
+/// Up the ladder, still on it sneaking for five seconds, and back off it, again and again.
+fn on_the_ladder(i: usize) -> u8 {
+    match i % 200 {
+        0..70 => FORWARD,
+        70..170 => SHIFT,
+        _ => BACKWARD,
+    }
+}
+
+/// Up against the ceiling for five seconds, out from under it, and back, again and again.
+fn under_the_ceiling(i: usize) -> u8 {
+    match i % 200 {
+        0..100 => JUMP,
+        100..150 => FORWARD | JUMP,
+        _ => BACKWARD | JUMP,
+    }
+}
+
 /// What a row must come to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Must {
@@ -121,11 +176,13 @@ struct Row {
     cheat: Cheat,
     scene: Scene,
     must: Must,
+    /// The keys on each tick, where they change.
+    script: Option<fn(usize) -> u8>,
 }
 
 fn rows() -> Vec<Row> {
     use Must::{End, Pass, Tell};
-    use Scene::{Floor, Lava, Wall, Water};
+    use Scene::{Ceiling, Floor, Ladder, Lava, Wall, Water};
     const F: u8 = 1;
     const FJ: u8 = 1 | 16;
     const FS: u8 = 1 | 64;
@@ -135,6 +192,11 @@ fn rows() -> Vec<Row> {
         cheat,
         scene,
         must,
+        script: None,
+    };
+    let scripted = |name, scene, script| Row {
+        script: Some(script),
+        ..row(name, Cheat::Told(0, fair), scene, Pass)
     };
     let told = Cheat::Told;
     vec![
@@ -212,6 +274,8 @@ fn rows() -> Vec<Row> {
         row("fair, swimming", told(FS, fair), Water, Pass),
         row("fair, swimming up", told(FSJ, fair), Water, Pass),
         row("fair, in lava", told(FSJ, fair), Lava, Pass),
+        scripted("fair, sneaking still on a ladder", Ladder, on_the_ladder),
+        scripted("fair, pinned under a ceiling", Ceiling, under_the_ceiling),
     ]
 }
 
@@ -244,6 +308,7 @@ fn measure(f: &'static crate::test_fixtures::Vanilla, row: &Row, ticks: usize) -
             let at = Vec3::new(rng.range(10.0, 36.0), f64::from(FLOOR), rng.range(4.0, 6.0));
             let mut flight = Flight::of(at, ticks, Some(row.cheat));
             flight.kick = Some(KIT);
+            flight.script = row.script;
             let flown = fly(&mut sim, &mut rng, &flight);
             sum.flights += 1;
             sum.gross += flown.gross;
@@ -380,9 +445,11 @@ fn only_the_checks_own_vertical_setback_keeps_the_runs() {
     );
 }
 
-/// The ticks a client said nothing after a move in the air count with the next hover candidate
+/// The ticks a client said nothing after a hover candidate in the air count with the next one
 /// that has a position, up to a vanilla client's reminder; after a move on the ground, none do,
-/// and a move that is no candidate spends them.
+/// and a move that is no candidate spends them. After an airborne move no rule judges (sneaking
+/// still on a ladder, pinned under a ceiling in water), none do either, and a turn that says the
+/// ground flag counts on the run itself, not as a silent tick.
 #[test]
 fn silent_ticks_after_a_move_in_the_air_count_with_the_next_hover() {
     let mut vertical = Vertical::default();
@@ -402,6 +469,15 @@ fn silent_ticks_after_a_move_in_the_air_count_with_the_next_hover() {
     silent(&mut vertical, 5);
     assert_eq!(vertical.silence(Some(true), true, false), 0);
     assert_eq!(vertical.silence(Some(true), true, true), 0);
+    // Still on a ladder: the move onto it is no candidate, and the miss on the way off it gets
+    // none of the silence.
+    vertical.silence(Some(true), true, false);
+    silent(&mut vertical, 15);
+    assert_eq!(vertical.silence(Some(true), true, true), 0);
+    silent(&mut vertical, 3);
+    assert_eq!(vertical.silence(Some(true), false, true), 0);
+    silent(&mut vertical, 3);
+    assert_eq!(vertical.silence(Some(true), true, true), 6);
 }
 
 #[test]
@@ -420,6 +496,7 @@ fn replay_keyframes_keep_the_vertical_runs() {
         vertical_gross: true,
         last_air: true,
         silent: 7,
+        last_candidate: true,
         covered: 3,
     };
     let mut encoded = window::codec::W::default();

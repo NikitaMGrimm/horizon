@@ -17,7 +17,12 @@
 //!   gross ticks one a second after that. A vanilla client in the air always falls, and with it
 //!   sends its position each tick: the ticks it said nothing after a move in the air are ticks it
 //!   held still in the air. A candidate with a position counts those before it (up to
-//!   [`SILENT_MOST`]) on the hover's run, and, once the run is gross, as gross ticks too.
+//!   [`SILENT_MOST`]) on the hover's run, and, once the run is gross, as gross ticks too, where
+//!   the move before the silence was a candidate as well: a held hover is bracketed by its
+//!   reminders, and a still state the rules don't judge (sneaking on a ladder, pinned under a
+//!   ceiling in water) lends its silence to no single miss of the replay's on the way out of it.
+//!   A tick without a position that still says the ground flag (a turn) is judged on the run
+//!   itself, so it is not silent.
 //! - The check's own setback: a setback for one of these runs starts the replay again at the
 //!   setback's point, which used to end the run too, so a client that went straight back to it
 //!   was given the whole run again each time, and some never reached the kick. The run is kept
@@ -96,6 +101,8 @@ pub struct Vertical {
     /// that said nothing else.
     pub(crate) last_air: bool,
     pub(crate) silent: u8,
+    /// The last move with a ground flag was a hover candidate.
+    pub(crate) last_candidate: bool,
     /// The silent ticks the tick being played counts ([`Vertical::silence`]).
     pub(crate) covered: u8,
 }
@@ -108,6 +115,7 @@ impl Vertical {
         w.bool(self.vertical_gross);
         w.bool(self.last_air);
         w.u8(self.silent);
+        w.bool(self.last_candidate);
         w.u8(self.covered);
     }
 
@@ -118,6 +126,7 @@ impl Vertical {
             vertical_gross: r.bool()?,
             last_air: r.bool()?,
             silent: r.u8()?,
+            last_candidate: r.bool()?,
             covered: r.u8()?,
         })
     }
@@ -162,15 +171,16 @@ impl Vertical {
     pub(super) fn silence(&mut self, said_air: Option<bool>, position: bool, hover: bool) -> u8 {
         self.covered = 0;
         if position {
-            if hover && self.last_air {
+            if hover && self.last_air && self.last_candidate {
                 self.covered = self.silent.min(SILENT_MOST);
             }
             self.silent = 0;
-        } else if self.last_air && said_air != Some(false) {
+        } else if self.last_air && said_air.is_none() {
             self.silent = self.silent.saturating_add(1);
         }
         if let Some(air) = said_air {
             self.last_air = air;
+            self.last_candidate = hover;
             if !air {
                 self.silent = 0;
             }
@@ -195,6 +205,7 @@ impl Vertical {
         self.fall_off = None;
         self.vertical_gross = false;
         (self.last_air, self.silent, self.covered) = (false, 0, 0);
+        self.last_candidate = false;
         if own {
             self.glide = self.glide.min(GLIDE_TICKS);
             hover.min(super::AIR_HOVER_TICKS)

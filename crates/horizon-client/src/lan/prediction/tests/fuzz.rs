@@ -672,6 +672,8 @@ pub(super) struct Flight {
     pub(super) told: Option<u8>,
     /// The blatant check's `kick` and `decay`, where they aren't [`live`]'s.
     pub(super) kick: Option<(f32, f32)>,
+    /// A cheat's keys on each tick, where they aren't its [`Cheat::Told`] ones throughout.
+    pub(super) script: Option<fn(usize) -> u8>,
     /// What the player has on it, on the client and on the server alike.
     kit: Kit,
 }
@@ -688,6 +690,7 @@ impl Flight {
             cheat,
             told: None,
             kick: None,
+            script: None,
             kit: Kit::default(),
         }
     }
@@ -704,6 +707,7 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
         cheat,
         told,
         kick,
+        script,
         kit,
     } = *flight;
     let fixture = sim.f;
@@ -1065,6 +1069,9 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
                 heading = 1.0;
             }
             pilot.yaw = if heading > 0.0 { 0.0 } else { 180.0 };
+            if let Some(script) = script {
+                pilot.keys = script(i);
+            }
         }
         let (input, yaw, pitch) = pilot.next(rng, i);
         (client.yaw, client.pitch) = (yaw, pitch);
@@ -1439,6 +1446,7 @@ fn an_honest_client_is_never_flagged_wherever_it_goes() {
                     cheat: None,
                     told: None,
                     kick: None,
+                    script: None,
                     kit,
                 };
                 let flown = fly(&mut sim, &mut rng, &flight);
@@ -1666,6 +1674,7 @@ fn a_lying_client_is_sent_back_then_kicked() {
                     cheat: Some(cheat),
                     told: None,
                     kick: None,
+                    script: None,
                     kit: Kit::default(),
                 };
                 let flown = fly(scene, &mut rng, &flight);
