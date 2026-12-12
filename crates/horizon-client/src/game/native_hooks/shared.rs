@@ -167,10 +167,12 @@ impl Game<'_> {
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
         self.screen = screen;
-        if leaving_mod_screen {
-            // The mod screen is removed: the menu detached for it at a
-            // server close drops with it. The hooks already ran, with
-            // the snapshot still serving their views.
+        if leaving_mod_screen || owner.is_some() {
+            // The mod screen is removed, or a new mod screen takes
+            // ownership (`ModScreen` replacing a shown one): the menu
+            // detached for the old screen at a server close drops with
+            // it, so the new screen cannot inherit it. The hooks already
+            // ran, with the snapshot still serving their views.
             self.mod_screen_detached_menu = None;
         }
         if screen == Screen::Playing {

@@ -276,23 +276,18 @@ impl Game<'_> {
     /// `screen_opening` veto kept it, or during that vetoed close itself);
     /// gameplay keeps treating the menu as closed, and the snapshot drops
     /// when the screen is removed.
-    fn detach_mod_screen_menu(&mut self) {
+    fn detached_snapshot(&self) -> Option<DetachedMenu> {
         if self.screen != Screen::Mod {
-            return;
+            return None;
         }
-        let Some(r) = self.remote.as_ref() else {
-            return;
-        };
-        let Some((container, menu)) = r.menu.as_ref() else {
-            return;
-        };
-        let detached = DetachedMenu {
+        let r = self.remote.as_ref()?;
+        let (container, menu) = r.menu.as_ref()?;
+        Some(DetachedMenu {
             container: *container,
             menu: menu.clone(),
             title: r.menu_title.clone(),
             title_snapshot: r.menu_title_snapshot.clone(),
-        };
-        self.mod_screen_detached_menu = Some(detached);
+        })
     }
     /// The detached menu a shown mod screen reads its identity and title
     /// from: only while `Screen::Mod` is showing and no live menu has
@@ -302,11 +297,12 @@ impl Game<'_> {
         if self.screen != Screen::Mod {
             return None;
         }
-        if self
+        // Only against this connection's cleared menu: no connection (left
+        // or not yet made) has no menu this snapshot could be served for.
+        if !self
             .remote
             .as_ref()
-            .and_then(|r| r.menu.as_ref())
-            .is_some()
+            .is_some_and(|r| r.menu.as_ref().is_none())
         {
             return None;
         }
@@ -324,10 +320,16 @@ impl Game<'_> {
     /// close as a Java mod's screen would; the HUD editor keeps its layout.
     pub(super) fn remote_client_side_close_container(&mut self) {
         // Before the close clears the menu: if a mod's screen is showing
-        // over it, detach its identity and title for that screen, whose
+        // over it, capture its identity and title for that screen, whose
         // reads must outlive the menu while it stays up.
-        self.detach_mod_screen_menu();
+        // `remote_close_local` drops any detached snapshot (a replacement
+        // or a non-detaching close must not resurrect it later), so the
+        // captured one is stored after it; a repeated close with no live
+        // menu left keeps the snapshot already detached.
+        let detached = self.detached_snapshot();
+        let prior = self.mod_screen_detached_menu.take();
         self.remote_close_local();
+        self.mod_screen_detached_menu = detached.or(prior);
         let before = self.screen;
         let overlay = self.screen_over_playing() || self.ui.chat_screen.is_some();
         if before == Screen::Playing && !overlay {
@@ -424,6 +426,10 @@ impl Game<'_> {
         // inventory moves the focus and closes the container in one press).
         self.pad_clear_focus();
         self.recipe_ui.reset_screen();
+        // Any menu detached for a shown mod screen is stale now: the
+        // server-close path stores its fresh capture after this, every
+        // other close or replacement leaves it dropped.
+        self.mod_screen_detached_menu = None;
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(None);
             r.menu_state_id = 0;
@@ -713,6 +719,9 @@ impl Game<'_> {
         // Clear any prior screen/container/station state without resetting the new mount menu.
         self.pad_clear_focus();
         self.recipe_ui.reset_screen();
+        // This path never calls `remote_close_local`, which drops a
+        // detached menu; the mount menu replaces any prior one.
+        self.mod_screen_detached_menu = None;
         self.station = None;
         self.book = None;
         self.mod_screen = None;

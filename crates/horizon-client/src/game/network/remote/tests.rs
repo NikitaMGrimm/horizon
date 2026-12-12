@@ -191,7 +191,9 @@ fn menu_title_snapshot_follows_packet_and_close_paths() {
 /// the frame's observed title) while gameplay treats the menu as closed
 /// and the screen's button and slot submits against it are refused. The
 /// snapshot drops when the screen is finally removed, by a later close
-/// or by a close nothing vetoes.
+/// or by a close nothing vetoes. A replacement menu opening over the kept
+/// screen drops it too (a later non-detaching close resurrects nothing),
+/// and with no connection it serves nothing.
 #[test]
 #[ignore = "daily"]
 fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits() {
@@ -299,6 +301,27 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
             assert!(!game.remote_button_click(0));
             assert!(!game.remote_menu_ops(&[(Some(0), 0, Input::Pickup)]));
             assert!(!game.remote_quick_move_unpredicted(0));
+
+            // Without a connection the snapshot serves nothing: a left
+            // server's menu is not this screen's to read.
+            let remote = game.remote.take();
+            assert!(game.detached_menu().is_none());
+            assert_eq!(game.screen_title(), None);
+            assert_eq!(game.remote_menu_type(), None);
+            game.remote = remote;
+            assert_eq!(game.screen_title().as_deref(), Some("Chest"));
+
+            // A new menu opening over the kept screen drops the old
+            // snapshot, so closing that menu by a non-detaching path
+            // resurrects nothing.
+            open_chest(game, "Second");
+            assert_eq!(game.screen, super::super::Screen::Mod);
+            assert!(game.mod_screen_detached_menu.is_none());
+            assert_eq!(game.screen_title().as_deref(), Some("Second"));
+            game.remote_close_container();
+            assert!(game.mod_screen_detached_menu.is_none());
+            assert_eq!(game.screen_title(), None);
+            assert_eq!(game.remote_menu_type(), None);
 
             // A later close removes the screen: the snapshot drops.
             *armed.lock().unwrap() = false;
