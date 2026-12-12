@@ -339,6 +339,9 @@ struct Shown {
     current: f64,
     remaining: f64,
     speed: f64,
+    /// `LinearInterpolationHandler(3)` (boats, minecarts): toward the newest position only, in 3
+    /// ticks, never falling behind it.
+    linear: bool,
 }
 
 impl Shown {
@@ -354,6 +357,11 @@ impl Shown {
     }
     /// `startInterpolating` with a stepped path.
     fn path(&mut self, steps: &[(f64, Vec3)]) {
+        if self.linear {
+            self.end = *steps.last().unwrap();
+            self.remaining = UPDATE_INTERVAL as f64;
+            return;
+        }
         if self.steps.is_empty() {
             self.last_step = (self.tick, self.pos);
             self.current = 1.0;
@@ -366,6 +374,15 @@ impl Shown {
     }
     /// `doInterpolate`, once a client tick, while there is something to play.
     fn tick(&mut self) {
+        if self.linear {
+            if self.remaining >= 1.0 {
+                let a = 1.0 / self.remaining;
+                self.tick += (self.end.0 - self.tick) * a;
+                self.pos = std::array::from_fn(|i| self.pos[i] + (self.end.1[i] - self.pos[i]) * a);
+                self.remaining -= 1.0;
+            }
+            return;
+        }
         if self.steps.is_empty() {
             return;
         }
@@ -418,7 +435,8 @@ struct Scenario {
     seed: u64,
     latency_ms: f64,
     motion: Motion,
-    /// The attacker rides a boat someone else steers: its client shows itself late too.
+    /// The attacker rides a boat or minecart it doesn't steer: its client plays it back
+    /// linearly, late too.
     passenger: bool,
     /// The reach the client attacks from.
     reach: f64,
@@ -547,7 +565,10 @@ fn play(s: &Scenario) -> Outcome {
                     } else {
                         feet
                     };
-                    let own = tracks.get(SELF).filter(|_| s.passenger);
+                    let own = tracks
+                        .get(SELF)
+                        .filter(|_| s.passenger)
+                        .map(|t| (t, state.lag.behind(seen)));
                     let pairs = tracks.get(TARGET).map_or_else(Vec::new, |t| {
                         pairs(w, t, own, &[feet], &eye_heights(1.62, 1.8), 0.3, 1.8)
                     });
@@ -707,7 +728,10 @@ fn play(s: &Scenario) -> Outcome {
                 Some(sh) => sh.path(&own_steps),
                 None => {
                     let (t, p) = *own_steps.last().unwrap();
-                    shown_self = Some(Shown::new(t, p));
+                    shown_self = Some(Shown {
+                        linear: true,
+                        ..Shown::new(t, p)
+                    });
                 }
             }
         }
@@ -960,19 +984,34 @@ fn reach_cheat_table() {
 }
 
 /// A driver's server seat is where its last server tick put it; a move since has carried the
-/// client's seat on with the vehicle.
+/// client's seat on with the vehicle, and turned it with the vehicle.
 #[test]
 fn a_driver_is_judged_from_its_seat_on_the_vehicles_last_move_too() {
-    let seat = Some(([10.0, 64.0, 0.0], [10.0, 64.8, 0.0]));
+    let seat = Some(Seat {
+        vehicle: [10.0, 64.0, 0.0],
+        yaw: 0.0,
+        feet: [10.0, 64.8, 0.0],
+    });
     assert_eq!(
-        driver_feet([10.0, 64.8, 0.0], seat, Some([13.5, 64.0, 0.0])),
+        driver_feet([10.0, 64.8, 0.0], seat, Some(([13.5, 64.0, 0.0], 0.0))),
         vec![[10.0, 64.8, 0.0], [13.5, 64.8, 0.0]]
     );
     assert_eq!(
-        driver_feet([10.0, 64.8, 0.0], seat, Some([10.0, 64.0, 0.0])),
+        driver_feet([10.0, 64.8, 0.0], seat, Some(([10.0, 64.0, 0.0], 0.0))),
         vec![[10.0, 64.8, 0.0]],
         "not moved since"
     );
+    // Half a block forward (+z at yaw 0); turned to face west (yaw 90, -x), then about.
+    let camel = Some(Seat {
+        vehicle: [0.0, 64.0, 0.0],
+        yaw: 0.0,
+        feet: [0.0, 65.0, 0.5],
+    });
+    let west = driver_feet([0.0, 65.0, 0.5], camel, Some(([0.0, 64.0, 0.0], 90.0)));
+    let about = driver_feet([0.0, 65.0, 0.5], camel, Some(([0.0, 64.0, 0.0], 180.0)));
+    let near = |a: Vec3, b: Vec3| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+    assert!(near(west[1], [-0.5, 65.0, 0.0]), "{west:?}");
+    assert!(near(about[1], [0.0, 65.0, -0.5]), "{about:?}");
 }
 
 /// On foot every eye goes with every box, at most one box for each of the window's runs; a
@@ -990,7 +1029,15 @@ fn a_long_window_is_judged_in_a_few_runs() {
     let foot = pairs((3, 80), &target, None, &[[0.0; 3]], &[1.62], 0.3, 1.8);
     assert_eq!(foot.len(), 1);
     assert!(foot[0].boxes.len() <= 8, "{}", foot[0].boxes.len());
-    let riding = pairs((3, 80), &target, Some(&own), &[[0.0; 3]], &[1.62], 0.3, 1.8);
+    let riding = pairs(
+        (3, 80),
+        &target,
+        Some((&own, 0)),
+        &[[0.0; 3]],
+        &[1.62],
+        0.3,
+        1.8,
+    );
     assert_eq!(riding.len(), 8);
     for p in &riding {
         // 30 blocks off to the side throughout: never nearer than that to its own run's boxes.
@@ -999,6 +1046,18 @@ fn a_long_window_is_judged_in_a_few_runs() {
         let (e, b) = (p.eyes[0][0], p.boxes[0].center()[0]);
         assert!((e - b).abs() < 6.0, "{e} {b}");
     }
+    // The target shown up to 20 ticks further behind: each run also goes with the two before it.
+    let lagged = pairs(
+        (3, 80),
+        &target,
+        Some((&own, 20)),
+        &[[0.0; 3]],
+        &[1.62],
+        0.3,
+        1.8,
+    );
+    let last = lagged.last().unwrap();
+    assert!(last.boxes[0].min[0] <= 0.5 * 58.0, "{:?}", last.boxes[0]);
 }
 
 /// Past the lines one attack may cost, with none clear, the sight is not judged.

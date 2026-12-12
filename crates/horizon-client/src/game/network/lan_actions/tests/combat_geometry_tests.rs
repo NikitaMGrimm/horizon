@@ -389,11 +389,16 @@ fn board(game: &mut Game<'_>, id: u32) {
 
 /// The driver's client moves its vehicle to `to`, heading +z.
 fn drive(game: &mut Game<'_>, to: [f64; 3]) {
+    drive_turned(game, to, 0.0);
+}
+
+/// The driver's client moves its vehicle to `to`, turned to `yaw`.
+fn drive_turned(game: &mut Game<'_>, to: [f64; 3], yaw: f32) {
     game.lan_guest_packet(
         1,
         S::MoveVehicle(play::MoveVehicleRequest {
             position: to,
-            yaw: 0.0,
+            yaw,
             pitch: 0.0,
             on_ground: true,
         }),
@@ -539,4 +544,98 @@ fn attacks_never_heard_of_are_dropped_at_a_setback_or_after_a_burst() {
     attack(&mut game, far);
     assert!(level(&game, &config, Check::Reach) >= config.reach.setback);
     assert!(game.combat_geometry_drops(1, 0, near), "at the setback");
+}
+
+/// A minecart rolling at 0.4 blocks a tick moves on the server, its rider's client showing it (and
+/// so its rider) a few ticks late: a hit at 3.0 on a pig behind it, from the seat three ticks
+/// back, is fine. The rider sits first, but drives nothing.
+#[test]
+fn a_minecart_rider_is_judged_from_where_its_client_shows_it() {
+    let mut resources = None;
+    let Some(mut game) = server_game(&mut resources) else {
+        return;
+    };
+    level_at_origin(&mut game);
+    assert!(game.run_command("summon minecraft:minecart 0.5 100 0.5"));
+    game.lan_assign_ids();
+    let cart = game.carts[0].id;
+    let _rx = join_guest(&mut game, [0.5, 100.0, 0.5]);
+    let config = anticheat(&mut game);
+    board(&mut game, cart);
+    let start = eyes(&game);
+    let step = 0.4;
+    // The eyes 3 steps before the 10th; the pig's near face 3.0 behind them (-z).
+    let shown = [start[0], start[1], start[2] + 7.0 * step];
+    let pig = summon(&mut game, [shown[0], shown[1] - 0.45, shown[2] - 3.0 - 0.45]);
+    let behind = Some((180.0, 0.0));
+    for _ in 0..10 {
+        game.guest_vehicle_tick(1);
+        tick_looking(&mut game, behind);
+    }
+    for k in 1..=10 {
+        let z = 0.5 + k as f64 * step;
+        game.carts
+            .update(0, |c| c.position = Vec3::new(0.5, 100.0, z));
+        if k == 10 {
+            attack(&mut game, pig);
+        }
+        game.guest_vehicle_tick(1);
+        tick_looking(&mut game, behind);
+    }
+    assert!(
+        (eyes(&game)[2] - (start[2] + 10.0 * step)).abs() < 1e-9,
+        "seated on the rolling cart"
+    );
+    assert_eq!(level(&game, &config, Check::Reach), 0.0);
+    assert_eq!(level(&game, &config, Check::Aim), 0.0);
+}
+
+/// A camel's driver sits half a block forward. Turned about in the move heard with the attack,
+/// the client sits half a block behind the camel's middle while the server's seat is still in
+/// front: a hit at 3.0 behind is judged from the turned seat.
+#[test]
+fn a_camel_driver_turned_about_is_judged_from_the_turned_seat() {
+    let mut resources = None;
+    let Some(mut game) = server_game(&mut resources) else {
+        return;
+    };
+    level_at_origin(&mut game);
+    assert!(game.run_command("summon minecraft:camel 8.5 100 8.5 {NoAI:1b,Tame:1b}"));
+    game.lan_assign_ids();
+    let c = game
+        .mobs
+        .iter()
+        .position(|m| &*m.kind.id == "minecraft:camel")
+        .unwrap();
+    game.mobs[c].extra.set_saddled(true);
+    game.mobs[c].rider = Some(horizon_client::mobs::equine::Rider {
+        client: true,
+        ..Default::default()
+    });
+    let camel = game.mobs[c].id;
+    let _rx = join_guest(&mut game, [8.5, 100.0, 8.5]);
+    let config = anticheat(&mut game);
+    board(&mut game, camel);
+    let at = [8.5, 100.0, 8.5];
+    drive(&mut game, at);
+    ride_tick(&mut game);
+    let front = eyes(&game);
+    assert!(front[2] > 8.5 + 0.4, "the driver sits forward: {front:?}");
+    // Turned about: the seat mirrored through the camel's middle.
+    let turned = [2.0 * 8.5 - front[0], front[1], 2.0 * 8.5 - front[2]];
+    let pig = summon(&mut game, [turned[0], turned[1] - 0.45, turned[2] - 3.0 - 0.45]);
+    for _ in 0..10 {
+        drive(&mut game, at);
+        ride_tick(&mut game);
+    }
+    drive_turned(&mut game, at, 180.0);
+    attack(&mut game, pig);
+    game.guest_vehicle_tick(1);
+    tick_looking(&mut game, Some((180.0, 0.0)));
+    let seated = eyes(&game);
+    assert!(
+        (0..3).all(|i| (seated[i] - turned[i]).abs() < 1e-6),
+        "the server seats it there too: {seated:?} {turned:?}"
+    );
+    assert_eq!(level(&game, &config, Check::Reach), 0.0);
 }

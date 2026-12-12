@@ -480,26 +480,33 @@ pub fn runs(window: (u64, u64)) -> Vec<(u64, u64)> {
 /// - An attacker on foot or driving its vehicle picked from where the server has its feet, one of
 ///   `feet` (its own moves come before its attack): every eye against every box.
 /// - A passenger's client shows its vehicle late, as it shows the target, from the same stream:
-///   its own boxes `passenger` over each run of the window go with the target's over that run.
+///   its own boxes `passenger.0` over each run of the window go with the target's over that run.
+///   A vehicle is played back linearly (boats, minecarts) and never falls behind its newest
+///   position, where a player or a mob is played back stepped and falls up to `passenger.1` ticks
+///   behind after a burst: a run goes with the target's runs that many ticks before it too.
 ///
 /// Players are `half` wide and `height` tall, their eyes `heights` over their feet. Empty when the
 /// target has no box over the window.
 pub fn pairs(
     window: (u64, u64),
     target: &Track,
-    passenger: Option<&Track>,
+    passenger: Option<(&Track, u64)>,
     feet: &[Vec3],
     heights: &[f64],
     half: f64,
     height: f64,
 ) -> Vec<Pair> {
     let runs = runs(window);
-    if let Some(own) = passenger.filter(|t| !t.grown(window.0, window.1).is_empty()) {
+    if let Some((own, behind)) = passenger.filter(|(t, _)| !t.grown(window.0, window.1).is_empty())
+    {
+        let len = runs.first().map_or(1, |&(a, b)| b - a + 1);
+        let back = behind.div_ceil(len) as usize;
         return runs
             .iter()
-            .map(|&(a, b)| Pair {
+            .enumerate()
+            .map(|(j, &(a, b))| Pair {
                 eyes: corner_eyes(&own.hull(a, b + 1), heights, half, height),
-                boxes: target.hull(a, b + 1),
+                boxes: target.hull(runs[j.saturating_sub(back)].0, b + 1),
             })
             .filter(|p| !p.eyes.is_empty() && !p.boxes.is_empty())
             .collect();
@@ -543,15 +550,38 @@ fn dedup(points: &mut Vec<Vec3>) {
     });
 }
 
+/// Where a rider sat on its vehicle at the end of a server tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seat {
+    /// The vehicle's position and yaw.
+    pub vehicle: Vec3,
+    pub yaw: f32,
+    /// The rider's feet.
+    pub feet: Vec3,
+}
+
 /// Where a driver's client picked from. The server seats its rider in its own tick, while the
 /// client sits on the vehicle where its last move put it: a move heard in the same tick as the
-/// attack has moved the vehicle but not yet the server's seat. So `feet`, and the feet `seat` had
-/// on the vehicle (where the vehicle and the feet were at the end of the last server tick) moved
-/// as far as the vehicle has since, to `vehicle`.
-pub fn driver_feet(feet: Vec3, seat: Option<(Vec3, Vec3)>, vehicle: Option<Vec3>) -> Vec<Vec3> {
+/// attack has moved and turned the vehicle but not yet the server's seat. So `feet`, and the feet
+/// `seat` had on the vehicle carried to where the vehicle is now, `vehicle` (its position and
+/// yaw): moved with it, and turned about it with its yaw (`getPassengerAttachmentPoint` turns
+/// the seat with the vehicle's yaw: a camel's driver sits half a block forward).
+pub fn driver_feet(feet: Vec3, seat: Option<Seat>, vehicle: Option<(Vec3, f32)>) -> Vec<Vec3> {
     let mut out = vec![feet];
-    if let (Some((was, seated)), Some(now)) = (seat, vehicle) {
-        let moved: Vec3 = std::array::from_fn(|i| seated[i] + (now[i] - was[i]));
+    if let (Some(seat), Some((now, yaw))) = (seat, vehicle) {
+        let off: Vec3 = std::array::from_fn(|i| seat.feet[i] - seat.vehicle[i]);
+        let turn = f64::from(yaw - seat.yaw).to_radians();
+        let (sin, cos) = turn.sin_cos();
+        let off = if turn == 0.0 {
+            off
+        } else {
+            [
+                off[0] * cos - off[2] * sin,
+                off[1],
+                off[2] * cos + off[0] * sin,
+            ]
+        };
+        let moved: Vec3 = std::array::from_fn(|i| now[i] + off[i]);
         if moved != feet {
             out.push(moved);
         }
@@ -835,6 +865,8 @@ pub struct Heard {
 /// Attacks held at most, waiting for their tick's end or for the game: a client catching up sends
 /// at most 10 ticks' at once (`Minecraft.runTick`), one attack each.
 const HELD: usize = 40;
+/// Server ticks a vehicle's move makes its rider a driver for ([`State::drives`]).
+const DROVE_KEPT: u64 = 20;
 /// Server ticks after it was heard an attack the game never judged is dropped.
 const STALE: u64 = 40;
 /// Server ticks an attack range is held after it shrank: the client hears of a smaller one (a game
@@ -854,9 +886,12 @@ pub struct State {
     range: Option<(f64, u64)>,
     /// The server tick an attack last went unheld: more than [`HELD`] at once.
     overflowed: Option<u64>,
-    /// Where its vehicle and its feet were as the server last seated it, at the end of a server
-    /// tick ([`driver_feet`]).
-    pub seat: Option<(Vec3, Vec3)>,
+    /// Where it sat on its vehicle as the server last seated it ([`driver_feet`]).
+    pub seat: Option<Seat>,
+    /// The vehicle the server last took a move of its client's for, and the server tick: only a
+    /// client that moves its vehicle drives it (a minecart's rider, a pig's without its stick, a
+    /// boat's second seat are passengers).
+    pub drove: Option<(u32, u64)>,
 }
 
 impl State {
@@ -909,6 +944,14 @@ impl State {
             .iter()
             .find(|h| h.target == target && h.judged.is_none())
             .map(|h| h.window)
+    }
+
+    /// Whether it drives `vehicle` at server tick `now`: the server took a move of its client's
+    /// for it lately. A driver's client sends one every tick before its attack, in the same
+    /// stream; 20 ticks leave room for a stall between the two.
+    pub fn drives(&self, vehicle: u32, now: u64) -> bool {
+        self.drove
+            .is_some_and(|(v, at)| v == vehicle && at + DROVE_KEPT >= now)
     }
 
     /// Whether an attack went unheld lately, at server tick `now`: the game then has attacks the

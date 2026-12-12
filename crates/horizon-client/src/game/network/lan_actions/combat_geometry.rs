@@ -24,16 +24,57 @@ fn full_block(shape: &horizon_core::geometry::VoxelShape) -> bool {
 }
 
 impl Game<'_> {
-    /// Where the vehicle `id` a guest rides is: a mob, a boat or a minecart.
-    fn ridden_position(&self, id: u32) -> Option<[f64; 3]> {
-        let p = self
+    /// Where the vehicle `id` a guest rides is, and its yaw: a mob, a boat or a minecart.
+    fn ridden(&self, id: u32) -> Option<([f64; 3], f32)> {
+        let (p, yaw) = self
             .mobs
             .iter()
             .find(|m| m.id == id)
-            .map(|m| m.position)
-            .or_else(|| self.boats.iter().find(|b| b.id == id).map(|b| b.position))
-            .or_else(|| self.carts.iter().find(|c| c.id == id).map(|c| c.position))?;
-        Some([p.x, p.y, p.z])
+            .map(|m| (m.position, m.yaw))
+            .or_else(|| {
+                self.boats
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| (b.position, b.yaw))
+            })
+            .or_else(|| {
+                self.carts
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| (c.position, c.yaw))
+            })?;
+        Some(([p.x, p.y, p.z], yaw))
+    }
+
+    /// After handleMoveVehicle: when the server took guest `conn`'s move of its vehicle (the
+    /// vehicle is where the move put it), the guest drives it.
+    pub(super) fn combat_geometry_drove(&mut self, conn: u32, p: &play::MoveVehicleRequest) {
+        let Some(host) = self.lan.as_ref() else {
+            return;
+        };
+        if !host.hub.geometry_runs() {
+            return;
+        }
+        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+            return;
+        };
+        let Some(vehicle) = host.hub.guests[gi].vehicle else {
+            return;
+        };
+        let [x, y, z] = p.position;
+        let to = [
+            x.clamp(-3.0E7, 3.0E7),
+            y.clamp(-2.0E7, 2.0E7),
+            z.clamp(-3.0E7, 3.0E7),
+        ];
+        if self.ridden(vehicle).is_some_and(|(at, _)| at == to)
+            && let Some(host) = self.lan.as_mut()
+        {
+            let tick = host.hub.ticks;
+            host.hub
+                .guests
+                .update(gi, |g| g.anticheat.geometry.drove = Some((vehicle, tick)));
+        }
     }
 
     /// The end of a server tick, before its ping: the boxes of the players here, of the mobs and
@@ -82,13 +123,17 @@ impl Game<'_> {
                 (c.id as i32, b)
             })
             .collect();
-        let seats: Vec<Option<([f64; 3], [f64; 3])>> = hub
+        let seats: Vec<Option<geo::Seat>> = hub
             .guests
             .iter()
             .map(|g| {
                 g.vehicle
-                    .and_then(|v| self.ridden_position(v))
-                    .map(|at| (at, g.position))
+                    .and_then(|v| self.ridden(v))
+                    .map(|(vehicle, yaw)| geo::Seat {
+                        vehicle,
+                        yaw,
+                        feet: g.position,
+                    })
             })
             .collect();
         if let Some(host) = self.lan.as_mut() {
@@ -111,9 +156,10 @@ impl Game<'_> {
         if !host.hub.geometry_runs() {
             return false;
         }
-        let vehicle = host.hub.guests[gi].vehicle;
-        let drives = vehicle.is_some_and(|v| self.guest_controls_vehicle(conn, v));
-        let vehicle_at = vehicle.and_then(|v| self.ridden_position(v));
+        let g = &host.hub.guests[gi];
+        let vehicle = g.vehicle;
+        let drives = vehicle.is_some_and(|v| g.anticheat.geometry.drives(v, host.hub.ticks));
+        let vehicle_at = vehicle.and_then(|v| self.ridden(v));
         let Some(host) = self.lan.as_mut() else {
             return false;
         };
@@ -138,8 +184,10 @@ impl Game<'_> {
         } else {
             vec![g.position]
         };
-        // A passenger's client shows its vehicle as the server sent it, a few ticks late.
-        let passenger = (vehicle.is_some() && !drives).then_some(g.entity_id);
+        // A passenger's client shows its vehicle as the server sent it, a few ticks late, and the
+        // target up to its lag behind that.
+        let behind = g.anticheat.geometry.lag.behind(g.record.as_deref().and_then(|r| r.seen()));
+        let passenger = (vehicle.is_some() && !drives).then_some((g.entity_id, behind));
         let pairs = if judged {
             host.hub
                 .geometry_pairs(id, window, passenger, &feet, &heights, half, height)

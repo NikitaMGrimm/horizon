@@ -78,14 +78,14 @@ impl Hub {
     }
 
     /// The eyes and boxes for an attack on `target` over `window` (`combat_geometry::pairs`):
-    /// from `feet`, or for a passenger from the boxes of its own entity `passenger`. Empty when the
-    /// target has none recorded then.
+    /// from `feet`, or for a passenger from the boxes of its own entity `passenger.0`, its client up
+    /// to `passenger.1` ticks behind. Empty when the target has none recorded then.
     #[allow(clippy::too_many_arguments)]
     pub fn geometry_pairs(
         &self,
         target: i32,
         window: (u64, u64),
-        passenger: Option<i32>,
+        passenger: Option<(i32, u64)>,
         feet: &[[f64; 3]],
         heights: &[f64],
         half: f64,
@@ -97,7 +97,7 @@ impl Hub {
         let Some(track) = tracks.get(target) else {
             return Vec::new();
         };
-        let own = passenger.and_then(|id| tracks.get(id));
+        let own = passenger.and_then(|(id, behind)| tracks.get(id).map(|t| (t, behind)));
         geo::pairs(window, track, own, feet, heights, half, height)
     }
 
