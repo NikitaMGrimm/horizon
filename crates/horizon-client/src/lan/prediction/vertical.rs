@@ -149,8 +149,10 @@ impl Vertical {
         body: &PlayerMotion,
         exempted: bool,
     ) -> bool {
+        // An excused tick brackets no silence, even one that was a hover candidate.
         if exempted {
             self.silent = 0;
+            self.last_candidate = false;
         }
         let Some(said_air) = said_air else {
             return false;

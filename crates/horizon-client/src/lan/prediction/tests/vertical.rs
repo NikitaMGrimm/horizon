@@ -563,6 +563,23 @@ fn silent_ticks_after_a_move_in_the_air_count_with_the_next_hover() {
     assert_eq!(vertical.silence(Some(true), true, true), 6);
 }
 
+/// A hover candidate that the tick then excuses (an effect that ends, a push the replay can't
+/// play) brackets no silence: the silent ticks after it don't count with the next candidate.
+#[test]
+fn an_excused_candidate_brackets_no_silence() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let body = PlayerMotion::new(&f.motion, Vec3::new(20.5, 70.0, 20.5)).unwrap();
+    let mut vertical = Vertical::default();
+    vertical.silence(Some(true), true, true);
+    vertical.glide(&falling(0.1), Some(true), &body, true);
+    for _ in 0..15 {
+        vertical.silence(None, false, false);
+    }
+    assert_eq!(vertical.silence(Some(true), true, true), 0);
+}
+
 #[test]
 fn replay_keyframes_keep_the_vertical_runs() {
     let Some(fixture) = crate::test_fixtures::vanilla() else {
