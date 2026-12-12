@@ -8,3 +8,4 @@ horizon-client game::lan_actions::interaction::honest_dig_tests::digs_at_the_cli
 horizon-client game::lan_actions::interaction::honest_dig_tests::leaves_taken_by_shears_in_one_hit_are_not_flagged lib daily resources
 horizon-client game::lan_actions::interaction::honest_dig_tests::digs_at_each_haste_and_efficiency_level_are_never_flagged lib daily resources
 horizon-client game::lan_actions::interaction::honest_dig_tests::digs_at_the_old_speed_right_after_a_tool_switch_are_never_flagged lib daily resources
+horizon-client game::lan_actions::interaction::honest_dig_tests::digs_at_the_old_speed_through_a_stall_after_a_tool_switch_are_never_flagged lib daily resources

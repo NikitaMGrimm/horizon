@@ -218,3 +218,51 @@ fn digs_at_the_old_speed_right_after_a_tool_switch_are_never_flagged() {
     dig_for(&mut game, "stone", 1, &mut sequence);
     assert!(level(&game) >= 1.0, "fast break {}", level(&game));
 }
+
+/// One server tick with the guest's client tick: the game ticks the guest, the client's tick ends
+/// and, unless its downstream stalls, it answers the tick's ping.
+fn server_tick(game: &mut Game<'_>, answers: bool) {
+    game.tick_guests();
+    let hub = &mut game.lan.as_mut().unwrap().hub;
+    hub.client_tick_end(CONN);
+    if answers {
+        let id = hub.ticks as i32;
+        hub.anticheat_pong(0, id);
+    }
+    hub.ticks += 1;
+}
+
+/// A switch from an Efficiency V diamond pickaxe to a plain one, then a second in which the
+/// client hears nothing (a downstream stall) while its ticks still arrive: it mines at the old
+/// speed all along, and its two-tick stone digs are clean however long its ping was before. Two
+/// ticks after it answers the ping sent after the switch, the same digs flag.
+#[test]
+#[ignore = "daily"]
+fn digs_at_the_old_speed_through_a_stall_after_a_tool_switch_are_never_flagged() {
+    let mut resources = None;
+    let mut game = miner(&mut resources);
+    assert!(game.lan.as_ref().unwrap().hub.recording());
+    assert!(game.run_command("item replace entity WorldGuest hotbar.0 with diamond_pickaxe"));
+    assert!(game.run_command("enchant WorldGuest minecraft:efficiency 5"));
+    assert!(game.run_command("item replace entity WorldGuest hotbar.1 with diamond_pickaxe"));
+    let carry = |slot| Serverbound::SetCarriedItem(SetCarriedItem { slot });
+    game.lan_guest_packet(CONN, carry(0));
+    for _ in 0..3 {
+        server_tick(&mut game, true);
+    }
+    game.lan_guest_packet(CONN, carry(1));
+    for _ in 0..20 {
+        server_tick(&mut game, false);
+    }
+    let mut sequence = 0;
+    for _ in 0..3 {
+        dig_for(&mut game, "stone", 1, &mut sequence);
+    }
+    assert_eq!(level(&game), 0.0, "stalled");
+    // The stall ends: every ping is answered.
+    for _ in 0..2 {
+        server_tick(&mut game, true);
+    }
+    dig_for(&mut game, "stone", 1, &mut sequence);
+    assert!(level(&game) >= 1.0, "fast break {}", level(&game));
+}

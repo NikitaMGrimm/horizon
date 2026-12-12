@@ -113,22 +113,42 @@ pub fn speed_window(ping_ms: i32) -> u64 {
     (u64::try_from(ping_ms).unwrap_or(0).div_ceil(50) + 6).min(SPEED_WINDOW)
 }
 
-/// The speed inputs a player had over the last [`SPEED_WINDOW`] client ticks.
+/// The most server ticks the speeds before a change are kept while the client hasn't answered
+/// a ping sent after it.
+pub const PONG_CAP: u64 = 200;
+
+/// How long the speeds a player had before a change still count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Heard {
+    /// Until the client answered the ping of the server tick the change was noted in, or a later
+    /// one (each tick's ping goes out after that tick's packets, the attribute and effect updates
+    /// among them), at most [`PONG_CAP`] server ticks: `answered` is the highest server tick
+    /// whose ping the player answered, `now` the server tick now.
+    Answered { answered: u64, now: u64 },
+    /// Without pings: for that many client ticks ([`speed_window`]).
+    Window(u64),
+}
+
+/// The speed inputs a player had lately, each with when it was first seen.
 #[derive(Clone, Debug, Default)]
 pub struct SpeedMemory {
-    /// Each input set, with the client tick (in the game's order) it was first seen at.
-    held: Vec<(u64, Speeds)>,
+    /// Each input set, with the client tick (in the game's order) and the server tick it was
+    /// first seen at.
+    held: Vec<(u64, u64, Speeds)>,
 }
 
 impl SpeedMemory {
-    /// The inputs at the end of client tick `tick`.
-    pub fn note(&mut self, tick: u64, speeds: Speeds) {
-        if self.held.last().is_some_and(|&(_, last)| last == speeds) {
+    /// The inputs at the end of client tick `tick`, heard in server tick `server_tick`.
+    pub fn note(&mut self, tick: u64, server_tick: u64, speeds: Speeds) {
+        if self.held.last().is_some_and(|&(_, _, last)| last == speeds) {
             return;
         }
-        self.held.push((tick, speeds));
-        // A set is kept while the one after it began within the window.
-        while self.held.len() > 1 && self.held[1].0 + SPEED_WINDOW < tick {
+        self.held.push((tick, server_tick, speeds));
+        // A set is kept while the one after it began within either limit.
+        while self.held.len() > 1
+            && self.held[1].0 + SPEED_WINDOW < tick
+            && self.held[1].1 + PONG_CAP < server_tick
+        {
             self.held.remove(0);
         }
         if self.held.len() > 64 {
@@ -136,18 +156,23 @@ impl SpeedMemory {
         }
     }
 
-    /// The largest of each input held within `window` client ticks before client tick `now`.
-    pub fn best(&self, now: u64, window: u64) -> Option<Speeds> {
+    /// The largest of each input that still counts at client tick `now`: the one held now, and
+    /// each one before a change its client may not have had yet (`heard`).
+    pub fn best(&self, now: u64, heard: Heard) -> Option<Speeds> {
         let mut best: Option<Speeds> = None;
-        for (k, &(_, speeds)) in self.held.iter().enumerate() {
-            if self
+        for (k, &(_, _, speeds)) in self.held.iter().enumerate() {
+            let gone = self
                 .held
                 .get(k + 1)
-                .is_some_and(|&(ended, _)| ended + window < now)
-            {
-                continue;
+                .is_some_and(|&(tick, server_tick, _)| match heard {
+                    Heard::Answered { answered, now } => {
+                        answered >= server_tick || server_tick + PONG_CAP < now
+                    }
+                    Heard::Window(window) => tick + window < now,
+                });
+            if !gone {
+                best = Some(best.map_or(speeds, |b| b.max(speeds)));
             }
-            best = Some(best.map_or(speeds, |b| b.max(speeds)));
         }
         best
     }
@@ -216,6 +241,8 @@ pub struct Actions {
     pub fast_digs: u32,
     /// The mining speed inputs of the last client ticks, for `fast_break`.
     pub speeds: SpeedMemory,
+    /// The highest server tick whose ping the client answered.
+    pub answered: Option<u64>,
     /// The sight verdicts on the STARTs of the client tick the game is at.
     pub dug: Verdicts,
     /// Looks to judge at the end of the tick: the eyes' feet, the eye height the server has, and
@@ -523,12 +550,12 @@ mod tests {
         };
         let mut memory = SpeedMemory::default();
         for t in 0..10 {
-            memory.note(t, fast);
+            memory.note(t, t, fast);
         }
         for t in 10..60 {
-            memory.note(t, slow);
+            memory.note(t, t, slow);
             let expected = if t <= 10 + SPEED_WINDOW { 26.0 } else { 0.0 };
-            let best = memory.best(t, SPEED_WINDOW).unwrap();
+            let best = memory.best(t, Heard::Window(SPEED_WINDOW)).unwrap();
             assert_eq!(best.efficiency, expected, "tick {t}");
         }
     }
@@ -552,14 +579,43 @@ mod tests {
         assert_eq!(speed_window(5000), SPEED_WINDOW);
         let mut memory = SpeedMemory::default();
         let mut lowest = f64::INFINITY;
+        let heard = Heard::Window(window);
         for t in 0..400 {
-            memory.note(t, if t % 39 == 0 { fast } else { slow });
-            lowest = lowest.min(memory.best(t, window).unwrap().efficiency);
+            memory.note(t, t, if t % 39 == 0 { fast } else { slow });
+            lowest = lowest.min(memory.best(t, heard).unwrap().efficiency);
             if t % 39 > 9 {
-                assert_eq!(memory.best(t, window).unwrap().efficiency, 0.0, "tick {t}");
+                assert_eq!(memory.best(t, heard).unwrap().efficiency, 0.0, "tick {t}");
             }
         }
         assert_eq!(lowest, 0.0);
+    }
+
+    /// With pings, the speeds before a change count until the client answers a ping sent after
+    /// it, however long that takes, at most 200 server ticks.
+    #[test]
+    fn a_speed_counts_until_the_ping_after_its_change_is_answered() {
+        let fast = Speeds {
+            efficiency: 26.0,
+            break_speed: 1.0,
+            haste: 1.0,
+        };
+        let slow = Speeds {
+            efficiency: 0.0,
+            break_speed: 1.0,
+            haste: 1.0,
+        };
+        let mut memory = SpeedMemory::default();
+        memory.note(0, 100, fast);
+        // The switch, noted in server tick 110; the client then hears nothing for a second.
+        memory.note(10, 110, slow);
+        let efficiency = |answered, now| {
+            let heard = Heard::Answered { answered, now };
+            memory.best(now - 100, heard).unwrap().efficiency
+        };
+        assert_eq!(efficiency(109, 130), 26.0);
+        assert_eq!(efficiency(109, 310), 26.0);
+        assert_eq!(efficiency(110, 131), 0.0);
+        assert_eq!(efficiency(109, 311), 0.0);
     }
 
     #[test]

@@ -175,9 +175,21 @@ impl Hub {
         let g = &self.guests[i];
         let now = self.ticks;
         let registry = binding.registry();
+        // The changes of this tick not sent yet (other players', pistons', falling blocks'): the
+        // client hasn't heard of them either.
+        let fresh: crate::fast_hash::FxHashSet<(i32, i32, i32)> = blocks
+            .block_log
+            .iter()
+            .flatten()
+            .chain(&blocks.block_log_held)
+            .copied()
+            .collect();
+        let unsent = |c: [i32; 3]| {
+            fresh.contains(&(c[0], c[1], c[2])) || blocks.bulk_log.contains(&(c[0] >> 4, c[2] >> 4))
+        };
         // Only changes the game made count: a dig or use the server refused changed nothing.
         let solid = |c: [i32; 3]| {
-            if ac.world.changed(c, now) || !blocks.loaded(c[0], c[2]) {
+            if ac.world.changed(c, now) || unsent(c) || !blocks.loaded(c[0], c[2]) {
                 return false;
             }
             let state = blocks.block(c[0], c[1], c[2]);
@@ -622,15 +634,24 @@ impl Hub {
         }
     }
 
-    /// The largest mining speed inputs `conn` had over its last round trip of client ticks, for
-    /// `fast_break`.
+    /// The largest mining speed inputs `conn` had that its client may still mine at, for
+    /// `fast_break`: the ones before a change until it answered the ping that followed the
+    /// change, or, without the prediction's pings, for its round trip of client ticks.
     pub fn anticheat_speed_floor(&self, conn: u32) -> Option<world::Speeds> {
         let g = self.guests.iter().find(|g| g.conn == conn)?;
-        let window = world::speed_window(g.latency.load(std::sync::atomic::Ordering::Relaxed));
+        let heard = match g.anticheat.world.answered {
+            Some(answered) if self.recording() => world::Heard::Answered {
+                answered,
+                now: self.ticks,
+            },
+            _ => world::Heard::Window(world::speed_window(
+                g.latency.load(std::sync::atomic::Ordering::Relaxed),
+            )),
+        };
         g.anticheat
             .world
             .speeds
-            .best(g.anticheat.world.game_ticks, window)
+            .best(g.anticheat.world.game_ticks, heard)
     }
 
     /// The game is starting guest `conn`'s dig of block `pos` (a START it accepted, on a block):
@@ -657,15 +678,19 @@ impl Hub {
             return (events, false);
         }
         let tick = g.anticheat.world.game_ticks;
-        if let Some(refused) = g.anticheat.world.dug.verdict(tick, pos) {
+        // A client that sends no tick ends stays in one tick: its verdicts aren't kept.
+        let ticking = self.world_ticking(i);
+        if ticking && let Some(refused) = g.anticheat.world.dug.verdict(tick, pos) {
             return (events, refused);
         }
         let eye = self.world_eye(i, blocks);
         let points = world::block_points(pos).collect();
         let level = (blocks, collision);
         let refused = self.world_sight(i, Check::Dig, eye, pos, (level, points), &mut events);
-        self.guests
-            .update(i, |g| g.anticheat.world.dug.judge(tick, pos, refused));
+        if ticking {
+            self.guests
+                .update(i, |g| g.anticheat.world.dug.judge(tick, pos, refused));
+        }
         (events, refused)
     }
 

@@ -708,6 +708,67 @@ fn an_older_clients_digs_without_tick_ends_are_not_one_tick() {
     assert_eq!(level(&old, Check::Dig), 0.0);
 }
 
+/// A client from before 1.21.2 stays in one client tick: a verdict on a block isn't kept for
+/// it, so a block seen clearly once is judged again once walls stand before it.
+#[test]
+fn an_older_clients_verdicts_are_not_kept() {
+    let mut old = player();
+    old.guests.update(0, |g| {
+        g.sender.older_client = Some(horizon_protocol::adapter::ServerVersion::V1_21_1);
+    });
+    let target = [4, 65, 0];
+    send(&mut old, vec![aim(target), dig(0, target)], &[]);
+    assert_eq!(level(&old, Check::Dig), 0.0);
+    let mut walls = vec![target];
+    for x in 2..=3 {
+        for y in 60..72 {
+            for z in -4..=4 {
+                walls.push([x, y, z]);
+            }
+        }
+    }
+    send(&mut old, vec![dig(0, target)], &walls);
+    assert!(level(&old, Check::Dig) > 0.0);
+}
+
+/// Solid blocks another change put up earlier in this server tick and not sent yet: the client
+/// doesn't have them, so they hide nothing. Sent ones do.
+#[test]
+fn blocks_changed_this_tick_and_not_sent_are_not_walls() {
+    let target = [4, 65, 0];
+    let (registry, table) = air_and_stone();
+    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
+    let refused = |fresh: bool| {
+        let mut hub = player();
+        let mut world = World::new(BlockStateId(0), 0);
+        for x in -2..=1 {
+            for z in -2..=1 {
+                world
+                    .chunks
+                    .insert((x, z), Arc::new(crate::chunk::Chunk::empty(x, z)));
+            }
+        }
+        let mut walls = Vec::new();
+        for x in 2..=3 {
+            for y in 60..72 {
+                for z in -4..=4 {
+                    walls.push((x, y, z));
+                }
+            }
+        }
+        for &(x, y, z) in walls.iter().chain([&(4, 65, 0)]) {
+            world.set(x, y, z, STONE).unwrap();
+        }
+        world.block_log = fresh.then_some(walls);
+        let conn = hub.guests[0].conn;
+        hub.anticheat_dig_sight(conn, target, &world, Some(&collision))
+            .1
+    };
+    assert!(!refused(true));
+    assert!(refused(false));
+}
+
 /// Fast break: the client's STOP right after START, a fifth of the way through stone with a
 /// diamond pickaxe, is refused; after its five ticks it isn't.
 #[test]

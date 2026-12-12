@@ -5022,6 +5022,7 @@ impl Hub {
         let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
             return;
         };
+        let server_tick = self.ticks;
         self.guests.update(i, |g| {
             g.anticheat.world.game_ticks += 1;
             // The mining speed inputs as the server has them now, for `fast_break`'s best speed.
@@ -5033,7 +5034,7 @@ impl Hub {
                 haste: g.effects.haste_mining_factor(),
             };
             let tick = g.anticheat.world.game_ticks;
-            g.anticheat.world.speeds.note(tick, speeds);
+            g.anticheat.world.speeds.note(tick, server_tick, speeds);
             if !g.movement_this_tick {
                 g.known_movement = [0.0; 3];
             }
