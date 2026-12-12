@@ -205,7 +205,12 @@ impl Clock {
         self.since_flag_ms = (self.since_flag_ms + ms).min(1000.0);
         if self.pending > 0.0 && self.since_flag_ms >= 1000.0 {
             self.since_flag_ms = 0.0;
-            return Some(std::mem::take(&mut self.pending));
+            // At most what one flag can weigh: the rest waits for the next second, so a backlog
+            // heard at once weighs as much as the same surplus heard bit by bit.
+            let most = f64::from(CLOCK_MOST_WEIGHT) * CLOCK_UNIT_MS;
+            let surplus = self.pending.min(most);
+            self.pending -= surplus;
+            return Some(surplus);
         }
         None
     }
@@ -320,7 +325,8 @@ pub(crate) mod sim {
             .collect()
     }
 
-    /// [`run`] heard by a [`super::Clock`]: each flag's time and surplus.
+    /// [`run`] heard by a [`super::Clock`]: each flag's time and surplus, those after the run's end
+    /// included.
     pub fn counted(m: Model<'_>) -> Vec<(f64, f64)> {
         let mut clock = super::Clock::default();
         let (mut previous, mut flags) = (0.0, Vec::new());
@@ -336,6 +342,11 @@ pub(crate) mod sim {
                     Heard::TickEnd => clock.tick_end(start, 20.0),
                 }
             }
+        }
+        // What is still waiting is flagged in the seconds after (a flag weighs at most so much).
+        while let Some(surplus) = clock.elapse(1000.0) {
+            previous += 1000.0;
+            flags.push((previous, surplus));
         }
         flags
     }

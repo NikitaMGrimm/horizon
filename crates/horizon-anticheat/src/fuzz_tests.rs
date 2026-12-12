@@ -537,3 +537,28 @@ fn a_sped_up_client_is_kicked_within_seconds_to_minutes() {
         }
     }
 }
+
+/// A client twice as fast that answers no pings and holds its packets for 25 s at a time: each
+/// batch's surplus weighs over the seconds after it, and it is kicked within 40 s.
+#[test]
+fn a_withholding_client_sending_long_batches_is_kicked() {
+    use crate::timer::sim::{Model, counted};
+    let config = Config::default();
+    let flags = counted(Model {
+        seconds: 120.0,
+        down: &mut |_| 80.0,
+        up: &mut |t: f64| (t / 25_000.0).floor() * 25_000.0 + 25_000.0 - t + 80.0,
+        speed: &mut |_| 2.0,
+        frame: &mut |_| 1000.0 / 60.0,
+        work: &mut |_| 5.0,
+        catch_up: u32::MAX,
+        answer: f64::INFINITY,
+    });
+    let mut player = Player::default();
+    let kicked = flags.into_iter().find_map(|(at, surplus)| {
+        let weight = crate::timer::Clock::weight(surplus);
+        let verdict = player.flag(&config, Check::Timer, weight, (at / 50.0) as u64);
+        verdict.kick.then_some(at / 1000.0)
+    });
+    assert!(kicked.is_some_and(|s| s <= 40.0), "kicked at {kicked:?} s");
+}
