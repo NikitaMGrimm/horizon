@@ -501,13 +501,31 @@ pub fn pairs(
     {
         let len = runs.first().map_or(1, |&(a, b)| b - a + 1);
         let back = behind.div_ceil(len) as usize;
-        return runs
+        // Each of the target's runs a box of its own, so a curving target's box doesn't fill in
+        // beside its path; past the lines one attack may cost, a run's in one box.
+        let mut out: Vec<(usize, Pair)> = runs
             .iter()
             .enumerate()
-            .map(|(j, &(a, b))| Pair {
-                eyes: corner_eyes(&own.hull(a, b + 1), heights, half, height),
-                boxes: target.hull(runs[j.saturating_sub(back)].0, b + 1),
+            .map(|(j, &(a, b))| {
+                let boxes = (j.saturating_sub(back)..=j)
+                    .flat_map(|r| target.hull(runs[r].0, runs[r].1 + 1))
+                    .collect();
+                let eyes = corner_eyes(&own.hull(a, b + 1), heights, half, height);
+                (j, Pair { eyes, boxes })
             })
+            .collect();
+        let lines: usize = out
+            .iter()
+            .map(|(_, p)| p.eyes.len() * p.boxes.len() * SAMPLE_POINTS)
+            .sum();
+        if lines > MAX_LINES {
+            for (j, p) in &mut out {
+                p.boxes = target.hull(runs[j.saturating_sub(back)].0, runs[*j].1 + 1);
+            }
+        }
+        return out
+            .into_iter()
+            .map(|(_, p)| p)
             .filter(|p| !p.eyes.is_empty() && !p.boxes.is_empty())
             .collect();
     }
@@ -892,6 +910,8 @@ pub struct State {
     /// client that moves its vehicle drives it (a minecart's rider, a pig's without its stick, a
     /// boat's second seat are passengers).
     pub drove: Option<(u32, u64)>,
+    /// The vehicle it was last seen on ([`State::rides`]).
+    riding: Option<u32>,
 }
 
 impl State {
@@ -944,6 +964,15 @@ impl State {
             .iter()
             .find(|h| h.target == target && h.judged.is_none())
             .map(|h| h.window)
+    }
+
+    /// It is on `vehicle` (or on none): a mount or a dismount since it was last seen forgets the
+    /// moves it made, so it drives its vehicle only after a move on it.
+    pub fn rides(&mut self, vehicle: Option<u32>) {
+        if vehicle != self.riding {
+            self.riding = vehicle;
+            self.drove = None;
+        }
     }
 
     /// Whether it drives `vehicle` at server tick `now`: the server took a move of its client's

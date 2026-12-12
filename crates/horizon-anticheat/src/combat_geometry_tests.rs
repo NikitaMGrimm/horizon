@@ -1100,3 +1100,53 @@ fn attacks_past_those_held_are_known_of() {
     assert!(s.overflowed(5));
     assert!(!s.overflowed(5 + STALE + 1));
 }
+
+/// A rider drives once the server took its move; off and on again (or onto another vehicle), it
+/// drives only after a move there.
+#[test]
+fn a_mount_or_a_dismount_forgets_the_moves_made() {
+    let mut s = State::default();
+    s.rides(Some(5));
+    s.drove = Some((5, 100));
+    assert!(s.drives(5, 110));
+    s.rides(Some(5));
+    assert!(s.drives(5, 110), "still on it");
+    s.rides(None);
+    s.rides(Some(5));
+    assert!(!s.drives(5, 110), "back on it, no move since");
+    assert!(!s.drives(5, 100 + DROVE_KEPT + 1));
+}
+
+/// A target strafing round a passenger at sprint speed (0.28 a tick on a circle of radius `r`
+/// about `centre`), shown up to 20 ticks behind: each of the target's runs keeps a box of its own,
+/// so no box fills in the inside of the curve.
+#[test]
+fn a_curving_target_keeps_a_box_for_each_run() {
+    let judged = |r: f64, centre: [f64; 2]| {
+        let mut target = Track::default();
+        let mut own = Track::default();
+        for t in 0..=140u64 {
+            let a = (t as f64 - 100.0) * 0.28 / r;
+            let at = [centre[0] + r * a.cos(), 64.0, centre[1] + r * a.sin()];
+            target.record(t, player_box(at, 0.6, 1.8));
+            own.record(t, player_box([0.0, 64.0, 0.0], 0.6, 1.8));
+        }
+        let p = pairs(
+            (100, 129),
+            &target,
+            Some((&own, 20)),
+            &[],
+            &[1.62],
+            0.3,
+            1.8,
+        );
+        reach_pairs(&p)
+    };
+    // Never nearer than 3.78 to the eyes over the window: flagged (one box over the whole curve
+    // came within 0.01).
+    let far = judged(4.0, [0.75, 0.5]);
+    assert!((3.5..=3.78).contains(&far), "{far}");
+    // Within 3.0 all along: fine.
+    let near = judged(3.3, [0.0, 0.0]);
+    assert!(near <= 3.0, "{near}");
+}

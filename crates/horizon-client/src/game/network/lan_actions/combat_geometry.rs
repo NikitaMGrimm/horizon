@@ -61,6 +61,11 @@ impl Game<'_> {
         let Some(vehicle) = host.hub.guests[gi].vehicle else {
             return;
         };
+        if let Some(host) = self.lan.as_mut() {
+            host.hub
+                .guests
+                .update(gi, |g| g.anticheat.geometry.rides(Some(vehicle)));
+        }
         let [x, y, z] = p.position;
         let to = [
             x.clamp(-3.0E7, 3.0E7),
@@ -138,9 +143,10 @@ impl Game<'_> {
             .collect();
         if let Some(host) = self.lan.as_mut() {
             for (i, seat) in seats.into_iter().enumerate() {
-                host.hub
-                    .guests
-                    .update(i, |g| g.anticheat.geometry.seat = seat);
+                host.hub.guests.update(i, |g| {
+                    g.anticheat.geometry.rides(g.vehicle);
+                    g.anticheat.geometry.seat = seat;
+                });
             }
             host.hub
                 .geometry_record(players.into_iter().chain(mobs).chain(crystals));
@@ -156,13 +162,16 @@ impl Game<'_> {
         if !host.hub.geometry_runs() {
             return false;
         }
-        let g = &host.hub.guests[gi];
-        let vehicle = g.vehicle;
-        let drives = vehicle.is_some_and(|v| g.anticheat.geometry.drives(v, host.hub.ticks));
+        let vehicle = host.hub.guests[gi].vehicle;
         let vehicle_at = vehicle.and_then(|v| self.ridden(v));
         let Some(host) = self.lan.as_mut() else {
             return false;
         };
+        let tick = host.hub.ticks;
+        let drives = host.hub.guests.update(gi, |g| {
+            g.anticheat.geometry.rides(vehicle);
+            vehicle.is_some_and(|v| g.anticheat.geometry.drives(v, tick))
+        });
         let Some(window) = host.hub.geometry_window(conn, id) else {
             return host.hub.geometry_drops_unheard(conn);
         };
