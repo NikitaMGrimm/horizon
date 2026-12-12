@@ -8,8 +8,8 @@
 //!   never far off on any one tick, and is counted here for every tick it keeps it up.
 //! - **Push**: a push the server sent (ClientboundSetEntityMotionPacket, an explosion's knockback)
 //!   that the client's next tick took less than [`TAKEN`] of, along the push.
-//! - **Step**: a tick on the ground that climbed more than vanilla's step (0.6 blocks) above where
-//!   the replay ended.
+//! - **Step**: a tick on the ground, with no push, that climbed more than vanilla's step (0.6
+//!   blocks) above where the replay ended.
 //! - **Unsent**: more than [`UNSENT_TICKS`] client ticks without a position. Vanilla's client sends
 //!   one at least every 20 ticks (`LocalPlayer.sendPosition`'s reminder), standing still or not: a
 //!   client that holds its moves back to send them later (a blink) goes longer.
@@ -228,7 +228,12 @@ impl Replay {
                 out.worst = Some(*played);
             }
         }
-        if played.state & Played::GROUND != 0 && client[1] > STEP && played.off[1] > 0.4 {
+        // A push this tick (a wind charge under the feet) may lift it more than a step.
+        if push.is_none()
+            && played.state & Played::GROUND != 0
+            && client[1] > STEP
+            && played.off[1] > 0.4
+        {
             out.steps += 1;
             out.worst = Some(*played);
         }
