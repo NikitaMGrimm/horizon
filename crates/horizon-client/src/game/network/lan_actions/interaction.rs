@@ -937,12 +937,20 @@ impl Game<'_> {
             return Err(ActionRefused::Protected);
         }
         let mut refused = None;
+        // `awaitingPositionFromClient == null`: while a teleport waits for the client's accept,
+        // nothing is used, and the player is told the build limit as for a block outside the
+        // border.
+        let awaiting = self
+            .lan
+            .as_ref()
+            .is_some_and(|host| host.hub.guests[gi].awaiting_teleport.is_some());
         if self.under_spawn_protection(gi, hit.pos) {
             self.spawn_protection_message(conn, hit.pos);
             refused = Some(ActionRefused::Protected);
-        } else if self
-            .border
-            .contains(f64::from(hit.pos[0]), f64::from(hit.pos[2]))
+        } else if !awaiting
+            && self
+                .border
+                .contains(f64::from(hit.pos[0]), f64::from(hit.pos[2]))
         {
             if spectator && self.spectator_use_portal(conn, gi, hit.pos) {
                 return Ok(true);
@@ -1455,6 +1463,10 @@ fn provenance_menu_inputs(
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/world_parity_tests.rs"]
+mod world_parity_tests;
 
 #[cfg(test)]
 mod provenance_tests {
@@ -2135,7 +2147,9 @@ mod display_provenance_tests {
         let entity = game.world.block_entities.get(&(pos[0], pos[1], pos[2]));
         let stacks = entity.map(|entity| entity.contents()).unwrap_or_default();
         let shown = stacks.iter();
-        shown.map(|stack| (stack.count, stack.stack_id.raw())).collect()
+        shown
+            .map(|stack| (stack.count, stack.stack_id.raw()))
+            .collect()
     }
 
     /// An operator's command to the ledger, which the hub hears of at once.
@@ -2149,11 +2163,21 @@ mod display_provenance_tests {
     }
 
     fn hold(game: &mut Game<'_>, sink: &Arc<dyn Sink>, id: u64) {
-        ask(game, sink, Query::Quarantine(StackId::from_raw(id)), "held.");
+        ask(
+            game,
+            sink,
+            Query::Quarantine(StackId::from_raw(id)),
+            "held.",
+        );
     }
 
     fn release(game: &mut Game<'_>, sink: &Arc<dyn Sink>, id: u64) {
-        ask(game, sink, Query::Release(StackId::from_raw(id)), "released.");
+        ask(
+            game,
+            sink,
+            Query::Release(StackId::from_raw(id)),
+            "released.",
+        );
     }
 
     /// A packet of guest 12.
@@ -2179,13 +2203,19 @@ mod display_provenance_tests {
             interact(game, stand, 1.0);
             assert_eq!(hand(game), Some((2, diamonds)));
             let one = shown(&game.armor_stands[0].equipment[0]);
-            assert!(matches!(one, Some((1, id)) if id != 0 && id != diamonds), "{one:x?}");
+            assert!(
+                matches!(one, Some((1, id)) if id != 0 && id != diamonds),
+                "{one:x?}"
+            );
             let emeralds = take(game, Some(ItemStack::new("minecraft:emerald", 2)));
             assert_ne!(emeralds, 0);
             interact(game, frame, 0.5);
             assert_eq!(hand(game), Some((1, emeralds)));
             let one = shown(&game.item_frames[0].item);
-            assert!(matches!(one, Some((1, id)) if id != 0 && id != emeralds), "{one:x?}");
+            assert!(
+                matches!(one, Some((1, id)) if id != 0 && id != emeralds),
+                "{one:x?}"
+            );
 
             // A whole stack takes its ID along.
             let ingot = take(game, Some(ItemStack::new("minecraft:netherite_ingot", 1)));
@@ -2250,7 +2280,11 @@ mod display_provenance_tests {
                 }),
             );
             assert_eq!(hand(game), None);
-            assert!(game.dropped.iter().any(|item| item.stack.stack_id.raw() == ingot));
+            assert!(
+                game.dropped
+                    .iter()
+                    .any(|item| item.stack.stack_id.raw() == ingot)
+            );
         });
     }
 
@@ -2356,10 +2390,12 @@ mod display_provenance_tests {
             use_on(game, LECTERN, TOP);
             let host = game.lan.as_ref().unwrap();
             let container = host.play[&12].lectern.as_ref().unwrap().window;
-            let take_book = || S::ContainerButtonClick(play::ContainerButtonClick {
-                container,
-                button: 3,
-            });
+            let take_book = || {
+                S::ContainerButtonClick(play::ContainerButtonClick {
+                    container,
+                    button: 3,
+                })
+            };
             packet(game, take_book());
             assert_eq!(inside(game, LECTERN), [(1, book)]);
             packet(
@@ -2383,12 +2419,15 @@ mod display_provenance_tests {
             // A powered shelf swaps its slots with the last three of the hotbar.
             let sixth = |game: &Game<'_>| {
                 let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
-                guest.inventory[6].as_ref().map(|stack| stack.stack_id.raw())
+                guest.inventory[6]
+                    .as_ref()
+                    .map(|stack| stack.stack_id.raw())
             };
             take(game, None);
             let hub = &mut game.lan.as_mut().unwrap().hub;
             let totem = Some(ItemStack::new("minecraft:totem_of_undying", 1));
-            hub.update_guest(12, |guest| guest.inventory[6] = totem).unwrap();
+            hub.update_guest(12, |guest| guest.inventory[6] = totem)
+                .unwrap();
             let index = game.guest_index(12).unwrap();
             game.observe_finished_guest(index);
             let totem = sixth(game).unwrap();
@@ -2400,10 +2439,16 @@ mod display_provenance_tests {
             assert_eq!((sixth(game), inside(game, POWERED_SHELF)), shelved);
             release(game, sink, totem);
             use_on(game, POWERED_SHELF, FRONT);
-            assert_eq!((sixth(game), inside(game, POWERED_SHELF)), (Some(totem), vec![]));
+            assert_eq!(
+                (sixth(game), inside(game, POWERED_SHELF)),
+                (Some(totem), vec![])
+            );
             hold(game, sink, totem);
             use_on(game, POWERED_SHELF, FRONT);
-            assert_eq!((sixth(game), inside(game, POWERED_SHELF)), (Some(totem), vec![]));
+            assert_eq!(
+                (sixth(game), inside(game, POWERED_SHELF)),
+                (Some(totem), vec![])
+            );
             release(game, sink, totem);
         });
     }
@@ -2464,7 +2509,10 @@ mod display_provenance_tests {
             let ground: Vec<u64> = (game.dropped.iter())
                 .map(|item| item.stack.stack_id.raw())
                 .collect();
-            assert!(ground.contains(&emerald) && ground.contains(&disc), "{ground:x?}");
+            assert!(
+                ground.contains(&emerald) && ground.contains(&disc),
+                "{ground:x?}"
+            );
         });
     }
 
@@ -2499,7 +2547,10 @@ mod display_provenance_tests {
             assert!(alerts.is_empty(), "{alerts:#?}");
             let shown = game.armor_stands[0].equipment[0].as_ref();
             assert_eq!(shown.map(|stack| stack.stack_id.raw()), Some(pickaxe));
-            assert_eq!(game.dropped.iter().next().unwrap().stack.stack_id.raw(), sword);
+            assert_eq!(
+                game.dropped.iter().next().unwrap().stack.stack_id.raw(),
+                sword
+            );
         });
     }
 
@@ -2557,7 +2608,10 @@ mod display_provenance_tests {
             let disc = take(game, Some(ItemStack::new("minecraft:music_disc_13", 1)));
             hold(game, sink, disc);
             use_on(game, JUKEBOX, TOP);
-            assert_eq!((hand(game), inside(game, JUKEBOX)), (Some((1, disc)), vec![]));
+            assert_eq!(
+                (hand(game), inside(game, JUKEBOX)),
+                (Some((1, disc)), vec![])
+            );
             release(game, sink, disc);
 
             for (item, pos) in [

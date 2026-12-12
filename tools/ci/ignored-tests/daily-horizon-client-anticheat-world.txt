@@ -1,0 +1,3 @@
+# Vanilla's refusals of a guest's block use while a teleport waits for its accept, and of an inventory
+# click while another window is open (anticheat world lane): each boots a server with prepared resources.
+horizon-client game::lan_actions::interaction::world_parity_tests::a_use_on_a_block_waits_for_the_teleports_accept lib daily resources
