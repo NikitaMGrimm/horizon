@@ -807,6 +807,12 @@ impl Game<'_> {
                 }
             }
             S::ContainerClick(p) => {
+                // handleContainerClick: a click on a window other than the player's
+                // `containerMenu` does nothing, so one on the inventory (0) while another
+                // window is open is dropped.
+                if p.container == 0 && !self.guest_open_windows(conn).is_empty() {
+                    return;
+                }
                 // The mods' veto precedes every implementation of the click.
                 if self.lan_container_click_vetoed(conn, &p) {
                     return;

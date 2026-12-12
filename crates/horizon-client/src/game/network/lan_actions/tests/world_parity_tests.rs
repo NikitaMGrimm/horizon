@@ -1,13 +1,16 @@
-//! Vanilla's server-side refusal of a guest's block use:
+//! Vanilla's server-side refusals of a guest's block use and inventory click:
 //! `ServerGamePacketListenerImpl.handleUseItemOn` uses nothing while a teleport waits for the
-//! client's accept (`awaitingPositionFromClient`).
+//! client's accept (`awaitingPositionFromClient`), and `handleContainerClick` takes a click only
+//! on the window of the player's `containerMenu`, so one on the inventory (0) while a chest is
+//! open does nothing.
 use super::*;
 use horizon_client::chunk::Chunk;
+use horizon_client::lan::menu::Slots;
 use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
 use horizon_core::position::ChunkPos;
 use horizon_protocol::packets::{
     configuration::ClientInformation,
-    play::{Serverbound, UseItemOn},
+    play::{ContainerClick, Serverbound, UseItemOn},
 };
 use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -15,6 +18,7 @@ const CONN: u32 = 2;
 /// The stone the guest stands on, the stone beside it it builds on, and the cell above that.
 const BESIDE: [i32; 3] = [9, 199, 8];
 const PLACED: [i32; 3] = [9, 200, 8];
+const CHEST: (i32, i32, i32) = (9, 200, 9);
 
 /// A dedicated server with one guest (`CONN`) standing on a stone floor, holding stone.
 fn guest_server(resources: &mut Option<Arc<crate::game::Resources>>) -> Game<'_> {
@@ -123,4 +127,47 @@ fn a_use_on_a_block_waits_for_the_teleports_accept() {
     awaiting(&mut game, false);
     game.lan_guest_packet(CONN, build_on_top(2));
     assert_eq!(state(&game, PLACED), stone, "accepted, the same use places");
+}
+
+fn click_slot(container: i32, slot: i16) -> Serverbound {
+    Serverbound::ContainerClick(ContainerClick {
+        container,
+        state: 0,
+        slot,
+        button: 0,
+        input: 0,
+        changed: Vec::new(),
+        carried: None,
+    })
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_inventory_click_with_a_chest_open_does_nothing() {
+    let mut resources = None;
+    let mut game = guest_server(&mut resources);
+    assert!(game.run_command("setblock 9 200 9 chest"));
+    let diamonds = || Some(ItemStack::new("minecraft:diamond", 5));
+    let host = game.lan.as_mut().unwrap();
+    host.hub.guests.update(0, |g| g.inventory[9] = diamonds());
+    host.hub.open_container(
+        CONN,
+        "minecraft:generic_9x3",
+        horizon_core::nbt::Tag::String("chest".into()),
+        CHEST,
+        Slots::Block(CHEST),
+        vec![None; 27],
+        None,
+    );
+    assert!(host.hub.guests[0].menu.is_some());
+    let guest = |game: &Game<'_>| {
+        let g = &game.lan.as_ref().unwrap().hub.guests[0];
+        (g.inventory[9].clone(), g.carried.clone())
+    };
+    // Slot 9 of the inventory's window: its first slot above the hotbar.
+    game.lan_guest_packet(CONN, click_slot(0, 9));
+    assert_eq!(guest(&game), (diamonds(), None), "the chest's window is open");
+    game.guest_close_all(CONN);
+    game.lan_guest_packet(CONN, click_slot(0, 9));
+    assert_eq!(guest(&game), (None, diamonds()), "with it closed, the click picks up");
 }
