@@ -332,6 +332,70 @@ fn honest_fights_never_flag_or_log_combat() {
     assert!(attacks > 0 && falling > 0 && blocks > 0 && drags > 0);
 }
 
+/// A person flicking between a mob in front and a player running past behind them, aiming where
+/// their client draws the player: a ping late, three ticks of its catch-up and the ticks' phases
+/// more, at the edge of its box that trails. Never off the look, however fast the player runs.
+#[test]
+fn a_flick_onto_a_running_player_drawn_late_never_flags() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    for speed in [0.28f64, 0.4] {
+        for lag in [0u64, 3, 6] {
+            let mut world = scene(f, Yard::Bare, &mut Rng::new(0));
+            let start = Vec3::new(20.5, f64::from(FLOOR), 20.5);
+            let mut bench = Bench::new(f, &mut world, start);
+            bench.hub.set_anticheat(recording());
+            bench.hub.guests.update(0, |g| {
+                g.record
+                    .get_or_insert_default()
+                    .teleported([start.x, start.y, start.z], false);
+            });
+            let (x, y, z) = (start.x, start.y, start.z);
+            bench.entities = vec![mob(7, [x, y, z + 2.5], [0.0; 3])];
+            add_player(&mut bench, 2, 40, [x - 3.0, y, z - 3.0]);
+            let mut runner = ([x - 3.0, y, z - 3.0], speed);
+            let mut drawn = std::collections::VecDeque::from([runner.0]);
+            for tick in 0..200u64 {
+                let now = bench.hub.ticks;
+                // Where the client draws the runner: a ping, three ticks of catch-up and two
+                // ticks of phase behind where the server has it.
+                let late = drawn[drawn.len().saturating_sub(1 + lag as usize + 5)];
+                let behind = tick % 2 == 1;
+                let yaw = if behind {
+                    let p = bench.client.position;
+                    // The trailing edge of its box.
+                    let edge = late[0] - 0.3 * runner.1.signum();
+                    (-(edge - p.x)).atan2(late[2] - p.z).to_degrees() as f32
+                } else {
+                    0.0
+                };
+                let (mut packets, _) = bench.step(0, yaw, Claim::Honest, tick);
+                let target = if behind { 40 } else { 7 };
+                packets.splice(1..1, [attack(target), swing()]);
+                if let Some(S::Pong(p)) = packets.iter_mut().find(|p| matches!(p, S::Pong(_))) {
+                    p.id = now.saturating_sub(lag) as u32 as i32;
+                }
+                bench.serve(packets);
+                // The runner sprints along behind the player, turning at either end.
+                if (runner.0[0] - x).abs() > 3.0 {
+                    runner.1 = -runner.1;
+                }
+                runner.0[0] += runner.1;
+                let (at, v) = (runner.0, runner.1);
+                bench.hub.guests.update(1, |g| {
+                    g.position = at;
+                    g.known_movement = [v, 0.0, 0.0];
+                });
+                drawn.push_back(at);
+                bench.replay();
+                let row = format!("speed {speed}, ping {lag}, tick {tick}");
+                assert_eq!(bench.level(Check::Combat), 0.0, "{row}");
+            }
+        }
+    }
+}
+
 /// Knockback that lifts the player (a hit from a mob or from a player, ClientboundSetEntityMotion),
 /// then an attack on the way down: a fall the server's push made, which the replay plays, or takes
 /// from the client where it was excused (a push next to another entity). Never a fake crit.
