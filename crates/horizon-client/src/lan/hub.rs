@@ -4731,19 +4731,13 @@ impl Hub {
                 // hit) before the game checks their reach and state.
                 S::Attack(p) => {
                     if !self.anticheat_attack(i, p.id, events) {
-                        // Player.attack slows the attacking client itself only where the
-                        // target's hurtClient lets the hit through (another player, mostly)
-                        // and with extra knockback, which a client's own attributes give only
-                        // a sprinting hit (attack_strength::attacker_slows_after_hit).
-                        let player = self.guests.iter().any(|o| o.entity_id == p.id);
-                        self.guests.update_nameless(i, |g| {
-                            if player
-                                && g.client_sprinting
-                                && let Some(record) = g.record.as_mut()
-                            {
-                                record.attacked();
-                            }
-                        });
+                        if self.attack_slows_attacker(i, p.id) {
+                            self.guests.update_nameless(i, |g| {
+                                if let Some(record) = g.record.as_mut() {
+                                    record.attacked();
+                                }
+                            });
+                        }
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
                     }

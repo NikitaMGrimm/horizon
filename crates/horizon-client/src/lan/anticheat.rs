@@ -421,13 +421,24 @@ impl Hub {
         let stalled =
             self.ticks < ac.stalled_until || ac.last_tick.is_some_and(|t| t.elapsed() > STALL);
         let now = clock_ms(Instant::now());
-        let ahead = self.guests.update(i, |g| {
+        let (ahead, unanswered) = self.guests.update(i, |g| {
             g.anticheat.clock.tick_end(now, rate);
-            g.anticheat
+            let ahead = g
+                .anticheat
                 .timer
                 .tick_end(rate, config)
-                .filter(|_| !stalled && g.anticheat.timer.take_flag_window())
+                .filter(|_| !stalled && g.anticheat.timer.take_flag_window());
+            (ahead, g.anticheat.clock.unanswered())
         });
+        if let Some(ticks) = unanswered
+            && let Some(ac) = self.anticheat.as_deref_mut()
+            && self.guests[i].left_reason.is_empty()
+        {
+            let name = &self.guests[i].name;
+            ac.write_log(&format!(
+                "{name} sent {ticks} tick ends with no ping answered in time; log only"
+            ));
+        }
         // The balance only logs, once in 10 seconds: a stall's backlog takes it there as well.
         if let Some(ahead) = ahead
             && let Some(ac) = self.anticheat.as_deref_mut()
@@ -484,6 +495,37 @@ impl Hub {
                 .guests
                 .update(i, |g| g.anticheat.vl(&ac.config, Check::Combat, self.ticks))
                 >= setback
+    }
+
+    /// Whether guest `i`'s attack on entity `target`, which the hub passed on, slows the attacking
+    /// client itself (`Player.attack`, `causeExtraKnockback`'s 0.6 across): only where the target's
+    /// hurtClient lets the hit through, another player (in its level and within reach and some
+    /// slack, or the server ignores the hit), and with knockback: a sprinting hit, or a weapon
+    /// with Knockback or `attack_knockback` (which vanilla's client doesn't count, but one may).
+    pub(super) fn attack_slows_attacker(&self, i: usize, target: i32) -> bool {
+        /// `entity_interaction_range` (3) and the hub's slack, between the two players' feet.
+        const REACH: f64 = 7.0;
+        let me = &self.guests[i];
+        let near = self.guests.iter().any(|o| {
+            let d = std::array::from_fn::<f64, 3, _>(|k| o.position[k] - me.position[k]);
+            o.entity_id == target
+                && o.conn != me.conn
+                && o.dimension == me.dimension
+                && d.iter().map(|d| d * d).sum::<f64>() <= REACH * REACH
+        });
+        let weapon = me
+            .inventory
+            .get(me.selected)
+            .and_then(Option::as_ref)
+            .is_some_and(|s| {
+                s.enchantments()
+                    .iter()
+                    .any(|(e, _)| &**e == "minecraft:knockback")
+                    || s.default_attribute_modifiers_or(&[])
+                        .iter()
+                        .any(|r| r.attribute == "minecraft:attack_knockback" && r.amount > 0.0)
+            });
+        near && (me.client_sprinting || weapon)
     }
 
     /// ServerboundPunchPacket: the arm swung, for `combat`.

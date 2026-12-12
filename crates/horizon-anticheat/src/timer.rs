@@ -21,6 +21,8 @@ pub const CLOCK_STALE_MS: f64 = 10_000.0;
 /// A wait between two tick ends heard at least this long is a silence (a stall, a frozen
 /// frame): its backlog is the client's time, not saved up.
 const CLOCK_GAP_MS: f64 = 1_000.0;
+/// Tick ends heard with no ping answered before [`Clock::unanswered`] says so: 10 s of them.
+pub const CLOCK_UNANSWERED: u32 = 200;
 /// The most silence kept: the keep-alive drops a client silent for 30 s.
 const CLOCK_MOST_SILENCE_MS: f64 = 30_000.0;
 /// Tick ends after a tick-rate change during which [`Clock`] starts again at each: the ticks still
@@ -97,9 +99,9 @@ impl Balance {
 /// counted, once (the spent time goes back to the clock).
 ///
 /// A client that answers no pings, or answers them too late for the server to match, is held to
-/// [`CLOCK_STALE_MS`] behind the clock instead, plus the silences it had (no tick end heard for
-/// [`CLOCK_GAP_MS`]), which run down as its tick ends come again: a stall's backlog arrives at
-/// once, and is the client's time. It starts that far behind at its first tick end, so a backlog
+/// [`CLOCK_STALE_MS`] behind the clock instead, plus its latest silence (no tick end heard for
+/// [`CLOCK_GAP_MS`]), which runs down as time goes by: a stall's backlog arrives at once, and is
+/// the client's time. It starts that far behind at its first tick end, so a backlog
 /// from before it was heard counts nothing.
 #[derive(Clone, Debug)]
 pub struct Clock {
@@ -111,8 +113,10 @@ pub struct Clock {
     grace: u32,
     /// When the last tick end was heard.
     heard: Option<f64>,
-    /// Silences heard ([`CLOCK_GAP_MS`]), less the time heard since, in milliseconds.
+    /// The latest silence heard ([`CLOCK_GAP_MS`]), less the time since, in milliseconds.
     silence: f64,
+    /// Tick ends heard since the client last answered a ping the hub matched.
+    unanswered: u32,
     /// Surplus counted and not yet flagged, in milliseconds.
     pending: f64,
     /// Milliseconds of the server's clock since the last flag.
@@ -127,6 +131,7 @@ impl Default for Clock {
             grace: 0,
             heard: None,
             silence: 0.0,
+            unanswered: 0,
             pending: 0.0,
             since_flag_ms: 1000.0,
         }
@@ -150,13 +155,21 @@ impl Clock {
         }
         if let Some(heard) = self.heard {
             let wait = (now_ms - heard).max(0.0);
+            // A silence is credited to the backlog that follows it, not added to the last one's:
+            // a client that sends its ticks in batches gets no more than its latest wait.
+            let left = (self.silence - wait).max(0.0);
             self.silence = if wait >= CLOCK_GAP_MS {
-                (self.silence + wait).min(CLOCK_MOST_SILENCE_MS)
+                left.max(wait.min(CLOCK_MOST_SILENCE_MS))
             } else {
-                (self.silence - wait).max(0.0)
+                left
             };
         }
         self.heard = Some(now_ms);
+        self.unanswered = if anchor.is_some() {
+            0
+        } else {
+            self.unanswered.saturating_add(1)
+        };
         if self.grace > 0 {
             self.grace -= 1;
             self.spent = None;
@@ -170,6 +183,15 @@ impl Clock {
         } else {
             self.spent = Some(spent);
         }
+    }
+
+    /// After a tick end: Some(tick ends) when the client has sent [`CLOCK_UNANSWERED`] of them
+    /// with no ping answered in time, and again every minute's worth after; a log line, which
+    /// nothing else weighs (a connection stalled only towards the client sends no answers
+    /// either).
+    pub fn unanswered(&self) -> Option<u32> {
+        let n = self.unanswered;
+        (n >= CLOCK_UNANSWERED && (n - CLOCK_UNANSWERED).is_multiple_of(1200)).then_some(n)
     }
 
     /// `elapsed_ms` of the server's clock went by. Some(surplus, in milliseconds) at most once a
@@ -527,7 +549,7 @@ mod tests {
             }
         }
         // Stalls: everything sent during one arrives at its end.
-        for stall in [1_000.0, 5_000.0, 25_000.0] {
+        for stall in [1_000.0, 5_000.0, 20_000.0, 25_000.0] {
             let held = move |t: f64| {
                 let from = 30_000.0;
                 if (from..from + stall).contains(&t) {
@@ -676,6 +698,28 @@ mod tests {
                 "answering after {answer} ms: {surplus} of {expected}"
             );
         }
+    }
+
+    /// A client that answers no pings and holds its packets for a second at a time saves up no
+    /// more than its latest wait: slowed to half for 40 s, it is counted for the double speed
+    /// after, less 11 s.
+    #[test]
+    fn a_withholding_client_that_sends_in_batches_saves_up_its_latest_wait_only() {
+        let cycle = 60_000.0;
+        let flags = counted(Model {
+            seconds: 180.0,
+            down: &mut steady(80.0),
+            // Held to the next whole second.
+            up: &mut |t: f64| (t / 1_000.0).floor() * 1_000.0 + 1_000.0 - t + 80.0,
+            speed: &mut |t: f64| if t % cycle < 40_000.0 { 0.5 } else { 2.0 },
+            frame: &mut steady(1000.0 / 60.0),
+            work: &mut steady(5.0),
+            catch_up: u32::MAX,
+            answer: f64::INFINITY,
+        });
+        let surplus: f64 = flags.iter().map(|f| f.1).sum();
+        // 20 s ahead in each fast stretch, less the 10 s held and a second's wait.
+        assert!(surplus >= 3.0 * 7_000.0, "{surplus}");
     }
 
     /// A sped-up client is counted for all it runs ahead, less the slack and its latency, and one
