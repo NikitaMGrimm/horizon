@@ -10,7 +10,9 @@
 //! for [`GRACE`] server ticks past the first one (the replay's record of its pongs; the server's
 //! own ticks where nothing records, twice as many), however late its packets come (but no longer
 //! than [`UNANSWERED`] ticks), and from then on by the server ticks since the unheld claim before,
-//! so a client that sends one a second weighs as much as one that sends one a tick.
+//! so a client that sends one a second weighs as much as one that sends one a tick, and claims
+//! that arrive together after a stall weigh as the stall did, not by how many there are: the
+//! others heard on the same server tick are dropped without weighing.
 //!
 //! Not judged at all: shapes that depend on the entity (scaffolding, powder snow), what the main
 //! rule doesn't judge (boats and the other carriers, moving pistons, unloaded chunks, creative,
@@ -102,19 +104,23 @@ impl Hub {
         if !answered || judged {
             return None;
         }
-        let weight = WEIGHT * ticks.saturating_sub(last).clamp(1, MOST) as f32;
-        let detail = format!(
-            "claims the ground over nothing for {:.1} s at {:.2} {:.2} {:.2}",
-            ticks.saturating_sub(since) as f64 / 20.0,
-            to[0],
-            to[1],
-            to[2]
-        );
-        self.flag(i, Check::Ground, weight, &detail, events);
+        let weighs = ticks.saturating_sub(last).min(MOST);
+        if weighs > 0 {
+            let detail = format!(
+                "claims the ground over nothing for {:.1} s at {:.2} {:.2} {:.2}",
+                ticks.saturating_sub(since) as f64 / 20.0,
+                to[0],
+                to[1],
+                to[2]
+            );
+            self.flag(i, Check::Ground, WEIGHT * weighs as f32, &detail, events);
+        }
         let ac = self.anticheat.as_deref()?;
         if ac.config.ground.setback == 0.0 {
             return Some(None);
         }
+        // Dropped, weighed or not: a claim dropped again (`GroundRefusal::Again`) would count toward
+        // vanilla's floating kick, which a burst's would reach at once.
         Some(Some(if self.guests[i].left_reason.is_empty() {
             GroundRefusal::Dropped
         } else {

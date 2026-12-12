@@ -62,7 +62,7 @@ fn pool(f: &Vanilla) -> World {
     world
 }
 
-/// Held a tenth of a block up to a block over the floor, or on the water at the floor's height,
+/// Held from 0.08 of a block up to a block over the floor, or on the water at the floor's height,
 /// still or walking, with a record of its pongs or without: the claims stand through the grace,
 /// then weigh until the kick, in about twenty seconds. Before, those made still, and those made
 /// walking under half a block up, all stood.
@@ -81,7 +81,7 @@ fn a_client_held_over_the_floor_or_on_water_claiming_the_ground_is_kicked() {
         let heights: &[f64] = if water {
             &[0.0]
         } else {
-            &[0.1, 0.25, 0.5, 1.0]
+            &[0.08, 0.1, 0.25, 0.5, 1.0]
         };
         for &height in heights {
             for (step, turning) in [(0.0, false), (0.0, true), (0.2, false)] {
@@ -146,4 +146,49 @@ fn a_client_on_a_block_the_server_lacks_is_not_flagged_however_late_it_hears() {
         );
         assert!(bench.hub.guests[0].on_ground, "lag {lag}: landed");
     }
+}
+
+/// A client held a quarter block over the floor claiming the ground with every turn of its head,
+/// its packets heard each tick or in bursts of a second's worth: the claims weigh as the server
+/// ticks they cover, not by how many came, so the bursts take as long to the kick.
+#[test]
+fn claims_that_arrive_together_weigh_as_the_ticks_they_cover() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let at = Vec3::new(20.5, f64::from(FLOOR) + 0.25, 10.5);
+    let kicked = |burst: u64| {
+        let mut world = scene(f, Yard::Bare, &mut Rng::new(0));
+        let mut bench = Bench::new(f, &mut world, at);
+        recorded(&mut bench);
+        let mut held = Vec::new();
+        (0..2000u64).find(|&i| {
+            let id = bench.hub.ticks as u32 as i32;
+            held.extend([
+                S::Pong(Ping { id }),
+                S::MovePlayerRot(play::MovePlayerRot {
+                    yaw: i as f32,
+                    pitch: 0.0,
+                    flags: 1,
+                }),
+                S::ClientTickEnd(Empty),
+            ]);
+            let heard = if (i + 1).is_multiple_of(burst) {
+                std::mem::take(&mut held)
+            } else {
+                Vec::new()
+            };
+            bench.serve(heard);
+            bench.hub.anticheat_ping();
+            bench.kicked().is_some()
+        })
+    };
+    let (steady, bursts) = (kicked(1), kicked(20));
+    let (Some(steady), Some(bursts)) = (steady, bursts) else {
+        panic!("kicked each tick at {steady:?}, in bursts at {bursts:?}");
+    };
+    assert!(
+        bursts + 20 >= steady,
+        "kicked each tick at {steady}, in bursts at {bursts}"
+    );
 }
