@@ -1230,7 +1230,7 @@ impl Game<'_> {
     ) {
         self.entity_event_by(event, at, by);
     }
-    #[cfg(test)]
+    #[allow(dead_code)]
     pub(super) fn tick_armor_stands(&mut self) -> Result<()> {
         self.tick_armor_stands_if(|_| true)
     }
