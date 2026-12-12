@@ -15,8 +15,8 @@ const FLAG_WINDOW_MS: f64 = 10_000.0;
 /// How far, in milliseconds, a client's spent time may sit behind the send time of the first
 /// ping it answered since its last tick end ([`Clock`]).
 pub const CLOCK_SLACK_MS: f64 = 250.0;
-/// The most the client's ticks may fall behind the server's clock with no answered ping to
-/// say why (a client that never answers, or answers late), besides its silences.
+/// The most the client's ticks may fall behind the server's clock once it has answered no ping
+/// for that long (a client that never answers), besides its silences.
 pub const CLOCK_STALE_MS: f64 = 10_000.0;
 /// A wait between two tick ends heard at least this long is a silence (a stall, a frozen
 /// frame): its backlog is the client's time, not saved up.
@@ -98,8 +98,8 @@ impl Balance {
 /// server's clock however its latency rises, falls, stalls or catches up; what goes over it is
 /// counted, once (the spent time goes back to the clock).
 ///
-/// A client that answers no pings, or answers them too late for the server to match, is held to
-/// [`CLOCK_STALE_MS`] behind the clock instead, plus its latest silence (no tick end heard for
+/// A client that has answered no ping for [`CLOCK_STALE_MS`] is held to that far behind the clock
+/// instead, plus its latest silence (no tick end heard for
 /// [`CLOCK_GAP_MS`]), which runs down as time goes by: a stall's backlog arrives at once, and is
 /// the client's time. It starts that far behind at its first tick end, so a backlog
 /// from before it was heard counts nothing.
@@ -117,6 +117,8 @@ pub struct Clock {
     silence: f64,
     /// Tick ends heard since the client last answered a ping the hub matched.
     unanswered: u32,
+    /// When a tick end last came with an answered ping.
+    answered: Option<f64>,
     /// Surplus counted and not yet flagged, in milliseconds.
     pending: f64,
     /// Milliseconds of the server's clock since the last flag.
@@ -132,6 +134,7 @@ impl Default for Clock {
             heard: None,
             silence: 0.0,
             unanswered: 0,
+            answered: None,
             pending: 0.0,
             since_flag_ms: 1000.0,
         }
@@ -174,9 +177,22 @@ impl Clock {
             self.grace -= 1;
             self.spent = None;
         }
+        // An answer says how far the client had got, however late it comes (a backed-up upload
+        // holds the answers and the ticks alike); only a client that has answered nothing for
+        // a while is held to the stale floor.
+        if anchor.is_some() {
+            self.answered = Some(now_ms);
+        }
+        let answering = self
+            .answered
+            .is_some_and(|at| now_ms - at <= CLOCK_STALE_MS);
         let stale = now_ms - CLOCK_STALE_MS - self.silence;
-        let floor = anchor.map_or(stale, |a| (a - CLOCK_SLACK_MS).max(stale));
-        let spent = self.spent.unwrap_or(floor).max(floor) + tick;
+        let floor = match anchor {
+            Some(anchor) => anchor - CLOCK_SLACK_MS,
+            None if answering => f64::NEG_INFINITY,
+            None => stale,
+        };
+        let spent = self.spent.unwrap_or(floor.max(stale)).max(floor) + tick;
         if spent > now_ms {
             self.pending += spent - now_ms;
             self.spent = Some(now_ms);
@@ -262,8 +278,9 @@ pub(crate) mod sim {
         pub answer: f64,
     }
 
-    /// The oldest ping the hub still matches an answer to: its ledger keeps the last 64.
-    const MATCHED_MS: f64 = 64.0 * 50.0;
+    /// The oldest ping the hub still matches an answer to: its ledger keeps them for the
+    /// keep-alive's 30 s.
+    const MATCHED_MS: f64 = 30_000.0;
 
     /// Each server tick's start and what it heard by then.
     pub fn run(m: Model<'_>) -> Vec<(f64, Vec<Heard>)> {
@@ -608,8 +625,51 @@ mod tests {
             );
             assert_eq!(surplus, 0.0, "{fps} fps");
         }
-        // Latency too long for the hub to match a ping's answer (6 s each way) for a minute,
-        // clearing over 5 s; and heavy loss, up to 5 s of retransmission each way every 8 s.
+        // A backed-up upload (a big upload, a throttled mobile link): latency rising smoothly to
+        // `peak` (half a second a second, so no tick end waits a second), held 20 s, drained
+        // over 5 s. Its answers come as late as its ticks.
+        for peak in [8_000.0, 12_000.0, 15_000.0, 20_000.0] {
+            let rising = move |t: f64| {
+                let (from, top) = (20_000.0, 20_000.0 + peak / 0.5);
+                if t < from {
+                    40.0
+                } else if t < top {
+                    40.0 + (t - from) * 0.5
+                } else if t < top + 20_000.0 {
+                    peak
+                } else {
+                    let gone = ((t - top - 20_000.0) / 5_000.0).min(1.0);
+                    peak + (40.0 - peak) * gone
+                }
+            };
+            // Both ways only while the round trip stays within the keep-alive's 30 s: past it
+            // the client is dropped.
+            for both in [false, true]
+                .into_iter()
+                .filter(|&b| !b || 2.0 * peak < 30_000.0)
+            {
+                let mut down = move |t: f64| if both { rising(t) } else { 40.0 };
+                assert_eq!(
+                    honest(150.0, &mut down, &mut { rising }, &mut fps60, &mut quick),
+                    0.0,
+                    "latency rising to {peak} ms, both ways {both}"
+                );
+            }
+        }
+        // A client that answers no pings at all, on time.
+        let flags = counted(Model {
+            seconds: 120.0,
+            down: &mut steady(80.0),
+            up: &mut steady(80.0),
+            speed: &mut |_| 1.0,
+            frame: &mut fps60,
+            work: &mut quick,
+            catch_up: 10,
+            answer: f64::INFINITY,
+        });
+        assert!(flags.is_empty(), "no answers: {flags:?}");
+        // Latency of 6 s each way for a minute, clearing over 5 s; and heavy loss, up to 5 s of
+        // retransmission each way every 8 s.
         let slow = |t: f64| {
             if (20_000.0..80_000.0).contains(&t) {
                 6_000.0
@@ -697,8 +757,8 @@ mod tests {
         flags.iter().map(|f| f.1).sum()
     }
 
-    /// A client that answers no pings, or answers each 4 s late (past what the hub matches), is
-    /// held [`CLOCK_STALE_MS`] behind the clock: sped up, it is counted for all but that.
+    /// A client that answers no pings is held [`CLOCK_STALE_MS`] behind the clock, and one that
+    /// answers each 4 s late that far behind its answers: sped up, it is counted for all but that.
     #[test]
     fn a_client_that_withholds_its_answers_is_still_counted() {
         for answer in [f64::INFINITY, 4_000.0] {
