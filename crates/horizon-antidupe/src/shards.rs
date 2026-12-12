@@ -1,10 +1,12 @@
 //! A map split into shards that share their storage until written: a copy only copies the shards'
 //! handles, and a write after a copy copies the one shard it touches.
 //!
-//! The checkpoint's snapshot is taken on the server thread at a save. Copying the sealed places
-//! one entry at a time cost 1.0 to 1.6 s on the live store of 2026-12-07 (951,501 places). That
-//! was the autosave stall. The writer drops its copy once the snapshot is on the disk, so the
-//! shards are unshared again long before the next save writes to them.
+//! Copying the sealed places one entry at a time on the server thread cost 1.0 to 1.6 s on the
+//! live store of 2026-12-07 (951,501 places). A checkpoint now writes the writer's own shadow
+//! state, so it copies them only when a degraded writer needs the server's state, and then with
+//! [`Shards::unshared`]: the writer keeps that copy. The crash's doubt (the places still to
+//! restore) is handed to the writer as a shared copy, which it drops once the checkpoint is on
+//! the disk.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -69,6 +71,19 @@ impl<K: Hash + Eq + Clone, V: Clone> Shards<K, V> {
         for shard in self.shards.iter_mut() {
             Arc::make_mut(shard).retain(&mut keep);
         }
+    }
+
+    /// A copy whose shards are its own.
+    pub(crate) fn unshared(&self) -> Self {
+        Self {
+            shards: (self.shards.iter())
+                .map(|shard| Arc::new(HashMap::clone(shard)))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shards.iter().all(|shard| shard.is_empty())
     }
 
     pub(crate) fn len(&self) -> usize {

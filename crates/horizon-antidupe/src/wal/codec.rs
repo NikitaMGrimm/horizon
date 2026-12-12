@@ -880,10 +880,11 @@ pub(super) fn read_snapshot(bytes: &[u8], instance: u16) -> io::Result<(State, u
 const CRASH_VERSION: u8 = 4;
 const CRASH_VERSION_ONE_BINDING: u8 = 3;
 
-pub(super) fn crash_doubt(
+pub(super) fn crash_doubt<'a>(
     bound: u64,
     bindings: &[super::Binding],
-    places: &HashSet<PlaceKey>,
+    count: usize,
+    places: impl Iterator<Item = &'a PlaceKey>,
 ) -> io::Result<Vec<u8>> {
     let mut out = Encode(vec![CRASH_VERSION]);
     out.u64(bound);
@@ -902,7 +903,7 @@ pub(super) fn crash_doubt(
             }
         }
     }
-    out.len(places.len())?;
+    out.len(count)?;
     for place in places {
         out.place(place)?;
     }
