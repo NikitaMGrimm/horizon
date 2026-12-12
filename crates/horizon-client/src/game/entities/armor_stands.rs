@@ -4270,11 +4270,13 @@ mod stand_shulker_join_order_tests {
 
     /// A shulker hanging from a ceiling block opens its lid downward onto an
     /// armor stand falling toward the floor under it, the stand having joined
-    /// the level after the shulker. Vanilla ticks the stand after the
-    /// shulker, so the lid's downward push reaches the falling stand before
-    /// its own travel lands it on the floor that same tick, grounded. With
-    /// the stand ticked first instead, the late push — stopped by the floor
-    /// the stand just landed on — overwrites that settled ground state.
+    /// the level after the shulker. The fall step (0.026) alone does not
+    /// reach the floor 0.03 below the stand; the lid's first push (0.006)
+    /// makes up the difference. Vanilla ticks the stand after the shulker,
+    /// so the push lands first and the stand's own travel then lands it on
+    /// the floor that same tick, grounded. Ticking the stand first instead
+    /// leaves it short of the floor — and fallen out of the lid's swept box
+    /// — so the push never reaches it that tick.
     #[test]
     #[ignore = "daily"]
     fn a_later_stand_stays_grounded_when_a_shulker_lid_push_is_stopped_by_the_floor() {
@@ -4292,13 +4294,13 @@ mod stand_shulker_join_order_tests {
         assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
         assert!(game.run_command("setblock 8 203 8 stone"));
         // The shulker joins first, hanging lid-down from the ceiling block.
-        // The stand joins after it, falling fast toward the floor with its
-        // head in the swept lid box (the shell's bottom face is at y 202,
-        // the stand's top just above it).
+        // The stand joins after it, falling toward the floor with its head
+        // in the swept lid box (the shell's bottom face is at y 202, the
+        // stand's top just above it).
         assert!(game
             .run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
         assert!(game.run_command(
-            "summon minecraft:armor_stand 8.5 200.03 8.5 {Health:20f,Motion:[0.0d,-0.5d,0.0d]}"
+            "summon minecraft:armor_stand 8.5 200.03 8.5 {Health:20f,Motion:[0.0d,-0.026d,0.0d]}"
         ));
         assert_eq!(game.armor_stands.len(), 1);
         // Open the lid: its first step down pushes the falling stand, whose
