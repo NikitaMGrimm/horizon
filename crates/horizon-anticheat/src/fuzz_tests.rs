@@ -562,3 +562,79 @@ fn a_withholding_client_sending_long_batches_is_kicked() {
     });
     assert!(kicked.is_some_and(|s| s <= 40.0), "kicked at {kicked:?} s");
 }
+
+/// A client that answers every second ping at once and holds the others 29 s (within the 30 s
+/// ledger), sending a held answer before each tick end, banking at 0.6× for 80 s and then speeding
+/// up: out-of-order answers are ignored, so it cannot bank and is kicked within 15 s of speeding
+/// up.
+#[test]
+fn a_client_holding_old_answers_for_a_burst_is_kicked() {
+    use crate::timer::Clock;
+    let config = Config::default();
+    let (down, up, hold, bank_ms, end_ms) = (80.0, 80.0, 29_000.0, 80_000.0, 140_000.0);
+    for factor in [1.2_f64, 2.0] {
+        let mut clock = Clock::default();
+        let mut player = Player::default();
+        let mut pings = Vec::new();
+        let mut t = 0.0;
+        while t < end_ms {
+            pings.push(t + 5.0);
+            t += 50.0;
+        }
+        // Even pings answered at once; odd pings held 29 s and sent ahead of fresh answers.
+        let mut sent: Vec<(f64, Option<f64>)> = Vec::new();
+        let (mut frame, mut previous, mut owed) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let (mut next_even, mut next_odd) = (0usize, 1usize);
+        while frame < end_ms {
+            while next_odd < pings.len() && pings[next_odd] + down + hold <= frame {
+                sent.push((frame + up, Some(pings[next_odd])));
+                next_odd += 2;
+            }
+            while next_even < pings.len() && pings[next_even] + down <= frame {
+                sent.push((frame + up, Some(pings[next_even])));
+                next_even += 2;
+            }
+            let speed = if frame < bank_ms { 0.6 } else { factor };
+            owed += (frame - previous) * speed / 50.0;
+            let ticks = owed.floor();
+            owed -= ticks;
+            for _ in 0..ticks as u32 {
+                sent.push((frame + up, None));
+            }
+            previous = frame;
+            frame += 1000.0 / 60.0;
+        }
+        let mut next = 0usize;
+        let mut previous = 0.0;
+        let mut kicked = None;
+        let mut start = 0.0;
+        while start < end_ms {
+            if let Some(surplus) = clock.elapse(start - previous) {
+                let verdict = player.flag(
+                    &config,
+                    Check::Timer,
+                    Clock::weight(surplus),
+                    (start / 50.0) as u64,
+                );
+                if verdict.kick {
+                    kicked = Some((start - bank_ms) / 1000.0);
+                    break;
+                }
+            }
+            previous = start;
+            while next < sent.len() && sent[next].0 <= start {
+                match sent[next].1 {
+                    Some(ping_sent) if start - ping_sent <= 30_000.0 => clock.pong(ping_sent),
+                    Some(_) => {}
+                    None => clock.tick_end(start, 20.0),
+                }
+                next += 1;
+            }
+            start += 50.0;
+        }
+        assert!(
+            kicked.is_some_and(|s| (0.0..=15.0).contains(&s)),
+            "{factor}: kicked {kicked:?} s after speed-up"
+        );
+    }
+}

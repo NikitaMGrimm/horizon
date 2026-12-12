@@ -109,6 +109,9 @@ pub struct Clock {
     spent: Option<f64>,
     /// The send time of the first ping answered since the last tick end.
     anchor: Option<f64>,
+    /// The send time of the newest ping answered so far: older answers are out of order and
+    /// ignored (vanilla answers pings in arrival order over TCP).
+    last_pong: Option<f64>,
     /// Tick ends left that start again ([`CLOCK_GRACE`]).
     grace: u32,
     /// When the last tick end was heard.
@@ -130,6 +133,7 @@ impl Default for Clock {
         Self {
             spent: None,
             anchor: None,
+            last_pong: None,
             grace: 0,
             heard: None,
             silence: 0.0,
@@ -143,8 +147,14 @@ impl Default for Clock {
 
 impl Clock {
     /// The client answered a ping the server sent at `sent_ms` (milliseconds of its clock).
+    /// Answers to pings no newer than the last one taken are ignored: vanilla answers pings in
+    /// order over TCP.
     pub fn pong(&mut self, sent_ms: f64) {
-        if self.anchor.is_none() && sent_ms.is_finite() {
+        if !sent_ms.is_finite() || self.last_pong.is_some_and(|last| sent_ms <= last) {
+            return;
+        }
+        self.last_pong = Some(sent_ms);
+        if self.anchor.is_none() {
             self.anchor = Some(sent_ms);
         }
     }
