@@ -374,7 +374,12 @@ impl ArgbColor {
             }
         }
         match tag {
-            Tag::Int(value) => Some(Self::rgb(*value)),
+            Tag::Int(value) => Some(Self {
+                red: ((*value >> 16) & 0xff) as f32 / 255.0,
+                green: ((*value >> 8) & 0xff) as f32 / 255.0,
+                blue: (*value & 0xff) as f32 / 255.0,
+                alpha: ((*value >> 24) & 0xff) as f32 / 255.0,
+            }),
             _ => None,
         }
     }
@@ -842,6 +847,13 @@ mod tests {
                         ("modifier", s("alpha_blend")),
                     ]),
                 ),
+                (
+                    "minecraft:visual/water_fog_color",
+                    Tag::compound([
+                        ("argument", Tag::Int(0x80010203u32 as i32)),
+                        ("modifier", s("alpha_blend")),
+                    ]),
+                ),
             ]),
         )]);
         let dimensions = read(
@@ -899,6 +911,15 @@ mod tests {
                 .get("effects")
                 .and_then(|effects| effects.get("fog_color")),
             Some(&Tag::Int(0x606c7f))
+        );
+        assert_eq!(
+            biomes.entries[0]
+                .data
+                .as_ref()
+                .unwrap()
+                .get("effects")
+                .and_then(|effects| effects.get("water_fog_color")),
+            Some(&Tag::Int(0x02031a))
         );
     }
 
