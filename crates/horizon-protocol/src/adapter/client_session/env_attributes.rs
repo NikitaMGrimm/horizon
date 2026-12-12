@@ -363,15 +363,15 @@ impl ArgbColor {
                 _ => None,
             };
         }
-        if let Tag::List(parts) = tag {
-            if parts.len() == 3 || parts.len() == 4 {
-                return Some(Self {
-                    red: number(&parts[0])?,
-                    green: number(&parts[1])?,
-                    blue: number(&parts[2])?,
-                    alpha: parts.get(3).map_or(Some(1.0), number)?,
-                });
-            }
+        if let Tag::List(parts) = tag
+            && (parts.len() == 3 || parts.len() == 4)
+        {
+            return Some(Self {
+                red: number(&parts[0])?,
+                green: number(&parts[1])?,
+                blue: number(&parts[2])?,
+                alpha: parts.get(3).map_or(Some(1.0), number)?,
+            });
         }
         match tag {
             Tag::Int(value) => Some(Self {
