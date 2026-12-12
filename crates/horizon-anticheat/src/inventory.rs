@@ -69,9 +69,73 @@ impl Clicks {
     }
 }
 
+/// A totem clicked into the offhand right after one was used up (an auto-totem). Vanilla's player
+/// first opens its inventory and finds the totem, and the client ticks counted from the use
+/// include the ones its answer was on the way, so a quick human's count is far above a few.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Totem {
+    /// The client tick, in the order the game handles them, a totem was last used up in.
+    popped: Option<u64>,
+    /// The offhand held a totem at the last client tick's end.
+    held: bool,
+    /// The game handled a click in this client tick.
+    clicked: bool,
+}
+
+impl Totem {
+    /// A totem saved the player in client tick `tick`.
+    pub fn popped(&mut self, tick: u64) {
+        self.popped = Some(tick);
+        self.held = false;
+    }
+
+    /// The game handled a ServerboundContainerClickPacket.
+    pub fn clicked(&mut self) {
+        self.clicked = true;
+    }
+
+    /// The end of client tick `tick`, the offhand now holding a totem or not: how many client ticks
+    /// after the last use a click put one there, when it's at most `window` (0: never).
+    pub fn tick_end(&mut self, tick: u64, holds: bool, window: u64) -> Option<u64> {
+        let fresh = holds && !self.held && self.clicked;
+        self.clicked = false;
+        self.held = holds;
+        let since = tick.checked_sub(self.popped?)?;
+        if !fresh || window == 0 || since > window {
+            return None;
+        }
+        self.popped = None;
+        Some(since)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A totem clicked into the offhand the tick after the use counts; one clicked there by a
+    /// human, many ticks later, and one put there without a click (a swap key) don't.
+    #[test]
+    fn a_totem_clicked_in_right_after_a_use_counts() {
+        let mut auto = Totem::default();
+        auto.tick_end(9, true, 4);
+        auto.popped(10);
+        auto.tick_end(10, false, 4);
+        auto.clicked();
+        assert_eq!(auto.tick_end(11, true, 4), Some(1));
+
+        let mut human = Totem::default();
+        human.popped(10);
+        for t in 10..18 {
+            human.tick_end(t, false, 4);
+        }
+        human.clicked();
+        assert_eq!(human.tick_end(18, true, 4), None);
+
+        let mut swapped = Totem::default();
+        swapped.popped(10);
+        assert_eq!(swapped.tick_end(11, true, 4), None);
+    }
 
     const FORWARD: u8 = 1;
     const SNEAK: u8 = 0x20;

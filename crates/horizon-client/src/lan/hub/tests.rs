@@ -36,6 +36,7 @@ mod terrain_send_bench;
 mod terrain_view_tests;
 mod timer_stall_tests;
 mod world_action_tests;
+mod world_honest_tests;
 use super::*;
 use crate::fast_hash::FxHashSet;
 use crate::lan::{Body, Holding, Joined, PlayerSender, flush_all};

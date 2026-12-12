@@ -812,6 +812,9 @@ impl Game<'_> {
                 }
             }
             S::ContainerClick(p) => {
+                if let Some(host) = self.lan.as_mut() {
+                    host.hub.anticheat_game_click(conn);
+                }
                 // handleContainerClick: a click on a window other than the player's
                 // `containerMenu` does nothing, so one on the inventory (0) while another
                 // window is open is dropped.

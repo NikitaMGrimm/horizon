@@ -58,7 +58,7 @@ fn shape_tag(shape: &VoxelShape) -> Tag {
 }
 
 /// Air and stone, stone a full cube.
-fn air_and_stone() -> (BlockRegistry, Tag) {
+pub(super) fn air_and_stone() -> (BlockRegistry, Tag) {
     let states = vec![
         Tag::compound([("id", Tag::String("minecraft:air".into()))]),
         Tag::compound([("id", Tag::String("minecraft:stone".into()))]),
@@ -91,7 +91,7 @@ fn air_and_stone() -> (BlockRegistry, Tag) {
 }
 
 /// The anticheat's defaults, writing no log and no strikes file.
-fn quiet() -> horizon_anticheat::Config {
+pub(super) fn quiet() -> horizon_anticheat::Config {
     horizon_anticheat::Config {
         log: String::new(),
         strikes: String::new(),
@@ -495,6 +495,38 @@ fn a_stop_before_the_block_could_be_dug_is_refused() {
     cheat.anticheat_dig_started(c, pos, best);
     let (_, refused) = cheat.anticheat_dig_stopped(c, [5, 63, 5], best);
     assert!(!refused);
+}
+
+/// A speed-mine: every block's STOP at 85 % of the best speed. The first ones only log; from the
+/// fourth in a row each flags. An honest dig between two early ones starts the count again.
+#[test]
+fn early_stops_block_after_block_flag_dig() {
+    let best = 1.0 / 13.0;
+    let pos = [0, 63, 1];
+    // STOP after `ticks` client ticks of the dig (13 is the honest one); whether it was refused.
+    let mine = |hub: &mut Hub, ticks: u32| {
+        let c = hub.guests[0].conn;
+        hub.anticheat_dig_started(c, pos, best);
+        for _ in 0..ticks - 1 {
+            hub.client_tick_end(c);
+        }
+        hub.anticheat_dig_stopped(c, pos, best).1
+    };
+    let mut honest = player();
+    for k in 0..12 {
+        mine(&mut honest, if k % 2 == 0 { 11 } else { 13 });
+    }
+    assert_eq!(level(&honest, Check::Dig), 0.0);
+
+    let mut cheat = player();
+    for _ in 0..3 {
+        assert!(!mine(&mut cheat, 11));
+    }
+    assert_eq!(level(&cheat, Check::Dig), 0.0);
+    mine(&mut cheat, 11);
+    assert_eq!(level(&cheat, Check::Dig), 1.0);
+    mine(&mut cheat, 11);
+    assert_eq!(level(&cheat, Check::Dig), 2.0);
 }
 
 /// Creative players and spectators aren't judged.

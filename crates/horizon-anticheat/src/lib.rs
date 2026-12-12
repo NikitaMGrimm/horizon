@@ -219,16 +219,21 @@ checks! {
     combat: Combat => CombatConfig [2.0, 5.0, 20.0, 0.5, 0] {}
 
     /// Dig: digging vanilla's client can't do (`world`): a STOP before the block could be broken
-    /// (`fast_break`), a second block in one client tick (a nuker), a block out of reach, behind two
-    /// solid blocks, or off the tick's look. Each flags 1, and the action is dropped from `setback`
-    /// on; a vanilla client never trips it, so it kicks by default. Near misses (`fast_break_log`,
-    /// half a block past reach, one block in the way) only log.
+    /// (`fast_break`), or `fast_break_streak` STOPs in a row each before `fast_break_log` of it,
+    /// a second block in one client tick (a nuker), a block out of reach, behind two solid blocks,
+    /// or off the tick's look. Each flags 1, and the action is dropped from `setback` on; a vanilla
+    /// client never trips it, so it kicks by default. Near misses (one `fast_break_log` STOP, half a
+    /// block past reach, one block in the way) only log.
     dig: Dig => DigConfig [1.0, 3.0, 10.0, 0.5, 0] {
         /// The share of the block a STOP may have dug, at the best speed the player had, below
         /// which it flags (a vanilla client's is 1 or more).
         fast_break: f32 = 0.5,
         /// The share below which it is logged.
         fast_break_log: f32 = 0.9,
+        /// Timed STOPs in a row below `fast_break_log` that flag, each one from there on (a
+        /// vanilla client's lone early STOP is an effect the server ended a moment before the
+        /// client heard); 0: never.
+        fast_break_streak: u32 = 4,
     }
 
     /// Place: uses on blocks vanilla's client can't send (`world`): a second block in one client
@@ -245,9 +250,11 @@ checks! {
 
     /// Inventory: clicks vanilla's client can't send with no screen open (`inventory`): clicking
     /// on while still moving by its input. It only logs, as do bursts of more than `burst` clicks in
-    /// one client tick (0: never).
+    /// one client tick (0: never) and a totem clicked into the offhand within `totem_ticks` client
+    /// ticks of one being used up (an auto-totem; 0: never).
     inventory: Inventory => InventoryConfig [0.0, 0.0, 0.0, 0.5, 0] {
         burst: u32 = 30,
+        totem_ticks: u32 = 4,
     }
 }
 
@@ -389,6 +396,7 @@ pub struct Player {
     /// The digs and uses on blocks of the client tick being heard, for `dig` and `place`.
     pub world: world::Actions,
     pub clicks: inventory::Clicks,
+    pub totem: inventory::Totem,
 }
 
 /// What [`Player::vl`] and [`Player::flag`] count a server tick as, in milliseconds: a tick at

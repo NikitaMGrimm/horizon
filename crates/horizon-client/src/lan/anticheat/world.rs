@@ -18,6 +18,7 @@ const LOG_WALL: usize = 1;
 const LOG_FACE: usize = 2;
 const LOG_LOOK: usize = 3;
 const LOG_FAST: usize = 4;
+const LOG_TOTEM: usize = 10;
 
 /// Blocks the server changed lately, for the sight check: a client may not have them yet.
 #[derive(Default)]
@@ -62,7 +63,8 @@ fn full_cube(shape: &horizon_core::geometry::VoxelShape) -> bool {
     shape.is_block()
         || shape.boxes().len() == 1
             && shape.bounds().is_some_and(|b| {
-                b.min_position() == Vec3::new(0.0, 0.0, 0.0) && b.max_position() == Vec3::new(1.0, 1.0, 1.0)
+                b.min_position() == Vec3::new(0.0, 0.0, 0.0)
+                    && b.max_position() == Vec3::new(1.0, 1.0, 1.0)
             })
 }
 
@@ -403,6 +405,48 @@ impl Hub {
         self.flag(i, Check::Inventory, 1.0, &detail, events);
     }
 
+    /// The game handled a ServerboundContainerClickPacket from `conn`.
+    pub fn anticheat_game_click(&mut self, conn: u32) {
+        if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
+            self.guests.update(i, |g| g.anticheat.totem.clicked());
+        }
+    }
+
+    /// A totem of undying saved guest `i` (`LivingEntity.checkTotemDeathProtection`).
+    pub fn anticheat_totem_popped(&mut self, i: usize) {
+        self.guests.update(i, |g| {
+            let tick = g.anticheat.world.game_ticks;
+            g.anticheat.totem.popped(tick);
+        });
+    }
+
+    /// The game handled guest `i`'s client tick end: a totem a click put in its offhand right after
+    /// one was used up is logged.
+    pub(in crate::lan) fn anticheat_totem_tick(&mut self, i: usize) {
+        let Some(ac) = self.anticheat.as_deref() else {
+            return;
+        };
+        let window = if ac.config.runs(Check::Inventory) {
+            u64::from(ac.config.inventory.totem_ticks)
+        } else {
+            0
+        };
+        let since = self.guests.update(i, |g| {
+            let holds = g
+                .offhand
+                .as_ref()
+                .is_some_and(|s| &*s.item == "minecraft:totem_of_undying");
+            let tick = g.anticheat.world.game_ticks;
+            g.anticheat.totem.tick_end(tick, holds, window)
+        });
+        if let Some(since) = since {
+            let detail = format!(
+                "clicked a totem into the offhand {since} client ticks after one was used up"
+            );
+            self.world_log(i, Check::Inventory, LOG_TOTEM, &detail);
+        }
+    }
+
     /// ServerboundClientTickEndPacket from guest `i`, heard: the tick's picks are judged against the
     /// look the client sent with the tick, its uses counted, and the next tick starts.
     pub(super) fn anticheat_world_tick_end(&mut self, i: usize, events: &mut Vec<HostEvent>) {
@@ -480,6 +524,7 @@ impl Hub {
             return (events, false);
         }
         let (blatant, log) = (ac.config.dig.fast_break, ac.config.dig.fast_break_log);
+        let streak = ac.config.dig.fast_break_streak;
         let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
             return (events, false);
         };
@@ -496,16 +541,21 @@ impl Hub {
             return (events, false);
         }
         let done = world::dig_done(ends, dig.best.max(best));
+        let fast = self.guests.update(i, |g| {
+            let fast = &mut g.anticheat.world.fast_digs;
+            *fast = if done < log { *fast + 1 } else { 0 };
+            *fast
+        });
         if done >= log {
             return (events, false);
         }
         let detail = format!(
-            "broke block {} {:.0} % dug ({ends} client ticks at {:.4} a tick at best)",
+            "broke block {} {:.0} % dug ({ends} client ticks at {:.4} a tick at best, {fast} in a row)",
             block_text(pos),
             done * 100.0,
             dig.best.max(best)
         );
-        if done < blatant {
+        if done < blatant || (streak > 0 && fast >= streak) {
             let refused = self.flag(i, Check::Dig, 1.0, &detail, &mut events);
             return (events, refused);
         }

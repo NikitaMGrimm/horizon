@@ -88,6 +88,8 @@ pub struct Actions {
     pub targets: Targets,
     /// The dig the game started, with its time.
     pub dig: Option<Dig>,
+    /// Timed STOPs in a row that came before `fast_break_log` of the block.
+    pub fast_digs: u32,
     /// Looks to judge at the end of the tick: the eyes' feet, the eye height the server has, and
     /// what the tick's pick hit (a point, or a block).
     pub looks: Vec<Look>,

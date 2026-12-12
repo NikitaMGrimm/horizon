@@ -5025,6 +5025,7 @@ impl Hub {
             }
             g.movement_this_tick = false;
         });
+        self.anticheat_totem_tick(i);
     }
 
     /// ServerGamePacketListenerImpl.handleMovePlayer.
