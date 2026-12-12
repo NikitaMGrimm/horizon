@@ -604,7 +604,9 @@ impl Game<'_> {
                 self.guest_use_judged(conn, p.sequence);
             }
             S::Attack(p) => {
-                let _ = self.guest_attack(conn, gi, p.id);
+                if !self.combat_geometry_drops(conn, gi, p.id) {
+                    let _ = self.guest_attack(conn, gi, p.id);
+                }
             }
             S::Interact(p) => {
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
