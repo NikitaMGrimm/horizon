@@ -137,6 +137,14 @@ fn cells<'a>(solid: &'a [[i32; 3]], changed: &'a [[i32; 3]]) -> impl FnMut([i32;
     }
 }
 
+/// One pair of eyes and boxes.
+fn one(eyes: &[Vec3], boxes: &[Hitbox]) -> Vec<Pair> {
+    vec![Pair {
+        eyes: eyes.to_vec(),
+        boxes: boxes.to_vec(),
+    }]
+}
+
 fn wall_x(x: i32) -> Vec<[i32; 3]> {
     let mut v = Vec::new();
     for y in 60..72 {
@@ -151,27 +159,39 @@ fn wall_x(x: i32) -> Vec<[i32; 3]> {
 fn a_wall_between_blocks_the_sight_and_a_gap_or_a_corner_does_not() {
     let eye = [[0.5, 65.62, 0.5]];
     let target = [player_box([3.5, 64.0, 0.5], 0.6, 1.8)];
-    assert_eq!(sight(&eye, &target, &mut cells(&[], &[])), Sight::Clear);
+    assert_eq!(
+        sight(&one(&eye, &target), &mut cells(&[], &[])),
+        Sight::Clear
+    );
     let wall = wall_x(2);
-    assert_eq!(sight(&eye, &target, &mut cells(&wall, &[])), Sight::Blocked);
+    assert_eq!(
+        sight(&one(&eye, &target), &mut cells(&wall, &[])),
+        Sight::Blocked
+    );
     // Two blocks thick: still blocked.
     let thick: Vec<_> = wall.iter().copied().chain(wall_x(1)).collect();
     assert_eq!(
-        sight(&eye, &target, &mut cells(&thick, &[])),
+        sight(&one(&eye, &target), &mut cells(&thick, &[])),
         Sight::Blocked
     );
     // A block of it sent lately: the client may not have had it.
     let hole = [[2, 65, 0]];
     let rest: Vec<_> = wall.iter().copied().filter(|c| *c != hole[0]).collect();
     assert_eq!(
-        sight(&eye, &target, &mut cells(&wall, &hole)),
+        sight(&one(&eye, &target), &mut cells(&wall, &hole)),
         Sight::Changed
     );
-    assert_eq!(sight(&eye, &target, &mut cells(&rest, &[])), Sight::Clear);
+    assert_eq!(
+        sight(&one(&eye, &target), &mut cells(&rest, &[])),
+        Sight::Clear
+    );
     // A wall that ends where the target's box still peeks out past its end.
     let short: Vec<_> = wall.iter().copied().filter(|c| c[2] <= 0).collect();
     let beside = [player_box([3.5, 64.0, 1.2], 0.6, 1.8)];
-    assert_eq!(sight(&eye, &beside, &mut cells(&short, &[])), Sight::Clear);
+    assert_eq!(
+        sight(&one(&eye, &beside), &mut cells(&short, &[])),
+        Sight::Clear
+    );
 }
 
 #[test]
@@ -180,7 +200,10 @@ fn the_eyes_block_and_the_targets_own_do_not_count() {
     let eye = [[0.5, 65.62, 0.5]];
     let target = [player_box([2.2, 64.0, 0.5], 0.6, 1.8)];
     let blocks = [[0, 65, 0], [2, 64, 0], [2, 65, 0]];
-    assert_eq!(sight(&eye, &target, &mut cells(&blocks, &[])), Sight::Clear);
+    assert_eq!(
+        sight(&one(&eye, &target), &mut cells(&blocks, &[])),
+        Sight::Clear
+    );
 }
 
 #[test]
@@ -209,8 +232,7 @@ fn a_look_points_at_a_box_or_says_how_far_off_it_is() {
 #[test]
 fn attacks_get_the_look_of_their_ticks_end_whichever_comes_first() {
     let judged = || Judged {
-        eyes: vec![[0.0; 3]],
-        boxes: vec![player_box([0.0, 0.0, 2.0], 0.6, 1.8)],
+        pairs: one(&[[0.0; 3]], &[player_box([0.0, 0.0, 2.0], 0.6, 1.8)]),
     };
     // The game judges before the tick ends.
     let mut s = State::default();
@@ -519,24 +541,21 @@ fn play(s: &Scenario) -> Outcome {
                     }
                     state.heard(TARGET, w, tick);
                     let w = state.to_judge(TARGET, tick).unwrap();
-                    let boxes = tracks
-                        .get(TARGET)
-                        .map_or_else(Vec::new, |t| t.swept(w.0, w.1));
-                    if boxes.is_empty() {
+                    let feet = if s.passenger {
+                        let at = own_path.last().unwrap().1;
+                        [at[0], at[1] + 0.5, at[2]]
+                    } else {
+                        feet
+                    };
+                    let own = tracks.get(SELF).filter(|_| s.passenger);
+                    let pairs = tracks.get(TARGET).map_or_else(Vec::new, |t| {
+                        pairs(w, t, own, &[feet], &eye_heights(1.62, 1.8), 0.3, 1.8)
+                    });
+                    if pairs.is_empty() {
                         state.forget(TARGET);
                         continue;
                     }
-                    let (feet, ridden) = if s.passenger {
-                        let r = tracks
-                            .get(SELF)
-                            .map_or_else(Vec::new, |t| t.swept(w.0, w.1));
-                        let at = own_path.last().unwrap().1;
-                        ([at[0], at[1] + 0.5, at[2]], r)
-                    } else {
-                        (feet, Vec::new())
-                    };
-                    let eyes = eyes(feet, &eye_heights(1.62), &ridden, 0.3, 1.8);
-                    let d = reach(&eyes, &boxes);
+                    let d = reach_pairs(&pairs);
                     let range = state.range(3.0, tick);
                     match judge_reach(d, range, &config.reach) {
                         Reach::Fine => {}
@@ -554,7 +573,7 @@ fn play(s: &Scenario) -> Outcome {
                             }
                         }
                     }
-                    for h in state.judged(TARGET, Judged { eyes, boxes }) {
+                    for h in state.judged(TARGET, Judged { pairs }) {
                         judge_aim(&h, &mut out);
                     }
                 }
@@ -771,7 +790,7 @@ fn judge_aim(h: &Heard, out: &mut Outcome) {
     let (Some((at, previous)), Some(j)) = (h.look, h.judged.as_ref()) else {
         return;
     };
-    let a = aim_looks(&j.eyes, &j.boxes, at, previous, 0.3);
+    let a = aim_looks(&j.pairs, at, previous, 0.3);
     if !a.hits {
         if a.off > crate::AimConfig::default().angle {
             out.aim_blatant += 1;
@@ -938,4 +957,87 @@ fn reach_cheat_table() {
             );
         }
     }
+}
+
+/// A driver's server seat is where its last server tick put it; a move since has carried the
+/// client's seat on with the vehicle.
+#[test]
+fn a_driver_is_judged_from_its_seat_on_the_vehicles_last_move_too() {
+    let seat = Some(([10.0, 64.0, 0.0], [10.0, 64.8, 0.0]));
+    assert_eq!(
+        driver_feet([10.0, 64.8, 0.0], seat, Some([13.5, 64.0, 0.0])),
+        vec![[10.0, 64.8, 0.0], [13.5, 64.8, 0.0]]
+    );
+    assert_eq!(
+        driver_feet([10.0, 64.8, 0.0], seat, Some([10.0, 64.0, 0.0])),
+        vec![[10.0, 64.8, 0.0]],
+        "not moved since"
+    );
+}
+
+/// On foot every eye goes with every box, at most one box for each of the window's runs; a
+/// passenger's eyes over a run go only with the target's boxes over that run.
+#[test]
+fn a_long_window_is_judged_in_a_few_runs() {
+    let mut target = Track::default();
+    let mut own = Track::default();
+    for t in 0..=80 {
+        target.record(t, player_box([t as f64 * 0.5, 64.0, 0.0], 0.6, 1.8));
+        own.record(t, player_box([t as f64 * 0.5, 64.0, 30.0], 0.6, 1.8));
+    }
+    assert_eq!(runs((3, 80)).len(), 8);
+    assert_eq!(runs((5, 5)), vec![(5, 5)]);
+    let foot = pairs((3, 80), &target, None, &[[0.0; 3]], &[1.62], 0.3, 1.8);
+    assert_eq!(foot.len(), 1);
+    assert!(foot[0].boxes.len() <= 8, "{}", foot[0].boxes.len());
+    let riding = pairs((3, 80), &target, Some(&own), &[[0.0; 3]], &[1.62], 0.3, 1.8);
+    assert_eq!(riding.len(), 8);
+    for p in &riding {
+        // 30 blocks off to the side throughout: never nearer than that to its own run's boxes.
+        assert!(reach(&p.eyes, &p.boxes) > 29.0);
+        // The run's eyes are as far along as its boxes.
+        let (e, b) = (p.eyes[0][0], p.boxes[0].center()[0]);
+        assert!((e - b).abs() < 6.0, "{e} {b}");
+    }
+}
+
+/// Past the lines one attack may cost, with none clear, the sight is not judged.
+#[test]
+fn too_many_blocked_lines_leave_the_sight_unjudged() {
+    // In stone: every line goes through the core of the block next to the eyes.
+    let eyes: Vec<Vec3> = (0..40)
+        .map(|i| [0.5, 65.3 + i as f64 * 0.01, 0.5])
+        .collect();
+    let boxes: Vec<Hitbox> = (0..8)
+        .map(|i| player_box([6.5, 64.0, -3.0 + i as f64 * 0.8], 0.6, 1.8))
+        .collect();
+    let mut stone = |_| Cell::Solid;
+    assert_eq!(sight(&one(&eyes, &boxes), &mut stone), Sight::Unjudged);
+    assert_eq!(
+        sight(&one(&eyes[..2], &boxes[..2]), &mut stone),
+        Sight::Blocked
+    );
+}
+
+/// A small player's eyes: its scale from its box, its crouch and stand from that.
+#[test]
+fn a_scaled_players_eye_heights_are_scaled() {
+    assert_eq!(eye_heights(1.62, 1.8), vec![1.62, 1.27]);
+    let half = eye_heights(0.81, 0.9);
+    assert!(half.iter().any(|h| (h - 0.635).abs() < 1e-9), "{half:?}");
+    let swim = eye_heights(0.4, 0.6);
+    assert!(swim.iter().any(|h| (h - 1.62).abs() < 1e-9), "{swim:?}");
+}
+
+/// More attacks at once than are held: the game then has attacks the checks never heard of.
+#[test]
+fn attacks_past_those_held_are_known_of() {
+    let mut s = State::default();
+    for _ in 0..HELD {
+        s.heard(7, (1, 5), 5);
+    }
+    assert!(!s.overflowed(5));
+    s.heard(7, (1, 5), 5);
+    assert!(s.overflowed(5));
+    assert!(!s.overflowed(5 + STALE + 1));
 }

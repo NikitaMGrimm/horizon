@@ -89,8 +89,8 @@ impl Hitbox {
         Some(near)
     }
 
-    /// The points a line from the eyes is tried to: the middle, the corners and the faces'
-    /// middles, a hair inside so a line along a block's edge still counts.
+    /// The [`SAMPLE_POINTS`] points a line from the eyes is tried to: the middle, the corners and
+    /// the faces' middles, a hair inside so a line along a block's edge still counts.
     fn sample_points(self) -> impl Iterator<Item = Vec3> {
         let lo = self.min.map(|v| v + EDGE);
         let hi = self.max.map(|v| v - EDGE);
@@ -119,6 +119,9 @@ impl Hitbox {
     }
 }
 
+/// The points of a box lines are tried to ([`Hitbox::sample_points`]).
+const SAMPLE_POINTS: usize = 15;
+
 /// How far inside its box a line is aimed, and how much smaller than a whole block a block it
 /// crosses is taken: lines that only graze an edge are in sight.
 const EDGE: f64 = 0.05;
@@ -127,8 +130,8 @@ const EDGE: f64 = 0.05;
 pub const KEPT_TICKS: u64 = 80;
 
 /// The most ticks a vanilla client lags behind a position it heard of, before a backlog: it plays
-/// an entity's path back `EntityType.updateInterval` ticks late, 3 for every entity a player
-/// attacks in 26.3 (players' too).
+/// an entity's path back `EntityType.updateInterval` ticks late, 3 for mobs (2 for players,
+/// mannequins and allays: 3 is the longer).
 pub const UPDATE_INTERVAL: u64 = 3;
 
 /// Ticks added to either end of a window: a path reaches the client before the ping of its tick,
@@ -182,6 +185,40 @@ impl Track {
     /// wide and as tall as the box got around then (a pose or a size reaches the client sooner
     /// than the path it is played along). Empty when none was recorded then.
     pub fn swept(&self, from: u64, to: u64) -> Vec<Hitbox> {
+        let boxes = self.grown(from, to);
+        if boxes.len() == 1 {
+            return boxes;
+        }
+        let mut out = Vec::with_capacity(boxes.len());
+        for pair in boxes.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if distance(a.center(), b.center()) <= TELEPORT {
+                out.push(a.union(b));
+            } else {
+                out.extend([a, b]);
+            }
+        }
+        out
+    }
+
+    /// [`Track::swept`] in one box for each stretch between moves the client snaps to.
+    pub fn hull(&self, from: u64, to: u64) -> Vec<Hitbox> {
+        let mut out: Vec<Hitbox> = Vec::new();
+        let mut last: Option<Hitbox> = None;
+        for b in self.grown(from, to) {
+            match (out.last_mut(), last) {
+                (Some(run), Some(l)) if distance(l.center(), b.center()) <= TELEPORT => {
+                    *run = run.union(b);
+                }
+                _ => out.push(b),
+            }
+            last = Some(b);
+        }
+        out
+    }
+
+    /// The recorded boxes from the one before `from` to `to`, each grown to the size around them.
+    fn grown(&self, from: u64, to: u64) -> Vec<Hitbox> {
         let s = &self.samples;
         let start = s.partition_point(|x| x.tick < from);
         let end = s.partition_point(|x| x.tick <= to);
@@ -209,20 +246,7 @@ impl Track {
                 ],
             )
         };
-        let boxes: Vec<Hitbox> = s.range(first..end).map(|x| grown(x.hitbox)).collect();
-        if boxes.len() == 1 {
-            return boxes;
-        }
-        let mut out = Vec::with_capacity(boxes.len());
-        for pair in boxes.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if distance(a.center(), b.center()) <= TELEPORT {
-                out.push(a.union(b));
-            } else {
-                out.extend([a, b]);
-            }
-        }
-        out
+        s.range(first..end).map(|x| grown(x.hitbox)).collect()
     }
 }
 
@@ -418,16 +442,84 @@ pub fn reach(eyes: &[Vec3], boxes: &[Hitbox]) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-/// Where an attacker's client may have picked from: its feet `feet` raised by each of `heights`,
-/// and, for a passenger (whose client shows its vehicle as the server sent it, a few ticks late),
-/// from either end of each step of its own boxes `ridden` over the window, `half` wide and `height`
-/// tall.
-pub fn eyes(feet: Vec3, heights: &[f64], ridden: &[Hitbox], half: f64, height: f64) -> Vec<Vec3> {
-    let mut eyes: Vec<Vec3> = heights
+/// Eyes judged together with boxes: the client showed its player at one of the eyes while it
+/// showed the target in one of the boxes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pair {
+    pub eyes: Vec<Vec3>,
+    pub boxes: Vec<Hitbox>,
+}
+
+/// The nearest any pair's eyes get to its boxes.
+pub fn reach_pairs(pairs: &[Pair]) -> f64 {
+    pairs
         .iter()
-        .map(|h| [feet[0], feet[1] + h, feet[2]])
+        .map(|p| reach(&p.eyes, &p.boxes))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Runs of ticks a window is judged in, at most this many: the work of an attack stays bounded
+/// however long the window is, the boxes of a long one hulled.
+const RUNS: u64 = 8;
+
+/// `window` cut into at most [`RUNS`] runs of ticks, oldest first.
+pub fn runs(window: (u64, u64)) -> Vec<(u64, u64)> {
+    let (from, to) = window;
+    if to < from {
+        return Vec::new();
+    }
+    let len = (to - from + 1).div_ceil(RUNS);
+    (0..RUNS)
+        .map(|i| from + i * len)
+        .take_while(|&a| a <= to)
+        .map(|a| (a, (a + len - 1).min(to)))
+        .collect()
+}
+
+/// The eyes and boxes an attack is judged by, its target's `target` over `window`.
+/// - An attacker on foot or driving its vehicle picked from where the server has its feet, one of
+///   `feet` (its own moves come before its attack): every eye against every box.
+/// - A passenger's client shows its vehicle late, as it shows the target, from the same stream:
+///   its own boxes `passenger` over each run of the window go with the target's over that run.
+///
+/// Players are `half` wide and `height` tall, their eyes `heights` over their feet. Empty when the
+/// target has no box over the window.
+pub fn pairs(
+    window: (u64, u64),
+    target: &Track,
+    passenger: Option<&Track>,
+    feet: &[Vec3],
+    heights: &[f64],
+    half: f64,
+    height: f64,
+) -> Vec<Pair> {
+    let runs = runs(window);
+    if let Some(own) = passenger.filter(|t| !t.grown(window.0, window.1).is_empty()) {
+        return runs
+            .iter()
+            .map(|&(a, b)| Pair {
+                eyes: corner_eyes(&own.hull(a, b + 1), heights, half, height),
+                boxes: target.hull(a, b + 1),
+            })
+            .filter(|p| !p.eyes.is_empty() && !p.boxes.is_empty())
+            .collect();
+    }
+    let boxes: Vec<Hitbox> = runs.iter().flat_map(|&(a, b)| target.hull(a, b)).collect();
+    if boxes.is_empty() {
+        return Vec::new();
+    }
+    let mut eyes: Vec<Vec3> = feet
+        .iter()
+        .flat_map(|f| heights.iter().map(move |h| [f[0], f[1] + h, f[2]]))
         .collect();
-    for b in ridden {
+    dedup(&mut eyes);
+    vec![Pair { eyes, boxes }]
+}
+
+/// The eyes of a player `half` wide and `height` tall anywhere in each of `boxes`: at its corners.
+fn corner_eyes(boxes: &[Hitbox], heights: &[f64], half: f64, height: f64) -> Vec<Vec3> {
+    let mut eyes = Vec::new();
+    for b in boxes {
         for x in [b.min[0] + half, b.max[0] - half] {
             for z in [b.min[2] + half, b.max[2] - half] {
                 for y in [b.min[1], b.max[1] - height] {
@@ -436,23 +528,56 @@ pub fn eyes(feet: Vec3, heights: &[f64], ridden: &[Hitbox], half: f64, height: f
             }
         }
     }
+    dedup(&mut eyes);
     eyes
 }
 
-/// The eye heights to try for an attacker whose eyes are `eye` above its feet. The client's pose
-/// may be a tick from the server's: standing or crouching, both; swimming, crawling or gliding
-/// (0.4), also standing up from it.
-pub fn eye_heights(eye: f64) -> Vec<f64> {
-    let mut heights = vec![eye];
-    let scale = if eye > 1.45 {
-        eye / 1.62
-    } else if eye >= 1.0 {
-        eye / 1.27
+fn dedup(points: &mut Vec<Vec3>) {
+    let mut seen = Vec::with_capacity(points.len());
+    points.retain(|p| {
+        let fresh = !seen.contains(p);
+        if fresh {
+            seen.push(*p);
+        }
+        fresh
+    });
+}
+
+/// Where a driver's client picked from. The server seats its rider in its own tick, while the
+/// client sits on the vehicle where its last move put it: a move heard in the same tick as the
+/// attack has moved the vehicle but not yet the server's seat. So `feet`, and the feet `seat` had
+/// on the vehicle (where the vehicle and the feet were at the end of the last server tick) moved
+/// as far as the vehicle has since, to `vehicle`.
+pub fn driver_feet(feet: Vec3, seat: Option<(Vec3, Vec3)>, vehicle: Option<Vec3>) -> Vec<Vec3> {
+    let mut out = vec![feet];
+    if let (Some((was, seated)), Some(now)) = (seat, vehicle) {
+        let moved: Vec3 = std::array::from_fn(|i| seated[i] + (now[i] - was[i]));
+        if moved != feet {
+            out.push(moved);
+        }
+    }
+    out
+}
+
+/// The eye heights to try for an attacker whose eyes are `eye` over its feet in a box `height`
+/// tall. Its pose (standing, 1.62 of 1.8; crouching, 1.27 of 1.5; swimming, crawling or gliding,
+/// 0.4 of 0.6) and its scale come from the two. The client's pose may be a tick from the
+/// server's: standing or crouching, both; from 0.4, also standing up.
+pub fn eye_heights(eye: f64, height: f64) -> Vec<f64> {
+    let ratio = if height > 0.0 { eye / height } else { 0.9 };
+    let scale = if ratio > 0.875 {
+        height / 1.8
+    } else if ratio > 0.75 {
+        height / 1.5
     } else {
-        eye / 0.4
+        height / 0.6
     };
-    heights.extend([1.27 * scale, 1.62 * scale]);
-    heights.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut heights = vec![eye];
+    for h in [1.27 * scale, 1.62 * scale] {
+        if heights.iter().all(|e| (e - h).abs() > 1e-9) {
+            heights.push(h);
+        }
+    }
     heights
 }
 
@@ -476,27 +601,39 @@ pub enum Sight {
     Changed,
     /// Every line went through a full block the client had.
     Blocked,
+    /// More lines than one attack may cost, none of them clear: not judged.
+    Unjudged,
 }
 
-/// Lines tried at most before the target counts as in sight: a cap on the work of one attack.
-const MAX_LINES: usize = 1500;
+/// Lines tried at most for one attack.
+const MAX_LINES: usize = 4000;
 
-/// Whether any line from one of the eyes to one of the boxes misses every full block. The blocks
-/// the eyes are in, and those the box it is aimed at overlaps, don't count (an eye in a block, a
-/// mob in a wall).
-pub fn sight(eyes: &[Vec3], boxes: &[Hitbox], cell: &mut impl FnMut([i32; 3]) -> Cell) -> Sight {
+/// Whether any line from one of a pair's eyes to one of its boxes misses every full block. The
+/// blocks the eyes are in, and those the box it is aimed at overlaps, don't count (an eye in a
+/// block, a mob in a wall). The lines go round every box and eye a point at a time, the middles
+/// first, so a capped attack has tried each box alike.
+pub fn sight(pairs: &[Pair], cell: &mut impl FnMut([i32; 3]) -> Cell) -> Sight {
     let mut cache: HashMap<[i32; 3], Cell> = HashMap::new();
     let mut lookup = |c: [i32; 3]| *cache.entry(c).or_insert_with(|| cell(c));
+    let targets: Vec<(&Pair, Hitbox, Vec<Vec3>)> = pairs
+        .iter()
+        .flat_map(|p| {
+            p.boxes
+                .iter()
+                .rev()
+                .map(move |&b| (p, b, b.sample_points().collect()))
+        })
+        .collect();
     let mut changed = false;
     let mut lines = 0;
-    for b in boxes.iter().rev() {
-        for to in b.sample_points() {
-            for &from in eyes {
+    for k in 0..SAMPLE_POINTS {
+        for (pair, b, points) in &targets {
+            for &from in &pair.eyes {
                 lines += 1;
                 if lines > MAX_LINES {
-                    return Sight::Clear;
+                    return Sight::Unjudged;
                 }
-                match line(from, to, b, &mut lookup) {
+                match line(from, points[k], b, &mut lookup) {
                     Cell::Open => return Sight::Clear,
                     Cell::Changed => changed = true,
                     Cell::Solid => {}
@@ -633,12 +770,11 @@ pub fn aim(eyes: &[Vec3], boxes: &[Hitbox], dir: Vec3, slack: f64) -> Aim {
     Aim { hits, off }
 }
 
-/// [`aim`] for an attack whose client tick ended with the rotation `look`, `previous` the tick
-/// before's: any of `look`, `previous`, and `look`'s yaw with `previous`'s pitch. The client picks
-/// with the rotation its tick's move sends; the other two are a margin.
+/// [`aim`] over the pairs for an attack whose client tick ended with the rotation `look`,
+/// `previous` the tick before's: any of `look`, `previous`, and `look`'s yaw with `previous`'s
+/// pitch. The client picks with the rotation its tick's move sends; the other two are a margin.
 pub fn aim_looks(
-    eyes: &[Vec3],
-    boxes: &[Hitbox],
+    pairs: &[Pair],
     look_at: (f32, f32),
     previous: Option<(f32, f32)>,
     slack: f64,
@@ -649,12 +785,21 @@ pub fn aim_looks(
     }
     looks
         .iter()
-        .map(|&(yaw, pitch)| aim(eyes, boxes, look(yaw, pitch), slack))
-        .reduce(|a, b| Aim {
-            hits: a.hits || b.hits,
-            off: a.off.min(b.off),
+        .flat_map(|&(yaw, pitch)| {
+            pairs
+                .iter()
+                .map(move |p| aim(&p.eyes, &p.boxes, look(yaw, pitch), slack))
         })
-        .expect("one look at least")
+        .fold(
+            Aim {
+                hits: false,
+                off: f64::INFINITY,
+            },
+            |a, b| Aim {
+                hits: a.hits || b.hits,
+                off: a.off.min(b.off),
+            },
+        )
 }
 
 /// The angle, in degrees, between the look `dir` from `eye` and the line to the middle of `b`.
@@ -671,8 +816,7 @@ fn distance(a: Vec3, b: Vec3) -> f64 {
 /// What the server worked out of an attack, for the look that comes with its client tick's end.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judged {
-    pub eyes: Vec<Vec3>,
-    pub boxes: Vec<Hitbox>,
+    pub pairs: Vec<Pair>,
 }
 
 /// An attack heard, waiting to be judged.
@@ -688,8 +832,9 @@ pub struct Heard {
     pub judged: Option<Judged>,
 }
 
-/// Attacks held at most, waiting for their tick's end or for the game.
-const HELD: usize = 16;
+/// Attacks held at most, waiting for their tick's end or for the game: a client catching up sends
+/// at most 10 ticks' at once (`Minecraft.runTick`), one attack each.
+const HELD: usize = 40;
 /// Server ticks after it was heard an attack the game never judged is dropped.
 const STALE: u64 = 40;
 /// Server ticks an attack range is held after it shrank: the client hears of a smaller one (a game
@@ -707,6 +852,11 @@ pub struct State {
     last_look: Option<(f32, f32)>,
     /// The largest attack range lately and the server tick it last was.
     range: Option<(f64, u64)>,
+    /// The server tick an attack last went unheld: more than [`HELD`] at once.
+    overflowed: Option<u64>,
+    /// Where its vehicle and its feet were as the server last seated it, at the end of a server
+    /// tick ([`driver_feet`]).
+    pub seat: Option<(Vec3, Vec3)>,
 }
 
 impl State {
@@ -714,6 +864,7 @@ impl State {
     /// shown as it was in `window`.
     pub fn heard(&mut self, target: i32, window: (u64, u64), at: u64) {
         if self.heard.len() == HELD {
+            self.overflowed = Some(at);
             self.heard.pop_front();
             self.this_tick = self.this_tick.min(self.heard.len());
         }
@@ -758,6 +909,12 @@ impl State {
             .iter()
             .find(|h| h.target == target && h.judged.is_none())
             .map(|h| h.window)
+    }
+
+    /// Whether an attack went unheld lately, at server tick `now`: the game then has attacks the
+    /// checks never heard of.
+    pub fn overflowed(&self, now: u64) -> bool {
+        self.overflowed.is_some_and(|at| at + STALE >= now)
     }
 
     /// The game judged that attack: handed back for its aim when its look is in.
