@@ -1973,14 +1973,19 @@ impl Game<'_> {
     /// order of its levels: the Overworld, the Nether, the End.
     pub(super) fn native_levels_closing(&mut self) {
         for dim in Dim::all() {
-            // Each level closes after its final save: its failed entity reads
-            // are forgotten with it, never carried into another world.
-            if dim == self.dim {
-                self.save.clear_failed_entity_reads();
-            } else if let Some(parked) = self.levels.parked.get(&dim) {
-                parked.save.clear_failed_entity_reads();
-            }
             self.native_level_closed(dim);
+        }
+    }
+
+    /// Forget every level's failed entity reads. Only once no save can
+    /// follow: a closing that precedes the final save (a failed or crashing
+    /// stop saves afterwards, in `finish_server_save`) must keep its marks
+    /// until that save has skipped the unread records, so this is not part
+    /// of `native_levels_closing`.
+    pub(in crate::game) fn clear_failed_entity_reads(&mut self) {
+        self.save.clear_failed_entity_reads();
+        for parked in self.levels.parked.values() {
+            parked.save.clear_failed_entity_reads();
         }
     }
 

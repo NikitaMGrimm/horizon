@@ -4075,25 +4075,29 @@ impl SaveDir {
         // its list here (empty, since nothing was read) would delete the very
         // record that could not be read. Healthy chunks in the same batch
         // still save.
-        let failed = self
-            .failed_entity_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let records = chunks
-            .into_iter()
-            .filter(|((x, z), _)| !failed.contains(&(*x, *z)))
-            .map(|((x, z), entities)| {
-                let tag = (!entities.is_empty()).then(|| NamedTag {
-                    name: "".into(),
-                    tag: Tag::compound([
-                        ("DataVersion", Tag::Int(DATA_VERSION)),
-                        ("Position", Tag::IntArray(vec![x, z])),
-                        ("Entities", Tag::List(entities)),
-                    ]),
-                });
-                ((x, z), tag)
-            })
-            .collect();
+        let records = {
+            let failed = self
+                .failed_entity_reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            chunks
+                .into_iter()
+                .filter(|((x, z), _)| !failed.contains(&(*x, *z)))
+                .map(|((x, z), entities)| {
+                    let tag = (!entities.is_empty()).then(|| NamedTag {
+                        name: "".into(),
+                        tag: Tag::compound([
+                            ("DataVersion", Tag::Int(DATA_VERSION)),
+                            ("Position", Tag::IntArray(vec![x, z])),
+                            ("Entities", Tag::List(entities)),
+                        ]),
+                    });
+                    ((x, z), tag)
+                })
+                .collect()
+        };
+        // The lock is released here: `write_records` waits for the disk when
+        // `wait`, and chunk loaders reading entities must not stall behind it.
         self.write_records("entities", records, wait)
     }
 }

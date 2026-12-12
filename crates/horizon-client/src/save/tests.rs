@@ -2194,15 +2194,14 @@ fn a_failed_entity_read_preserves_the_stored_record_while_terrain_and_neighbours
     // The terrain still loads; the entity read fails and reads as no entities.
     assert!(save.load(0, 0, &registry, &biomes).is_some());
     assert!(save.load_entities(0, 0).is_empty());
-    // A later entity save writes nothing for (0, 0) — the empty-list delete
-    // that would erase the unread record — and leaves its stored bytes untouched.
-    save.save_entities(vec![((0, 0), vec![])]).unwrap();
+    // A later entity save in one batch writes nothing for (0, 0) — the
+    // empty-list delete that would erase the unread record — leaves its
+    // stored bytes untouched, and still saves the healthy neighbour.
+    let moved = Tag::compound([("id", string("minecraft:cow"))]);
+    save.save_entities(vec![((0, 0), vec![]), ((1, 0), vec![moved.clone()])])
+        .unwrap();
     save.flush().unwrap();
     assert_eq!(stored(&save), before);
-    // The healthy neighbour still saves its entities normally.
-    let moved = Tag::compound([("id", string("minecraft:cow"))]);
-    save.save_entities(vec![((1, 0), vec![moved.clone()])])
-        .unwrap();
     assert_eq!(save.load_entities(1, 0), vec![moved]);
     assert_eq!(stored(&save), before);
 }
