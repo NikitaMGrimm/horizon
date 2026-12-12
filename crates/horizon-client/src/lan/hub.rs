@@ -4910,6 +4910,9 @@ impl Hub {
                 // Lunge's impulse, and the server took two moves in the next tick
                 // (lunge_motion, every jump phase).
                 S::PlayerAction(p) => {
+                    if self.anticheat_dig_action(i, &p, ctx, events) {
+                        continue;
+                    }
                     let stab = p.action == 8;
                     // RELEASE_USE_ITEM, for the prediction's record: in the tick being heard.
                     // SWAP_ITEM_WITH_OFFHAND gives the hand in use the other's item, and the client
@@ -4933,6 +4936,7 @@ impl Hub {
                 // handleUseItem uses the player's position and known movement now:
                 // a later move must not overtake a throw before the game runs it.
                 S::UseItem(p) => {
+                    self.anticheat_use(i);
                     let (off_hand, sequence) = (p.hand == 1, p.sequence);
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItem(p))));
                     self.guests.update(i, |g| {
@@ -4971,6 +4975,9 @@ impl Hub {
                 // refused: the block went down without the place sound that only the
                 // placer's client plays (BlockItem.place's playSound(player, ...)).
                 S::UseItemOn(p) => {
+                    if self.anticheat_use_on(i, &p, ctx, events) {
+                        continue;
+                    }
                     self.block_used(i, p.pos, p.face);
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItemOn(p))));
                     *held = self.move_queued(i);
@@ -4984,6 +4991,7 @@ impl Hub {
                 // ContainerInput's codec (ByIdMap, OutOfBoundsStrategy.ZERO) reads an
                 // unknown click type as PICKUP.
                 S::ContainerClick(mut p) => {
+                    self.anticheat_click(i, events);
                     if !(0..=6).contains(&p.input) {
                         p.input = 0;
                     }
@@ -5011,6 +5019,7 @@ impl Hub {
             return;
         };
         self.guests.update(i, |g| {
+            g.anticheat.world.game_ticks += 1;
             if !g.movement_this_tick {
                 g.known_movement = [0.0; 3];
             }

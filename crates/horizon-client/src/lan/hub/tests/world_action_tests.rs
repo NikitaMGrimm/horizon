@@ -1,0 +1,588 @@
+//! The anticheat's `dig`, `place`, `fast_use` and `inventory` checks on packets as a client sends
+//! them: each cheat's packets, and the honest client's twin that stays clean.
+use super::pending_move_tests::{InboxItem, standing};
+use super::*;
+use horizon_anticheat::Check;
+use horizon_core::geometry::{Axis, VoxelShape};
+use horizon_core::nbt::Tag;
+use horizon_world::{
+    block_collision::BlockCollisionRegistry,
+    collision::CachedCollisionRegistry,
+    registry::{BlockRegistry, BlockStateId},
+};
+use std::sync::Arc;
+
+const STONE: BlockStateId = BlockStateId(1);
+const FEET: [f64; 3] = [0.5, 64.0, 0.5];
+
+fn shape_tag(shape: &VoxelShape) -> Tag {
+    let sizes = shape.sizes();
+    let mut bits = Vec::new();
+    for z in 0..sizes[2] {
+        for y in 0..sizes[1] {
+            for x in 0..sizes[0] {
+                bits.push(u8::from(shape.is_full(x as i32, y as i32, z as i32)));
+            }
+        }
+    }
+    let (min, max) = shape.discrete_bounds();
+    let mut fields = vec![
+        ("occupied", Tag::ByteArray(bits)),
+        ("cube", Tag::Byte(i8::from(shape.is_cube()))),
+        (
+            "cube_axes",
+            Tag::Byte(
+                shape
+                    .cube_coordinate_axes()
+                    .iter()
+                    .enumerate()
+                    .fold(0, |mask, (i, on)| mask | (i8::from(*on) << i)),
+            ),
+        ),
+        ("discrete_min", Tag::IntArray(min.to_vec())),
+        ("discrete_max", Tag::IntArray(max.to_vec())),
+    ];
+    for (axis, name) in [(Axis::X, "x"), (Axis::Y, "y"), (Axis::Z, "z")] {
+        fields.push((
+            name,
+            Tag::LongArray(
+                shape
+                    .coordinates(axis)
+                    .iter()
+                    .map(|v| v.to_bits() as i64)
+                    .collect(),
+            ),
+        ));
+    }
+    Tag::compound(fields)
+}
+
+/// Air and stone, stone a full cube.
+fn air_and_stone() -> (BlockRegistry, Tag) {
+    let states = vec![
+        Tag::compound([("id", Tag::String("minecraft:air".into()))]),
+        Tag::compound([("id", Tag::String("minecraft:stone".into()))]),
+    ];
+    let registry = BlockRegistry::from_nbt(&Tag::compound([
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+        ("states", Tag::List(states.clone())),
+        (
+            "defaults",
+            Tag::compound([
+                ("minecraft:air", Tag::Int(0)),
+                ("minecraft:stone", Tag::Int(1)),
+            ]),
+        ),
+    ]))
+    .unwrap();
+    let table = Tag::compound([
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+        ("states", Tag::List(states)),
+        (
+            "shapes",
+            Tag::List(vec![
+                shape_tag(&VoxelShape::empty()),
+                shape_tag(&VoxelShape::block()),
+            ]),
+        ),
+        ("cached_shapes", Tag::IntArray(vec![0, 1])),
+    ]);
+    (registry, table)
+}
+
+/// The anticheat's defaults, writing no log and no strikes file.
+fn quiet() -> horizon_anticheat::Config {
+    horizon_anticheat::Config {
+        log: String::new(),
+        strikes: String::new(),
+        ..horizon_anticheat::Config::default()
+    }
+}
+
+fn tick_end() -> S {
+    S::ClientTickEnd(horizon_protocol::packets::Empty)
+}
+
+fn dig(action: i32, pos: [i32; 3]) -> S {
+    S::PlayerAction(play::PlayerAction {
+        action,
+        pos,
+        direction: 1,
+        sequence: 1,
+    })
+}
+
+fn use_on(pos: [i32; 3], face: i32, cursor: [f32; 3]) -> S {
+    S::UseItemOn(play::UseItemOn {
+        hand: 0,
+        pos,
+        face,
+        cursor,
+        inside: false,
+        world_border: false,
+        sequence: 1,
+    })
+}
+
+fn look(yaw: f32, pitch: f32) -> S {
+    S::MovePlayerRot(play::MovePlayerRot {
+        yaw,
+        pitch,
+        flags: 1,
+    })
+}
+
+/// The yaw and pitch from the standing eyes at `FEET` to `to`, as vanilla's look numbers them.
+fn looking_at(to: [f64; 3]) -> (f32, f32) {
+    let eye = [FEET[0], FEET[1] + 1.62, FEET[2]];
+    let d: [f64; 3] = std::array::from_fn(|k| to[k] - eye[k]);
+    let yaw = (-d[0]).atan2(d[2]).to_degrees();
+    let pitch = (-d[1]).atan2(d[0].hypot(d[2])).to_degrees();
+    (yaw as f32, pitch as f32)
+}
+
+/// A guest standing at `FEET`, looking along `+z`, with the anticheat on.
+fn player() -> Hub {
+    let mut hub = standing(false, Vec::new());
+    hub.set_anticheat(quiet());
+    hub.guests.update(0, |g| {
+        g.position = FEET;
+        g.first_good = FEET;
+        g.last_reported = (FEET, [0.0, 0.0]);
+    });
+    hub
+}
+
+/// Guest 0 of `hub` sends `packets`, in a world with stone at `stone` (the chunks around the
+/// player held), drained until its inbox is empty. The events the hub handed on.
+fn send(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent> {
+    let (registry, table) = air_and_stone();
+    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
+    let mut world = World::new(BlockStateId(0), 0);
+    for x in -2..=1 {
+        for z in -2..=1 {
+            world
+                .chunks
+                .insert((x, z), Arc::new(crate::chunk::Chunk::empty(x, z)));
+        }
+    }
+    for &[x, y, z] in stone {
+        world.set(x, y, z, STONE).unwrap();
+    }
+    hub.guests.update(0, |g| {
+        g.inbox
+            .extend(packets.into_iter().map(InboxItem::uncredited))
+    });
+    let (mut next_entity, border) = (2, crate::worldborder::WorldBorder::default());
+    let mut ctx = TickCtx {
+        sea_level: 63,
+        world: &mut world,
+        entities: &[],
+        next_entity: &mut next_entity,
+        spawn: [0.5, 64.0, 0.5],
+        spawn_angle: [0.0; 2],
+        spawn_dimension: "minecraft:overworld",
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: Some(&collision),
+        border: &border,
+        streaming: None,
+    };
+    let mut events = Vec::new();
+    for _ in 0..20 {
+        if hub.guests[0].inbox.is_empty() {
+            break;
+        }
+        events.extend(hub.drain_packets(&mut ctx));
+        hub.ticks += 1;
+    }
+    events
+}
+
+/// The check's level for guest 0, to a tenth: levels decay while the ticks are drained.
+fn level(hub: &Hub, check: Check) -> f32 {
+    let config = &hub.anticheat.as_deref().unwrap().config;
+    (hub.guests[0].anticheat.vl(config, check, hub.ticks) * 10.0).round() / 10.0
+}
+
+/// A turn to the centre of block `pos`.
+fn aim(pos: [i32; 3]) -> S {
+    let (yaw, pitch) = looking_at(pos.map(|v| f64::from(v) + 0.5));
+    look(yaw, pitch)
+}
+
+/// The block actions the game was handed.
+fn handed(events: &[HostEvent]) -> Vec<[i32; 3]> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            HostEvent::Packet(_, p) => match &**p {
+                S::PlayerAction(a) => Some(a.pos),
+                S::UseItemOn(u) => Some(u.pos),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A nuker digs several blocks in one client tick; vanilla's client digs the one its tick picked,
+/// clicks queued in one tick included, and the next block a tick later.
+#[test]
+fn a_second_block_dug_in_one_client_tick_flags_and_is_dropped() {
+    let (a, b) = ([0, 63, 1], [1, 63, 1]);
+    let mut honest = player();
+    let events = send(
+        &mut honest,
+        vec![
+            aim(a),
+            dig(0, a),
+            dig(0, a),
+            dig(3, a),
+            tick_end(),
+            aim(b),
+            dig(0, b),
+            tick_end(),
+        ],
+        &[],
+    );
+    assert_eq!(level(&honest, Check::Dig), 0.0);
+    assert_eq!(handed(&events), [a, a, a, b]);
+
+    let mut nuker = player();
+    let events = send(
+        &mut nuker,
+        vec![
+            aim(a),
+            dig(0, a),
+            dig(3, a),
+            dig(0, b),
+            dig(3, b),
+            tick_end(),
+        ],
+        &[],
+    );
+    assert_eq!(level(&nuker, Check::Dig), 2.0);
+    assert_eq!(
+        handed(&events),
+        [a, a],
+        "the second block's actions were dropped"
+    );
+}
+
+/// An ABORT names the dig it ends, so a new block's START after it is one block for the tick.
+#[test]
+fn an_abort_of_the_last_dig_is_not_a_second_block() {
+    let mut honest = player();
+    send(
+        &mut honest,
+        vec![
+            aim([0, 63, 1]),
+            dig(0, [0, 63, 1]),
+            tick_end(),
+            dig(2, [0, 63, 1]),
+            aim([1, 63, 1]),
+            dig(0, [1, 63, 1]),
+            tick_end(),
+        ],
+        &[],
+    );
+    assert_eq!(level(&honest, Check::Dig), 0.0);
+}
+
+#[test]
+fn a_second_block_used_in_one_client_tick_flags() {
+    let top = [0.5, 1.0, 0.5];
+    let (yaw, pitch) = looking_at([0.5, 64.0, 1.5]);
+    let mut honest = player();
+    // Two clicks queued in one tick use the tick's pick twice.
+    send(
+        &mut honest,
+        vec![
+            look(yaw, pitch),
+            use_on([0, 63, 1], 1, top),
+            use_on([0, 63, 1], 1, top),
+            tick_end(),
+        ],
+        &[],
+    );
+    assert_eq!(level(&honest, Check::Place), 0.0);
+
+    let mut cheat = player();
+    send(
+        &mut cheat,
+        vec![
+            look(yaw, pitch),
+            use_on([0, 63, 1], 1, top),
+            use_on([0, 63, 2], 1, top),
+            tick_end(),
+        ],
+        &[],
+    );
+    assert_eq!(level(&cheat, Check::Place), 1.0);
+}
+
+#[test]
+fn a_block_out_of_reach_flags_and_one_in_reach_does_not() {
+    let mut honest = player();
+    // 3.5 blocks away, at eye height.
+    send(
+        &mut honest,
+        vec![aim([4, 65, 0]), dig(0, [4, 65, 0]), tick_end()],
+        &[],
+    );
+    assert_eq!(level(&honest, Check::Dig), 0.0);
+
+    let mut cheat = player();
+    // 7.5 blocks away: past the 4.5 of the range by 3.
+    let events = send(&mut cheat, vec![dig(0, [8, 65, 0]), tick_end()], &[]);
+    assert_eq!(level(&cheat, Check::Dig), 1.0);
+    assert!(handed(&events).is_empty());
+}
+
+/// Digging the ore behind a wall two blocks thick: no eye sees it. Behind one block the near miss
+/// only logs, and a wall the server changed lately (the client may not have it yet) is left out.
+#[test]
+fn a_dig_behind_two_solid_blocks_flags() {
+    let target = [4, 65, 0];
+    let wall = |thick: i32| -> Vec<[i32; 3]> {
+        let mut cells = Vec::new();
+        for x in 2..2 + thick {
+            for y in 60..72 {
+                for z in -4..=4 {
+                    cells.push([x, y, z]);
+                }
+            }
+        }
+        cells
+    };
+    let mut cheat = player();
+    send(
+        &mut cheat,
+        vec![aim(target), dig(0, target), tick_end()],
+        &wall(2),
+    );
+    assert_eq!(level(&cheat, Check::Dig), 1.0);
+
+    let mut one = player();
+    send(
+        &mut one,
+        vec![aim(target), dig(0, target), tick_end()],
+        &wall(1),
+    );
+    assert_eq!(level(&one, Check::Dig), 0.0);
+
+    let mut changed = player();
+    let cells: Vec<(i32, i32, i32)> = wall(2).iter().map(|c| (c[0], c[1], c[2])).collect();
+    changed.anticheat_blocks_changed(&cells);
+    send(
+        &mut changed,
+        vec![aim(target), dig(0, target), tick_end()],
+        &wall(2),
+    );
+    assert_eq!(level(&changed, Check::Dig), 0.0);
+}
+
+/// A tunnel: the client digs the next block as soon as its own break shows, before the server's
+/// break of the block in front reaches the hub's world.
+#[test]
+fn a_dig_past_blocks_the_client_just_broke_is_clean() {
+    let mut honest = player();
+    let wall = [[2, 65, 0], [3, 65, 0], [2, 66, 0], [3, 66, 0]];
+    let mut packets = Vec::new();
+    for b in wall {
+        packets.extend([aim(b), dig(0, b), dig(3, b), tick_end()]);
+    }
+    packets.extend([aim([4, 65, 0]), dig(0, [4, 65, 0]), tick_end()]);
+    // Every eye but the ones through the tunnel is behind solid blocks.
+    let mut stone: Vec<[i32; 3]> = Vec::new();
+    for x in 2..=3 {
+        for y in 60..72 {
+            for z in -4..=4 {
+                stone.push([x, y, z]);
+            }
+        }
+    }
+    send(&mut honest, packets, &stone);
+    assert_eq!(level(&honest, Check::Dig), 0.0);
+}
+
+/// Placing against the bottom of the block under the feet: the eyes are 1.6 above that face.
+#[test]
+fn a_use_on_a_face_the_eyes_are_behind_flags() {
+    let below = [0, 63, 0];
+    let mut honest = player();
+    let (yaw, pitch) = looking_at([0.5, 64.0, 0.5]);
+    send(
+        &mut honest,
+        vec![
+            use_on(below, 1, [0.5, 1.0, 0.5]),
+            look(yaw, pitch),
+            tick_end(),
+        ],
+        &[below],
+    );
+    assert_eq!(level(&honest, Check::Place), 0.0);
+
+    let mut cheat = player();
+    send(
+        &mut cheat,
+        vec![
+            use_on(below, 0, [0.5, 0.0, 0.5]),
+            look(yaw, pitch),
+            tick_end(),
+        ],
+        &[below],
+    );
+    assert_eq!(level(&cheat, Check::Place), 1.0);
+}
+
+/// A scaffold places on the side of the block behind and under it while it looks ahead; a bridging
+/// player looks at the face it clicks, and turns there in the same tick.
+#[test]
+fn a_placement_off_the_ticks_look_flags() {
+    let behind = [0, 63, -1];
+    let cursor = [0.5, 0.5, 1.0];
+    let hit = [0.5, 63.5, 0.0];
+    let mut honest = player();
+    let (yaw, pitch) = looking_at(hit);
+    send(
+        &mut honest,
+        vec![use_on(behind, 3, cursor), look(yaw, pitch), tick_end()],
+        &[behind],
+    );
+    assert_eq!(level(&honest, Check::Place), 0.0);
+
+    let mut scaffold = player();
+    send(
+        &mut scaffold,
+        vec![use_on(behind, 3, cursor), look(0.0, 0.0), tick_end()],
+        &[behind],
+    );
+    assert_eq!(level(&scaffold, Check::Place), 1.0);
+}
+
+/// Fast break: the client's STOP right after START, a fifth of the way through stone with a
+/// diamond pickaxe, is refused; after its five ticks it isn't.
+#[test]
+fn a_stop_before_the_block_could_be_dug_is_refused() {
+    let best = 8.0 / 1.5 / 30.0;
+    let pos = [0, 63, 1];
+    let conn = |hub: &Hub| hub.guests[0].conn;
+    let mut honest = player();
+    let c = conn(&honest);
+    honest.anticheat_dig_started(c, pos, best);
+    for _ in 0..4 {
+        honest.client_tick_end(c);
+    }
+    let (_, refused) = honest.anticheat_dig_stopped(c, pos, best);
+    assert!(!refused);
+    assert_eq!(level(&honest, Check::Dig), 0.0);
+
+    let mut cheat = player();
+    let c = conn(&cheat);
+    cheat.anticheat_dig_started(c, pos, best);
+    cheat.client_tick_end(c);
+    let (_, refused) = cheat.anticheat_dig_stopped(c, pos, best);
+    assert!(refused);
+    assert_eq!(level(&cheat, Check::Dig), 1.0);
+    // A STOP of another block than the dig's is not timed.
+    cheat.anticheat_dig_started(c, pos, best);
+    let (_, refused) = cheat.anticheat_dig_stopped(c, [5, 63, 5], best);
+    assert!(!refused);
+}
+
+/// Creative players and spectators aren't judged.
+#[test]
+fn creative_digging_is_not_judged() {
+    let mut creative = player();
+    creative.guests.update(0, |g| g.change_game_mode(1));
+    send(
+        &mut creative,
+        vec![
+            dig(0, [0, 63, 1]),
+            dig(0, [1, 63, 1]),
+            dig(0, [20, 63, 1]),
+            tick_end(),
+        ],
+        &[],
+    );
+    assert_eq!(level(&creative, Check::Dig), 0.0);
+}
+
+fn click(slot: i16) -> S {
+    S::ContainerClick(play::ContainerClick {
+        container: 0,
+        state: 0,
+        slot,
+        button: 0,
+        input: 1,
+        changed: Vec::new(),
+        carried: None,
+    })
+}
+
+fn input(flags: u8) -> S {
+    S::PlayerInput(play::PlayerInput { flags })
+}
+
+/// A player walking opens its inventory and clicks in the same tick, before its input lets go of
+/// the keys; then it shift-clicks on. One clicking on while it still walks has no screen open.
+#[test]
+fn clicks_while_walking_on_flag_inventory() {
+    let mut honest = player();
+    let mut packets = vec![
+        input(1),
+        tick_end(),
+        click(9),
+        tick_end(),
+        input(0),
+        tick_end(),
+    ];
+    for slot in 10..20 {
+        packets.extend([click(slot), tick_end()]);
+    }
+    send(&mut honest, packets, &[]);
+    assert_eq!(level(&honest, Check::Inventory), 0.0);
+
+    let mut cheat = player();
+    let mut packets = vec![input(1), tick_end()];
+    for slot in 9..12 {
+        packets.extend([click(slot), tick_end(), tick_end()]);
+    }
+    send(&mut cheat, packets, &[]);
+    assert_eq!(level(&cheat, Check::Inventory), 2.0);
+}
+
+#[test]
+fn an_item_used_in_every_tick_for_three_seconds_flags_fast_use() {
+    let use_item = || {
+        S::UseItem(play::UseItem {
+            hand: 0,
+            sequence: 1,
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+    };
+    let mut honest = player();
+    // Holding the use key: a use every 4 ticks.
+    let mut packets = Vec::new();
+    for t in 0..120 {
+        if t % 4 == 0 {
+            packets.push(use_item());
+        }
+        packets.push(tick_end());
+    }
+    send(&mut honest, packets, &[]);
+    assert_eq!(level(&honest, Check::FastUse), 0.0);
+
+    let mut cheat = player();
+    let packets = (0..60).flat_map(|_| [use_item(), tick_end()]).collect();
+    send(&mut cheat, packets, &[]);
+    assert_eq!(level(&cheat, Check::FastUse), 1.0);
+}

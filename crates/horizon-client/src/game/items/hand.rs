@@ -558,6 +558,16 @@ impl Game<'_> {
     /// end asks the mods' `native_player_break_speed`. Every dig's progress comes from
     /// here: single player's, a host's for each guest, a remote client's own.
     pub(super) fn destroy_progress(&mut self, pos: [i32; 3]) -> f32 {
+        self.destroy_progress_as(pos, false)
+    }
+    /// The anticheat's `fast_break` measure: [`Self::destroy_progress`] at the best the player
+    /// could have had on its client a moment ago, on the ground, out of water and without mining
+    /// fatigue (the server can't play which of those its client had on each tick, and an effect
+    /// reaches the client a moment after the server).
+    pub(in crate::game) fn best_destroy_progress(&mut self, pos: [i32; 3]) -> f32 {
+        self.destroy_progress_as(pos, true)
+    }
+    fn destroy_progress_as(&mut self, pos: [i32; 3], best: bool) -> f32 {
         let state = self.world.block(pos[0], pos[1], pos[2]);
         let facts = self.res.facts().get(state);
         if facts.hardness == -1.0 {
@@ -578,12 +588,20 @@ impl Game<'_> {
                 0.0
             },
             haste: self.potions.effects.haste_mining_factor(),
-            mining_fatigue: self.potions.effects.mining_fatigue_scale(),
+            mining_fatigue: if best {
+                1.0
+            } else {
+                self.potions.effects.mining_fatigue_scale()
+            },
             block_break_speed,
-            submerged_mining_speed: self
-                .mining_eyes_in_water()
-                .then(|| self.submerged_mining_speed()),
-            on_ground: self.player.as_ref().is_none_or(|p| p.ground.on_ground),
+            submerged_mining_speed: if best {
+                // Only a speed above 1 under water helps.
+                Some(self.submerged_mining_speed()).filter(|&s| s > 1.0)
+            } else {
+                self.mining_eyes_in_water()
+                    .then(|| self.submerged_mining_speed())
+            },
+            on_ground: best || self.player.as_ref().is_none_or(|p| p.ground.on_ground),
         };
         let mut speed = horizon_items::mining::destroy_speed(tool_speed, &player);
         let mut canceled = false;

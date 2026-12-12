@@ -294,6 +294,11 @@ impl Game<'_> {
                         }
                         if !one_hit {
                             self.guest_dig_feedback(conn);
+                            // The anticheat's `fast_break` times the dig from here.
+                            let best = self.as_guest(conn, |g| g.best_destroy_progress(pos));
+                            if let (Some(best), Some(host)) = (best, self.lan.as_mut()) {
+                                host.hub.anticheat_dig_started(conn, pos, best);
+                            }
                         }
                     }
                 }
