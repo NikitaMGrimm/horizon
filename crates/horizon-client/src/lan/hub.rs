@@ -4730,12 +4730,20 @@ impl Hub {
                 // the player (or land them on the ground, losing a falling attack's critical
                 // hit) before the game checks their reach and state.
                 S::Attack(p) => {
-                    self.guests.update_nameless(i, |g| {
-                        if let Some(record) = g.record.as_mut() {
-                            record.attacked();
-                        }
-                    });
                     if !self.anticheat_attack(i, p.id, events) {
+                        // Player.attack slows the attacking client itself only where the
+                        // target's hurtClient lets the hit through (another player, mostly)
+                        // and with extra knockback, which a client's own attributes give only
+                        // a sprinting hit (attack_strength::attacker_slows_after_hit).
+                        let player = self.guests.iter().any(|o| o.entity_id == p.id);
+                        self.guests.update_nameless(i, |g| {
+                            if player
+                                && g.client_sprinting
+                                && let Some(record) = g.record.as_mut()
+                            {
+                                record.attacked();
+                            }
+                        });
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
                     }
@@ -4929,7 +4937,15 @@ impl Hub {
                         main.map(|s| &s.item) != g.offhand.as_ref().map(|s| &s.item)
                     };
                     self.guests.update(i, |g| {
-                        if stab && let Some(record) = g.record.as_mut() {
+                        let spear = g
+                            .inventory
+                            .get(g.selected)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|s| s.item.ends_with("_spear"));
+                        if stab
+                            && spear
+                            && let Some(record) = g.record.as_mut()
+                        {
                             record.attacked();
                         }
                         let stops = p.action == 6 || (p.action == 7 && swapped(g));

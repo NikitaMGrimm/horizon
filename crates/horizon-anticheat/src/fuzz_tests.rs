@@ -509,6 +509,7 @@ fn a_sped_up_client_is_kicked_within_seconds_to_minutes() {
             frame: &mut |_| 1000.0 / 60.0,
             work: &mut |_| 5.0,
             catch_up: u32::MAX,
+            answer: 0.0,
         });
         let mut player = Player::default();
         let (mut first, mut kicked) = (None, None);

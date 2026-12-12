@@ -255,6 +255,30 @@ fn a_push_taken_a_tick_early_is_taken() {
     assert_eq!(pushes(&ignored).0, 1);
 }
 
+/// A push on a tick the client attacked: the attack's own slowdown cuts its speed across, which
+/// isn't judged then, but a client that drops the lift still counts.
+#[test]
+fn a_push_on_an_attack_tick_is_judged_up() {
+    let push = |taken| Push {
+        tick: 25,
+        velocity: [0.3, 0.42, -0.5],
+        heard: true,
+        excused: false,
+        taken,
+    };
+    let run = || Run {
+        attack_at: Some(25),
+        ..Run::walk()
+    };
+    let pushes = |steps: &[Step]| steps.iter().map(|s| s.over.movement.pushes).sum::<u32>();
+    let Some(taken) = steps_in(run(), |_, _, honest| honest, Some(push(true))) else {
+        return;
+    };
+    assert_eq!(pushes(&taken), 0);
+    let ignored = steps_in(run(), |_, _, honest| honest, Some(push(false))).unwrap();
+    assert_eq!(pushes(&ignored), 1);
+}
+
 /// A tick on the ground that climbs a block (a step hack), where vanilla steps 0.6 at most: the
 /// walk's own half-slab step counts nothing.
 #[test]

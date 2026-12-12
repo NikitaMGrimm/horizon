@@ -1558,6 +1558,9 @@ mod tests {
         /// The client takes the push a tick before the record says it saw it (a mob's knockback
         /// sent ahead of the tick's ping).
         push_early: bool,
+        /// The client attacks on this tick with a sprinting hit: its own speed across is cut to
+        /// 0.6 (`Player.causeExtraKnockback`).
+        attack_at: Option<usize>,
         /// Ticks `.0 .. .1` are never played, and the record keeps fewer than the gap: at tick `.1`
         /// the replay can't catch up and starts again ([`Replay::rebased`]) where the client is.
         gap: Option<(usize, usize)>,
@@ -1605,6 +1608,7 @@ mod tests {
                 teleport: None,
                 burst: None,
                 push_early: false,
+                attack_at: None,
                 gap: None,
                 blocks: Vec::new(),
                 attributes: None,
@@ -1717,6 +1721,11 @@ mod tests {
             {
                 let v = horizon_protocol::buf::LpVec3::quantize(push.velocity);
                 client.velocity = Vec3::new(v[0], v[1], v[2]);
+            }
+            if run.attack_at == Some(i) {
+                record.attacked();
+                client.velocity.x *= 0.6;
+                client.velocity.z *= 0.6;
             }
             if let Some((_, sprint)) = run_attributes.filter(|&(at, _)| at == i) {
                 record.changed(tick, Change::Attributes { sprint });

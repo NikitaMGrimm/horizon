@@ -15,6 +15,14 @@ const FLAG_WINDOW_MS: f64 = 10_000.0;
 /// How far, in milliseconds, a client's spent time may sit behind the send time of the first
 /// ping it answered since its last tick end ([`Clock`]).
 pub const CLOCK_SLACK_MS: f64 = 250.0;
+/// The most the client's ticks may fall behind the server's clock with no answered ping to
+/// say why (a client that never answers, or answers late), besides its silences.
+pub const CLOCK_STALE_MS: f64 = 10_000.0;
+/// A wait between two tick ends heard at least this long is a silence (a stall, a frozen
+/// frame): its backlog is the client's time, not saved up.
+const CLOCK_GAP_MS: f64 = 1_000.0;
+/// The most silence kept: the keep-alive drops a client silent for 30 s.
+const CLOCK_MOST_SILENCE_MS: f64 = 30_000.0;
 /// Tick ends after a tick-rate change during which [`Clock`] starts again at each: the ticks still
 /// on their way were the old rate's.
 const CLOCK_GRACE: u32 = 40;
@@ -86,8 +94,13 @@ impl Balance {
 /// a pause for a burst. A client's ticks are never earlier than its clock lets them be, and each
 /// reaches the server after it was sent, so an honest client's spent time stays at or below the
 /// server's clock however its latency rises, falls, stalls or catches up; what goes over it is
-/// counted, once (the spent time goes back to the clock). It starts at the first ping answered,
-/// so a backlog from before the server pinged counts nothing.
+/// counted, once (the spent time goes back to the clock).
+///
+/// A client that answers no pings, or answers them too late for the server to match, is held to
+/// [`CLOCK_STALE_MS`] behind the clock instead, plus the silences it had (no tick end heard for
+/// [`CLOCK_GAP_MS`]), which run down as its tick ends come again: a stall's backlog arrives at
+/// once, and is the client's time. It starts that far behind at its first tick end, so a backlog
+/// from before it was heard counts nothing.
 #[derive(Clone, Debug)]
 pub struct Clock {
     /// The time the client's ticks have spent, in milliseconds of the server's clock.
@@ -96,6 +109,10 @@ pub struct Clock {
     anchor: Option<f64>,
     /// Tick ends left that start again ([`CLOCK_GRACE`]).
     grace: u32,
+    /// When the last tick end was heard.
+    heard: Option<f64>,
+    /// Silences heard ([`CLOCK_GAP_MS`]), less the time heard since, in milliseconds.
+    silence: f64,
     /// Surplus counted and not yet flagged, in milliseconds.
     pending: f64,
     /// Milliseconds of the server's clock since the last flag.
@@ -108,6 +125,8 @@ impl Default for Clock {
             spent: None,
             anchor: None,
             grace: 0,
+            heard: None,
+            silence: 0.0,
             pending: 0.0,
             since_flag_ms: 1000.0,
         }
@@ -129,15 +148,22 @@ impl Clock {
         if !tick.is_finite() || !now_ms.is_finite() {
             return;
         }
+        if let Some(heard) = self.heard {
+            let wait = (now_ms - heard).max(0.0);
+            self.silence = if wait >= CLOCK_GAP_MS {
+                (self.silence + wait).min(CLOCK_MOST_SILENCE_MS)
+            } else {
+                (self.silence - wait).max(0.0)
+            };
+        }
+        self.heard = Some(now_ms);
         if self.grace > 0 {
             self.grace -= 1;
             self.spent = None;
         }
-        let floor = anchor.map(|a| a - CLOCK_SLACK_MS);
-        let Some(spent) = self.spent.or(floor) else {
-            return;
-        };
-        let spent = spent.max(floor.unwrap_or(f64::NEG_INFINITY)) + tick;
+        let stale = now_ms - CLOCK_STALE_MS - self.silence;
+        let floor = anchor.map_or(stale, |a| (a - CLOCK_SLACK_MS).max(stale));
+        let spent = self.spent.unwrap_or(floor).max(floor) + tick;
         if spent > now_ms {
             self.pending += spent - now_ms;
             self.spent = Some(now_ms);
@@ -204,7 +230,13 @@ pub(crate) mod sim {
         pub work: &'a mut dyn FnMut(f64) -> f64,
         /// The most ticks a frame runs (vanilla's 10); the rest are dropped.
         pub catch_up: u32,
+        /// How long after a ping reaches it the client answers (vanilla: at once; infinite:
+        /// never).
+        pub answer: f64,
     }
+
+    /// The oldest ping the hub still matches an answer to: its ledger keeps the last 64.
+    const MATCHED_MS: f64 = 64.0 * 50.0;
 
     /// Each server tick's start and what it heard by then.
     pub fn run(m: Model<'_>) -> Vec<(f64, Vec<Heard>)> {
@@ -231,7 +263,7 @@ pub(crate) mod sim {
         let (mut frame, mut owed, mut next_ping) = (0.0_f64, 0.0_f64, 0);
         let mut previous = 0.0;
         while frame < end {
-            while next_ping < reached.len() && reached[next_ping] <= frame {
+            while next_ping < reached.len() && reached[next_ping] + m.answer <= frame {
                 sent.push((frame, Heard::Pong(pings[next_ping])));
                 next_ping += 1;
             }
@@ -277,7 +309,8 @@ pub(crate) mod sim {
             previous = start;
             for h in heard {
                 match h {
-                    Heard::Pong(sent) => clock.pong(sent),
+                    Heard::Pong(sent) if start - sent <= MATCHED_MS => clock.pong(sent),
+                    Heard::Pong(_) => {}
                     Heard::TickEnd => clock.tick_end(start, 20.0),
                 }
             }
@@ -427,6 +460,7 @@ mod tests {
             frame,
             work,
             catch_up: 10,
+            answer: 0.0,
         });
         flags.iter().map(|f| f.1).sum()
     }
@@ -541,6 +575,40 @@ mod tests {
             );
             assert_eq!(surplus, 0.0, "{fps} fps");
         }
+        // Latency too long for the hub to match a ping's answer (6 s each way) for a minute,
+        // clearing over 5 s; and heavy loss, up to 5 s of retransmission each way every 8 s.
+        let slow = |t: f64| {
+            if (20_000.0..80_000.0).contains(&t) {
+                6_000.0
+            } else if (80_000.0..85_000.0).contains(&t) {
+                6_000.0 + (40.0 - 6_000.0) * (t - 80_000.0) / 5_000.0
+            } else {
+                40.0
+            }
+        };
+        assert_eq!(
+            honest(150.0, &mut { slow }, &mut { slow }, &mut fps60, &mut quick),
+            0.0,
+            "6 s latency"
+        );
+        for seed in [13, 14] {
+            let lossy = |seed: u64| {
+                let mut r = rand(seed);
+                let mut until = 0.0;
+                move |t: f64| {
+                    if t % 8_000.0 < 20.0 {
+                        until = t + r() * 5_000.0;
+                    }
+                    if t < until { until - t + 80.0 } else { 80.0 }
+                }
+            };
+            let (mut down, mut up) = (lossy(seed), lossy(seed + 100));
+            assert_eq!(
+                honest(300.0, &mut down, &mut up, &mut fps60, &mut quick),
+                0.0,
+                "heavy loss, seed {seed}"
+            );
+        }
         // An autosave every 15 s.
         let mut save = |t: f64| if t % 15_000.0 < 50.0 { 2_600.0 } else { 5.0 };
         let mut r = rand(9);
@@ -578,6 +646,11 @@ mod tests {
 
     /// A client whose game runs `speed` times as fast at each moment, 80 ms each way: the surplus.
     fn sped_up(seconds: f64, speed: &mut dyn FnMut(f64) -> f64) -> f64 {
+        sped_up_answering(seconds, 0.0, speed)
+    }
+
+    /// [`sped_up`], answering each ping `answer` ms after it arrives.
+    fn sped_up_answering(seconds: f64, answer: f64, speed: &mut dyn FnMut(f64) -> f64) -> f64 {
         let flags = counted(Model {
             seconds,
             down: &mut steady(80.0),
@@ -586,8 +659,23 @@ mod tests {
             frame: &mut steady(1000.0 / 60.0),
             work: &mut steady(5.0),
             catch_up: u32::MAX,
+            answer,
         });
         flags.iter().map(|f| f.1).sum()
+    }
+
+    /// A client that answers no pings, or answers each 4 s late (past what the hub matches), is
+    /// held [`CLOCK_STALE_MS`] behind the clock: sped up, it is counted for all but that.
+    #[test]
+    fn a_client_that_withholds_its_answers_is_still_counted() {
+        for answer in [f64::INFINITY, 4_000.0] {
+            let surplus = sped_up_answering(120.0, answer, &mut |_| 1.5);
+            let expected = 120_000.0 * 0.5 - CLOCK_STALE_MS;
+            assert!(
+                surplus >= expected - 1_500.0,
+                "answering after {answer} ms: {surplus} of {expected}"
+            );
+        }
     }
 
     /// A sped-up client is counted for all it runs ahead, less the slack and its latency, and one

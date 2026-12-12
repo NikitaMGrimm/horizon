@@ -12,9 +12,10 @@ pub struct State {
     pending: f32,
     /// When `pending` last changed, in milliseconds of the server's clock.
     pending_at: f64,
-    /// The server tick until which the unsent rule doesn't count: the client sends no position
-    /// while it watches through another entity (`LocalPlayer.sendPosition`, `isControlledCamera`)
-    /// or before it has loaded its level (`sendChanges`, `hasClientLoaded`), only its tick ends.
+    /// The server tick before which the unsent and push rules don't count: the client sends no
+    /// position while it watches through another entity (`LocalPlayer.sendPosition`,
+    /// `isControlledCamera`) or before it has loaded its level (`sendChanges`, `hasClientLoaded`),
+    /// only its tick ends, and takes no push before then.
     pub quiet_until: u64,
     /// The client is loading the level the server moved it to (a level change's respawn, which
     /// keeps the player and its `loading` off), until its ServerboundPlayerLoadedPacket.

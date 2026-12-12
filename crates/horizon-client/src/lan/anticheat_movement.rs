@@ -27,7 +27,7 @@ pub(super) fn quiet(g: &mut Guest, tick: u64) {
         .loading_since
         .is_some_and(|since| tick - since <= MOST_LOADING_TICKS);
     if g.watching || loads {
-        m.quiet_until = tick + QUIET_TICKS;
+        m.quiet_until = tick + QUIET_TICKS + 1;
     }
 }
 
@@ -42,12 +42,19 @@ impl Hub {
     ) {
         let now = self.ticks as f64 * 50.0;
         // Vanilla's client sends no position while the camera is another entity or its level
-        // loads ([`horizon_anticheat::movement::State::quiet_until`]).
+        // loads ([`horizon_anticheat::movement::State::quiet_until`]), and moves with no push
+        // (an explosion's) before it has loaded.
         let g = &self.guests[i];
-        let quiet = g.watching || self.ticks <= g.anticheat.movement.quiet_until;
-        let m = &MovementOver {
-            unsent: if quiet { 0 } else { m.unsent },
-            ..*m
+        let quiet = g.watching || self.ticks < g.anticheat.movement.quiet_until;
+        let m = &if quiet {
+            MovementOver {
+                unsent: 0,
+                pushes: 0,
+                partial: 0,
+                ..*m
+            }
+        } else {
+            *m
         };
         let Some(ac) = self.anticheat.as_deref_mut() else {
             return;

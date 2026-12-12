@@ -164,7 +164,8 @@ checks! {
     /// time its ticks have spent beyond the server's clock, that time never counted as more than
     /// [`timer::CLOCK_SLACK_MS`] behind the send time of a ping it had answered ([`timer::Clock`]: 1
     /// for each 80 ms, at most 3 a second), which a client on time never reaches whatever its
-    /// connection does: latency that rises or clears, stalls and their backlog. It kicks by default:
+    /// connection does: latency that rises or clears, stalls and their backlog. A client that answers
+    /// no pings is held to [`timer::CLOCK_STALE_MS`] behind the clock. It kicks by default:
     /// 1.1 times as fast in about 20 s, 1.03 times in about 1.5 minutes. A balance that wall-clock time
     /// fills, capped so a pause can't be saved up for a burst, also logs a client `tolerance_ms`
     /// ahead (once every 10 s), with no level.

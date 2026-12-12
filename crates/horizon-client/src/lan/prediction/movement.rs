@@ -277,7 +277,7 @@ impl Replay {
         }
         let push = m.push.take();
         // An attack's own slowdown takes 0.4 of what the tick and the next move across: their
-        // pushes aren't judged.
+        // pushes are judged up only.
         if attacked {
             m.attacked = 2;
         }
@@ -316,7 +316,7 @@ impl Replay {
         }
         // A tick with no position is one the client moved less than 2.0E-4 in
         // (`LocalPlayer.sendPosition`): a push it stood through counts as any other.
-        if let Some(p) = push.filter(|_| !attacking) {
+        if let Some(p) = push {
             // Across and up apart: a client may drop either (an anti-knockback that keeps the
             // lift, or the other way round). Each: its size, and how far short of it the client
             // fell along it (the replay applied it).
@@ -334,7 +334,12 @@ impl Replay {
                 (across_p, -along(off), along(early), true),
                 (p[1].abs(), -up(off), up(early), false),
             ];
-            let judged = || parts.into_iter().filter(|&(size, ..)| size >= MIN_PUSH);
+            // An attack's own slowdown cuts only the attacker's speed across.
+            let judged = || {
+                parts
+                    .into_iter()
+                    .filter(|&(size, .., across)| size >= MIN_PUSH && !(across && attacking))
+            };
             let taken_early = judged().all(|(size, _, early, _)| early >= TAKEN * size);
             let least = judged()
                 .filter(|_| !taken_early)
