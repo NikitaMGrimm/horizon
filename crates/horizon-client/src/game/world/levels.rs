@@ -1893,6 +1893,11 @@ impl Game<'_> {
             self.entity_attachments.remove(id);
         }
         self.enter_level(back)?;
+        // The level leaves memory after its save: its failed entity reads are
+        // forgotten with it, not carried into a later open of the level.
+        if let Some(parked) = self.levels.parked.get(&dim) {
+            parked.save.clear_failed_entity_reads();
+        }
         self.levels.parked.remove(&dim);
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Unload, &census);
@@ -1968,6 +1973,13 @@ impl Game<'_> {
     /// order of its levels: the Overworld, the Nether, the End.
     pub(super) fn native_levels_closing(&mut self) {
         for dim in Dim::all() {
+            // Each level closes after its final save: its failed entity reads
+            // are forgotten with it, never carried into another world.
+            if dim == self.dim {
+                self.save.clear_failed_entity_reads();
+            } else if let Some(parked) = self.levels.parked.get(&dim) {
+                parked.save.clear_failed_entity_reads();
+            }
             self.native_level_closed(dim);
         }
     }
