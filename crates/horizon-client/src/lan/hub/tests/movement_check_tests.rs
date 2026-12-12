@@ -74,3 +74,33 @@ fn the_speed_rule_only_logs_until_it_acts() {
         "{text}"
     );
 }
+
+/// A player watching through another entity sends no position, as vanilla's client does then:
+/// its positionless ticks are not counted, until two seconds after it stops watching.
+#[test]
+fn positionless_ticks_while_watching_another_entity_are_not_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut hub, conn, at) = hub_logging_to(&dir.path().join("anticheat.log"));
+    let over = Over {
+        movement: MovementOver {
+            unsent: 1,
+            ..MovementOver::default()
+        },
+        ..Over::default()
+    };
+    hub.guests.update(0, |g| g.watching = true);
+    for _ in 0..4 {
+        hub.anticheat_tick(20.0);
+        hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
+        hub.ticks += 25;
+    }
+    hub.guests.update(0, |g| g.watching = false);
+    hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
+    let config = &hub.anticheat.as_deref().unwrap().config;
+    let check = horizon_anticheat::Check::Movement;
+    assert_eq!(hub.guests[0].anticheat.vl(config, check, hub.ticks), 0.0);
+    hub.ticks += 41;
+    hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
+    let config = &hub.anticheat.as_deref().unwrap().config;
+    assert!(hub.guests[0].anticheat.vl(config, check, hub.ticks) > 1.0);
+}

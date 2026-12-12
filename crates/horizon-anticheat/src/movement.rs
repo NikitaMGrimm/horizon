@@ -10,6 +10,9 @@
 pub struct State {
     /// Weight counted and not yet flagged.
     pub pending: f32,
+    /// The last server tick the player watched through another entity (`ServerPlayer.getCamera()
+    /// != this`): its client sends no position then, which the unsent rule must not count.
+    pub watched: Option<u64>,
     shadow: f32,
     /// When the shadow score last changed, and when it last said it would kick, in milliseconds
     /// of the server's clock.

@@ -9,6 +9,9 @@ use horizon_anticheat::Check;
 
 /// The weight flagged at once.
 const AT_ONCE: f32 = 0.5;
+/// Server ticks after the player stops watching through another entity during which positionless
+/// ticks are still not counted: the catch-up that held them may come that much later.
+const AFTER_WATCHING: u64 = 40;
 
 impl Hub {
     /// Guest `i`'s catch-up counted `m` in `dimension`.
@@ -20,6 +23,17 @@ impl Hub {
         events: &mut Vec<HostEvent>,
     ) {
         let now = self.ticks as f64 * 50.0;
+        // Vanilla `LocalPlayer.sendPosition` sends nothing while the camera is another entity.
+        let g = &self.guests[i];
+        let watched = g.watching
+            || g.anticheat
+                .movement
+                .watched
+                .is_some_and(|t| self.ticks.saturating_sub(t) <= AFTER_WATCHING);
+        let m = &MovementOver {
+            unsent: if watched { 0 } else { m.unsent },
+            ..*m
+        };
         let Some(ac) = self.anticheat.as_deref_mut() else {
             return;
         };

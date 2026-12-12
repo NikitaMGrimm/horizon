@@ -336,6 +336,13 @@ impl Hub {
         if elapsed.is_some_and(|e| e > STALL) {
             ac.stalled_until = self.ticks + AFTER_STALL;
         }
+        for i in 0..self.guests.len() {
+            if self.guests[i].watching {
+                let tick = self.ticks;
+                self.guests
+                    .update(i, |g| g.anticheat.movement.watched = Some(tick));
+            }
+        }
         if !ac.config.runs(Check::Timer) {
             return events;
         }
