@@ -396,6 +396,82 @@ fn a_flick_onto_a_running_player_drawn_late_never_flags() {
     }
 }
 
+/// A player sprinting past behind, 150 ms of ping away: a multi aura hitting it and a mob in
+/// front in one tick is still wide and kicked within a few ticks, and an aura swapping to it each
+/// tick (turning to it) still logs its swaps. The look's longer window doesn't loosen either.
+#[test]
+fn targets_far_apart_stay_wide_against_a_sprinting_player_at_150_ms() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    for case in ["one tick", "swaps"] {
+        let mut world = scene(f, Yard::Bare, &mut Rng::new(0));
+        let start = Vec3::new(20.5, f64::from(FLOOR), 20.5);
+        let mut bench = Bench::new(f, &mut world, start);
+        bench.hub.set_anticheat(recording());
+        bench.hub.guests.update(0, |g| {
+            g.record
+                .get_or_insert_default()
+                .teleported([start.x, start.y, start.z], false);
+        });
+        let (x, y, z) = (start.x, start.y, start.z);
+        bench.entities = vec![mob(7, [x, y, z + 2.5], [0.0; 3])];
+        add_player(&mut bench, 2, 40, [x, y, z - 3.5]);
+        let (lag, mut runner) = (3u64, (x, 0.28f64));
+        let (mut first_level, mut kicked) = (None, None);
+        for tick in 0..120u64 {
+            let now = bench.hub.ticks;
+            let behind = tick % 2 == 1;
+            let yaw = if case == "swaps" && behind {
+                180.0
+            } else {
+                0.0
+            };
+            let (mut packets, _) = bench.step(0, yaw, Claim::Honest, tick);
+            let attacks = match case {
+                "one tick" if tick > 0 => vec![attack(7), swing(), attack(40), swing()],
+                "swaps" => vec![attack(if behind { 40 } else { 7 }), swing()],
+                _ => Vec::new(),
+            };
+            packets.splice(1..1, attacks);
+            if let Some(S::Pong(p)) = packets.iter_mut().find(|p| matches!(p, S::Pong(_))) {
+                p.id = now.saturating_sub(lag) as u32 as i32;
+            }
+            bench.serve(packets);
+            // Sprinting to and fro behind the player.
+            if (runner.0 + runner.1 - x).abs() > 1.0 {
+                runner.1 = -runner.1;
+            }
+            runner.0 += runner.1;
+            let (rx, v) = runner;
+            bench.hub.guests.update(1, |g| {
+                g.position = [rx, y, z - 3.5];
+                g.known_movement = [v, 0.0, 0.0];
+            });
+            bench.replay();
+            let level = bench.level(Check::Combat);
+            if level > 0.0 {
+                first_level.get_or_insert(level);
+            }
+            if bench.kicked().is_some() {
+                kicked = Some(tick);
+                break;
+            }
+        }
+        let swaps = hints(&bench, Hint::Swap(0.0));
+        println!(
+            "sprinting player at 150 ms, {case}: first level {first_level:?}, kicked at tick {kicked:?}, {swaps} swap hints"
+        );
+        if case == "one tick" {
+            assert!(first_level.is_some_and(|l| l >= 5.0), "{first_level:?}");
+            assert!(kicked.is_some_and(|t| t < 10), "{kicked:?}");
+        } else {
+            assert!(swaps > 0, "no swap hint");
+            assert_eq!(kicked, None);
+        }
+    }
+}
+
 /// Knockback that lifts the player (a hit from a mob or from a player, ClientboundSetEntityMotion),
 /// then an attack on the way down: a fall the server's push made, which the replay plays, or takes
 /// from the client where it was excused (a push next to another entity). Never a fake crit.

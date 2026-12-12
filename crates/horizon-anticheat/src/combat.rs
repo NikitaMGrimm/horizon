@@ -244,8 +244,8 @@ impl Hint {
 pub struct Seen {
     pub at: [f64; 3],
     pub slack: f64,
-    /// How much farther than a player's its box may reach from `at`, in blocks: for the look
-    /// ([`off_look`]), as a crosshair may pick a big box far from its middle.
+    /// How much farther it may be off `at` for the look only ([`off_look`]), in blocks: a big box
+    /// a crosshair may pick far from its middle, and how far it moved while the client drew it late.
     pub size: f64,
 }
 

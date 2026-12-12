@@ -18,10 +18,14 @@ const HELD_USES: [&str; 5] = [
 /// What a target's position may be off from where the server has it, in blocks, besides its own
 /// speed over the client's ping: the middle of a box taken as 0.9 above its feet.
 const TARGET_SLACK: f64 = 0.6;
-/// Server ticks a client sees an entity later than its ping says, besides: it draws others where
-/// they were, catching up over three ticks (`LivingEntity.lerpSteps`), and both sides tick in
-/// their own phase.
-const VIEW_TICKS: u64 = 5;
+/// Server ticks besides the ping that a target may have moved since the client picked it, for
+/// targets far apart ([`Foul::WideTargets`], the swap hint): the tick of the attack and the next.
+const PICK_TICKS: u64 = 2;
+/// Ticks more for the look ([`Seen::size`]): a client draws others where they were, catching up
+/// over three ticks (`LivingEntity.lerpSteps`), and both sides tick in their own phase. Only the
+/// look gets them: a client aiming where it draws a running player is a person, and far-apart
+/// targets keep their tighter window.
+const DRAWN_TICKS: u64 = 3;
 /// The ping, in server ticks, taken for a client the replay doesn't record (300 ms).
 const UNKNOWN_PING: u64 = 6;
 /// The jump key in ServerboundPlayerInputPacket's flags.
@@ -47,7 +51,8 @@ const BIG_SLACK: f64 = 3.0;
 
 impl Hub {
     /// Where the server has entity `target` for guest `i`'s attack, with how far it may have moved
-    /// since the guest's client saw it: its speed over the client's ping and [`VIEW_TICKS`] more.
+    /// since the guest's client saw it: its speed over the client's ping and [`PICK_TICKS`] more, and
+    /// [`DRAWN_TICKS`] more of it for the look.
     fn combat_seen(&self, i: usize, target: i32, entities: &[EntityState]) -> Option<Seen> {
         let g = &self.guests[i];
         let ping = g
@@ -75,7 +80,8 @@ impl Hub {
             (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2])
                 .sqrt()
                 .min(4.0);
-        let slack = speed * (ping + VIEW_TICKS) as f64 + TARGET_SLACK;
+        let slack = speed * (ping + PICK_TICKS) as f64 + TARGET_SLACK;
+        let size = size + speed * DRAWN_TICKS as f64;
         let at = [at[0], at[1] + 0.9, at[2]];
         at.iter()
             .all(|v| v.is_finite())
