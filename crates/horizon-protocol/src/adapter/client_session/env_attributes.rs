@@ -400,19 +400,11 @@ fn attribute_colour(data: &Tag, name: &str, default: i32) -> Option<i32> {
         Some("override") => argument()?,
         Some("alpha_blend") => {
             let source = argument()?;
-            if source.alpha == 1.0 {
-                source
-            } else if source.alpha == 0.0 {
-                base
-            } else {
-                let alpha = source.alpha + base.alpha * (1.0 - source.alpha);
-                ArgbColor {
-                    red: (source.red * source.alpha + base.red * (alpha - source.alpha)) / alpha,
-                    green: (source.green * source.alpha + base.green * (alpha - source.alpha))
-                        / alpha,
-                    blue: (source.blue * source.alpha + base.blue * (alpha - source.alpha)) / alpha,
-                    alpha,
-                }
+            ArgbColor {
+                red: base.red + (source.red - base.red) * source.alpha,
+                green: base.green + (source.green - base.green) * source.alpha,
+                blue: base.blue + (source.blue - base.blue) * source.alpha,
+                alpha: base.alpha,
             }
         }
         Some("add") => {
@@ -856,6 +848,13 @@ mod tests {
                 ),
             ]),
         )]);
+        let string_colour_biome = Tag::compound([(
+            "attributes",
+            Tag::compound([(
+                "minecraft:visual/water_fog_color",
+                Tag::compound([("argument", s("#55020202")), ("modifier", s("alpha_blend"))]),
+            )]),
+        )]);
         let dimensions = read(
             &registry_data(
                 ServerVersion::V1_21_10,
@@ -888,7 +887,10 @@ mod tests {
                 ServerVersion::V1_21_10,
                 &payload(
                     "minecraft:worldgen/biome",
-                    vec![("aether:hot", Some(biome))],
+                    vec![
+                        ("aether:hot", Some(biome)),
+                        ("aether:hot_string_colour", Some(string_colour_biome)),
+                    ],
                 ),
             )
             .unwrap()
@@ -920,6 +922,15 @@ mod tests {
                 .get("effects")
                 .and_then(|effects| effects.get("water_fog_color")),
             Some(&Tag::Int(0x02031a))
+        );
+        assert_eq!(
+            biomes.entries[1]
+                .data
+                .as_ref()
+                .unwrap()
+                .get("effects")
+                .and_then(|effects| effects.get("water_fog_color")),
+            Some(&Tag::Int(0x040422))
         );
     }
 
