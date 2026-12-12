@@ -563,15 +563,15 @@ fn a_withholding_client_sending_long_batches_is_kicked() {
     assert!(kicked.is_some_and(|s| s <= 40.0), "kicked at {kicked:?} s");
 }
 
-/// A client that answers every second ping at once and holds the others 29 s (within the 30 s
-/// ledger), sending a held answer before each tick end, banking at 0.6× for 80 s and then speeding
-/// up: out-of-order answers are ignored, so it cannot bank and is kicked within 15 s of speeding
-/// up.
+/// A client that answers every second ping at once and holds the others 28.95 s (within the 30 s
+/// ledger, landing on the same tick ahead of the fresh answer), sending a held answer before each
+/// tick end, banking at 0.6× for 80 s and then speeding up: out-of-order answers are ignored, so
+/// it cannot bank and is kicked within 15 s of speeding up.
 #[test]
 fn a_client_holding_old_answers_for_a_burst_is_kicked() {
     use crate::timer::Clock;
     let config = Config::default();
-    let (down, up, hold, bank_ms, end_ms) = (80.0, 80.0, 29_000.0, 80_000.0, 140_000.0);
+    let (down, up, hold, bank_ms, end_ms) = (80.0, 80.0, 28_950.0, 80_000.0, 140_000.0);
     for factor in [1.2_f64, 2.0] {
         let mut clock = Clock::default();
         let mut player = Player::default();
