@@ -232,7 +232,9 @@ impl Game<'_> {
                         Restricted,
                         Air,
                         Accepted,
+                        Refused,
                     }
+                    let mut flagged = Vec::new();
                     let start = self.as_guest(conn, |g| {
                         if g.creative {
                             let _ = g.break_block(pos);
@@ -250,6 +252,18 @@ impl Game<'_> {
                             });
                             return StartDig::Air;
                         }
+                        // The anticheat's `dig` sight, by this level's blocks with the actions
+                        // heard before this START applied: a refused one sends the block back.
+                        if let Some(host) = g.lan.as_mut() {
+                            let (events, refused) =
+                                host.hub
+                                    .anticheat_dig_sight(conn, pos, &g.world, Some(g.collision));
+                            flagged = events;
+                            if refused {
+                                host.hub.send_block_correction(conn, &g.world, pos);
+                                return StartDig::Refused;
+                            }
+                        }
                         let _ = g.attack_block(pos);
                         g.mining = Some(Mining {
                             pos,
@@ -259,6 +273,9 @@ impl Game<'_> {
                         });
                         StartDig::Accepted
                     });
+                    for event in flagged {
+                        self.lan_log_event(event);
+                    }
                     if matches!(start, Some(StartDig::Accepted | StartDig::Air)) {
                         let Some(host) = self.lan.as_mut() else {
                             return;

@@ -176,7 +176,7 @@ fn leaves_taken_by_shears_in_one_hit_are_not_flagged() {
 
 /// Stone dug just after a switch from an Efficiency V diamond pickaxe to a plain one: the server
 /// takes up the new tool's attributes at once, its client only when they arrive (a round trip
-/// later), mining at the old speed till then. Digs in that while are not flagged (26.3's server
+/// later, its ping), mining at the old speed till then. Digs in that while are not flagged (26.3's server
 /// finishes them with its delayed destroy); the same quick digs long after the switch are.
 #[test]
 #[ignore = "daily"]
@@ -191,6 +191,10 @@ fn digs_at_the_old_speed_right_after_a_tool_switch_are_never_flagged() {
     // Diamond pickaxe 8 + 26 over stone's 1.5 ×30 is 0.756 a tick: the client's progress reaches 1
     // in its second tick (one end after START). Plain, it takes six.
     for lag in [0, 1, 3, 6] {
+        // The round trip the lag is: the client hears of the switch `lag` ticks after it.
+        game.lan.as_ref().unwrap().hub.guests[0]
+            .latency
+            .store(lag * 50, std::sync::atomic::Ordering::Relaxed);
         game.lan_guest_packet(CONN, carry(0));
         for _ in 0..2 {
             game.tick_guests();

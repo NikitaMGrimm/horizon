@@ -3,6 +3,11 @@
 //! client sent them, where the guest's position and look are the ones its client had for each, and
 //! the server's blocks as the last tick left them.
 use super::super::hub::{HostEvent, Hub, TickCtx};
+use crate::world::World;
+use horizon_world::block_collision::BlockCollisionRegistry;
+
+/// The blocks a rule reads: a level's world and its block shapes (None: not judged).
+type Level<'a, 'r> = (&'a World, Option<&'a BlockCollisionRegistry<'r>>);
 use horizon_anticheat::world::{self, Hit, Look};
 use horizon_anticheat::{Check, inventory};
 use horizon_protocol::packets::play;
@@ -154,28 +159,28 @@ impl Hub {
     }
 
     /// The fewest solid blocks between guest `i`'s eyes and `points` of block `target`, by the
-    /// server's blocks as the last tick left them: a block the server changed lately (the guest's
-    /// own accepted digs and placements too) and one in a chunk the server doesn't have are left
-    /// out, as its client may not have them as the server does. None: not judged.
+    /// blocks of `level`: a block the server changed lately (the guest's own accepted digs and
+    /// placements too) and one in a chunk the server doesn't have are left out, as its client may
+    /// not have them as the server does. None: not judged.
     fn world_walls(
         &self,
         i: usize,
-        ctx: &TickCtx,
+        level: Level<'_, '_>,
         eye: world::Eye,
         target: [i32; 3],
         points: impl Iterator<Item = [f64; 3]> + Clone,
     ) -> Option<u32> {
-        let binding = ctx.collision?;
+        let (blocks, binding) = (level.0, level.1?);
         let ac = self.anticheat.as_deref()?;
         let g = &self.guests[i];
         let now = self.ticks;
         let registry = binding.registry();
         // Only changes the game made count: a dig or use the server refused changed nothing.
         let solid = |c: [i32; 3]| {
-            if ac.world.changed(c, now) || !ctx.world.loaded(c[0], c[2]) {
+            if ac.world.changed(c, now) || !blocks.loaded(c[0], c[2]) {
                 return false;
             }
-            let state = ctx.world.block(c[0], c[1], c[2]);
+            let state = blocks.block(c[0], c[1], c[2]);
             // A barrier's outline is empty to a player not holding one: a pick goes through it.
             binding
                 .cached_shapes()
@@ -193,15 +198,13 @@ impl Hub {
     /// Guest `i`'s eye height on the server, and whether its client may be swimming or crawling
     /// while the server still has it standing (the first tick of either, under lag): water at its
     /// feet or eyes, or a block where a standing player's head would be.
-    fn world_eye(&self, i: usize, ctx: &TickCtx) -> world::Eye {
+    fn world_eye(&self, i: usize, blocks: &World) -> world::Eye {
         let g = &self.guests[i];
         let height = g.eye_height();
         let [x, y, z] = g.position;
         let state = |cx: f64, cy: f64, cz: f64| {
             let [bx, by, bz] = [cx, cy, cz].map(|v| v.floor() as i32);
-            ctx.world
-                .loaded(bx, bz)
-                .then(|| ctx.world.block(bx, by, bz).0)
+            blocks.loaded(bx, bz).then(|| blocks.block(bx, by, bz).0)
         };
         let wet = [y, y + height]
             .into_iter()
@@ -239,14 +242,14 @@ impl Hub {
         check: Check,
         eye: world::Eye,
         pos: [i32; 3],
-        (ctx, points): (&TickCtx, impl FnOnce() -> Vec<[f64; 3]>),
+        (level, points): (Level<'_, '_>, impl FnOnce() -> Vec<[f64; 3]>),
         events: &mut Vec<HostEvent>,
     ) -> bool {
         let place = check == Check::Place;
         if let Some(dropped) = self.guests[i].anticheat.world.targets.verdict(pos, place) {
             return dropped;
         }
-        let dropped = self.world_where(i, check, eye, pos, Some((ctx, points())), events);
+        let dropped = self.world_where(i, check, eye, pos, Some((level, points())), events);
         self.guests
             .update(i, |g| g.anticheat.world.targets.judge(pos, place, dropped));
         dropped
@@ -260,7 +263,7 @@ impl Hub {
         check: Check,
         eye: world::Eye,
         pos: [i32; 3],
-        sight: Option<(&TickCtx, Vec<[f64; 3]>)>,
+        sight: Option<(Level<'_, '_>, Vec<[f64; 3]>)>,
         events: &mut Vec<HostEvent>,
     ) -> bool {
         let verb = if check == Check::Dig { "dug" } else { "used" };
@@ -279,8 +282,26 @@ impl Hub {
             );
             self.world_log(i, check, LOG_REACH, &detail);
         }
-        if let Some((ctx, points)) = sight
-            && let Some(walls) = self.world_walls(i, ctx, eye, pos, points.into_iter())
+        if let Some(sight) = sight {
+            dropped |= self.world_sight(i, check, eye, pos, sight, events);
+        }
+        dropped
+    }
+
+    /// The sight of `points` of `pos` from guest `i`'s eyes, for `check`: past two solid blocks
+    /// flags, past one logs. Returns whether the action is dropped.
+    fn world_sight(
+        &mut self,
+        i: usize,
+        check: Check,
+        eye: world::Eye,
+        pos: [i32; 3],
+        (level, points): (Level<'_, '_>, Vec<[f64; 3]>),
+        events: &mut Vec<HostEvent>,
+    ) -> bool {
+        let verb = if check == Check::Dig { "dug" } else { "used" };
+        let mut dropped = false;
+        if let Some(walls) = self.world_walls(i, level, eye, pos, points.into_iter())
             && walls > 0
         {
             let detail = format!(
@@ -327,14 +348,11 @@ impl Hub {
             );
             dropped |= self.flag(i, Check::Dig, 1.0, &detail, events);
         }
-        let eye = self.world_eye(i, ctx);
+        let eye = self.world_eye(i, ctx.world);
+        // A START's sight is the game's to judge (`anticheat_dig_sight`), once the actions heard
+        // before it are applied.
         if !dropped && self.world_judged(i) {
-            dropped |= if p.action == 0 {
-                let points = || world::block_points(pos).collect();
-                self.world_where_once(i, Check::Dig, eye, pos, (ctx, points), events)
-            } else {
-                self.world_where(i, Check::Dig, eye, pos, None, events)
-            };
+            dropped |= self.world_where(i, Check::Dig, eye, pos, None, events);
         }
         if !dropped && self.world_judged(i) {
             let g = &self.guests[i];
@@ -416,10 +434,11 @@ impl Hub {
         // A pick from inside a block hits it from within: no face, no sight.
         let hit: [f64; 3] = std::array::from_fn(|k| f64::from(pos[k]) + f64::from(p.cursor[k]));
         let judged = self.world_judged(i) && !p.inside && hit.iter().all(|v| v.is_finite());
-        let eye = self.world_eye(i, ctx);
+        let eye = self.world_eye(i, ctx.world);
+        let level = (&*ctx.world, ctx.collision);
         if !dropped && judged {
             dropped |=
-                self.world_where_once(i, Check::Place, eye, pos, (ctx, || vec![hit]), events);
+                self.world_where_once(i, Check::Place, eye, pos, (level, || vec![hit]), events);
         }
         if !dropped && judged {
             let g = &self.guests[i];
@@ -603,10 +622,51 @@ impl Hub {
         }
     }
 
-    /// The largest mining speed inputs `conn` had over the last client ticks, for `fast_break`.
+    /// The largest mining speed inputs `conn` had over its last round trip of client ticks, for
+    /// `fast_break`.
     pub fn anticheat_speed_floor(&self, conn: u32) -> Option<world::Speeds> {
         let g = self.guests.iter().find(|g| g.conn == conn)?;
-        g.anticheat.world.speeds.best(g.anticheat.world.game_ticks)
+        let window = world::speed_window(g.latency.load(std::sync::atomic::Ordering::Relaxed));
+        g.anticheat
+            .world
+            .speeds
+            .best(g.anticheat.world.game_ticks, window)
+    }
+
+    /// The game is starting guest `conn`'s dig of block `pos` (a START it accepted, on a block):
+    /// `dig`'s sight rule, by `blocks` as the game has them now, the actions heard before this one
+    /// applied (a burst's earlier ticks broke blocks the hub heard as still there). Judged once a
+    /// client tick for each block. Returns the events of a flag and whether the START is refused
+    /// (the block goes back to the client).
+    pub fn anticheat_dig_sight(
+        &mut self,
+        conn: u32,
+        pos: [i32; 3],
+        blocks: &World,
+        collision: Option<&BlockCollisionRegistry<'_>>,
+    ) -> (Vec<HostEvent>, bool) {
+        let mut events = Vec::new();
+        if !self.world_runs(Check::Dig) {
+            return (events, false);
+        }
+        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
+            return (events, false);
+        };
+        let g = &self.guests[i];
+        if g.creative() || g.spectator() || !self.world_judged(i) {
+            return (events, false);
+        }
+        let tick = g.anticheat.world.game_ticks;
+        if let Some(refused) = g.anticheat.world.dug.verdict(tick, pos) {
+            return (events, refused);
+        }
+        let eye = self.world_eye(i, blocks);
+        let points = world::block_points(pos).collect();
+        let level = (blocks, collision);
+        let refused = self.world_sight(i, Check::Dig, eye, pos, (level, points), &mut events);
+        self.guests
+            .update(i, |g| g.anticheat.world.dug.judge(tick, pos, refused));
+        (events, refused)
     }
 
     /// The game started guest `conn`'s dig of `pos` (a START it accepted, not broken at once), the

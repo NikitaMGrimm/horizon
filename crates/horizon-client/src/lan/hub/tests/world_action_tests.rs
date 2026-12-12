@@ -178,13 +178,14 @@ pub(super) fn stone_table() -> ChunkEncoder {
     )
 }
 
-/// Guest 0 of `hub` sends `packets`, in a world with stone at `stone` and at each block it uses,
-/// as its client sees them (the chunks around the player held), drained until its inbox is empty.
-/// The events the hub handed on.
+/// Guest 0 of `hub` sends `packets`, in a world with stone at `stone` and at each block it uses or
+/// starts to dig, as its client sees them (the chunks around the player held), drained until its
+/// inbox is empty. The events the hub handed on.
 fn send(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent> {
     let mut blocks = stone.to_vec();
     blocks.extend(packets.iter().filter_map(|p| match p {
         S::UseItemOn(u) => Some(u.pos),
+        S::PlayerAction(a) if a.action == 0 => Some(a.pos),
         _ => None,
     }));
     send_in(hub, packets, &blocks)
@@ -202,6 +203,26 @@ fn send_wet(
     packets: Vec<S>,
     stone: &[[i32; 3]],
     water: &[[i32; 3]],
+) -> Vec<HostEvent> {
+    send_world(hub, packets, stone, water, false)
+}
+
+/// `send_in` for a player whose START breaks its block at once (haste and Efficiency on stone).
+fn send_instamining(hub: &mut Hub, packets: Vec<S>, stone: &[[i32; 3]]) -> Vec<HostEvent> {
+    send_world(hub, packets, stone, &[], true)
+}
+
+/// Guest 0 of `hub` sends `packets` in a world with stone at `stone` and water at `water`. The
+/// game's part runs after each drain, in the order the hub handed the packets on, as the game
+/// does: a START on a block is judged by `dig`'s sight on the blocks as the actions before it
+/// left them (a refused one isn't among the events returned), and breaks its block when
+/// `instant`; a STOP breaks its block; a tick end is the game's.
+fn send_world(
+    hub: &mut Hub,
+    packets: Vec<S>,
+    stone: &[[i32; 3]],
+    water: &[[i32; 3]],
+    instant: bool,
 ) -> Vec<HostEvent> {
     let (registry, table) = air_and_stone();
     let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
@@ -249,21 +270,42 @@ fn send_wet(
             break;
         }
         let heard = hub.drain_packets(&mut ctx);
-        let broken: Vec<(i32, i32, i32)> = heard
-            .iter()
-            .filter_map(|e| match e {
-                HostEvent::Packet(_, p) => match &**p {
-                    S::PlayerAction(a) if a.action == 3 => Some((a.pos[0], a.pos[1], a.pos[2])),
-                    _ => None,
+        let mut broken = Vec::new();
+        for event in heard {
+            let breaks = match &event {
+                HostEvent::Packet(conn, p) => match &**p {
+                    S::PlayerAction(a) if a.action == 0 => {
+                        let [x, y, z] = a.pos;
+                        if ctx.world.block(x, y, z) == BlockStateId(0) {
+                            false
+                        } else {
+                            let (_, refused) =
+                                hub.anticheat_dig_sight(*conn, a.pos, ctx.world, Some(&collision));
+                            if refused {
+                                continue;
+                            }
+                            instant
+                        }
+                    }
+                    S::PlayerAction(a) => a.action == 3,
+                    _ => false,
                 },
-                _ => None,
-            })
-            .collect();
-        for &(x, y, z) in &broken {
-            ctx.world.set(x, y, z, BlockStateId(0)).unwrap();
+                HostEvent::TickEnd(conn) => {
+                    hub.client_tick_end(*conn);
+                    false
+                }
+                _ => false,
+            };
+            if let (true, HostEvent::Packet(_, p)) = (breaks, &event)
+                && let S::PlayerAction(a) = &**p
+            {
+                let [x, y, z] = a.pos;
+                ctx.world.set(x, y, z, BlockStateId(0)).unwrap();
+                broken.push((x, y, z));
+            }
+            events.push(event);
         }
         hub.anticheat_blocks_changed(&broken);
-        events.extend(heard);
         hub.ticks += 1;
     }
     events
@@ -498,6 +540,44 @@ fn a_dig_past_blocks_only_started_flags() {
     }
     send(&mut cheat, packets, &stone);
     assert!(level(&cheat, Check::Dig) > 0.0);
+}
+
+/// Blocks in a line along +x from the eyes, each behind the ones before it.
+const LINE: [[i32; 3]; 4] = [[2, 65, 0], [3, 65, 0], [4, 65, 0], [5, 65, 0]];
+
+/// A still player instamining a line, its ticks after the first heard in one burst (no move
+/// between them): each START comes after the block before it broke in the game, so none is
+/// behind walls. The same STARTs with nothing broken before them flag.
+#[test]
+fn a_still_instaminers_burst_is_clean() {
+    let mut honest = player();
+    let mut packets = vec![aim(LINE[0])];
+    for b in LINE {
+        packets.extend([dig(0, b), tick_end()]);
+    }
+    let events = send_instamining(&mut honest, packets.clone(), &LINE);
+    assert_eq!(level(&honest, Check::Dig), 0.0);
+    assert_eq!(handed(&events), LINE.to_vec());
+
+    let mut cheat = player();
+    send(&mut cheat, packets, &LINE);
+    assert!(level(&cheat, Check::Dig) > 0.0);
+}
+
+/// Two digs in a line under a 14-tick lag spike, then a START on the block behind them: the
+/// game broke both before it judges the third.
+#[test]
+fn digs_in_a_line_under_a_lag_spike_are_clean() {
+    let mut honest = player();
+    let mut packets = vec![aim(LINE[0])];
+    for b in &LINE[..2] {
+        packets.push(dig(0, *b));
+        packets.extend((0..5).map(|_| tick_end()));
+        packets.extend([dig(3, *b), tick_end()]);
+    }
+    packets.extend([dig(0, LINE[2]), tick_end()]);
+    send(&mut honest, packets, &LINE);
+    assert_eq!(level(&honest, Check::Dig), 0.0);
 }
 
 /// Placing against the bottom of the block under the feet: the eyes are 1.6 above that face.

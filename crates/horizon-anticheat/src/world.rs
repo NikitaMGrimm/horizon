@@ -101,10 +101,17 @@ impl Speeds {
     }
 }
 
-/// Client ticks a speed input is remembered after the server changed it. The server updates the
-/// equipment attributes (`LivingEntity.detectEquipmentUpdates`, server only) and effects, and the
-/// client mines at the old ones until the update reaches it, a round trip of client ticks later.
+/// The most client ticks a speed input is remembered after the server changed it. The server
+/// updates the equipment attributes (`LivingEntity.detectEquipmentUpdates`, server only) and
+/// effects, and the client mines at the old ones until the update reaches it, a round trip of
+/// client ticks later: [`speed_window`].
 pub const SPEED_WINDOW: u64 = 40;
+
+/// Client ticks a speed input is remembered for a player whose round trip is `ping_ms`: the
+/// round trip in ticks and 6 more, at most [`SPEED_WINDOW`].
+pub fn speed_window(ping_ms: i32) -> u64 {
+    (u64::try_from(ping_ms).unwrap_or(0).div_ceil(50) + 6).min(SPEED_WINDOW)
+}
 
 /// The speed inputs a player had over the last [`SPEED_WINDOW`] client ticks.
 #[derive(Clone, Debug, Default)]
@@ -129,20 +136,52 @@ impl SpeedMemory {
         }
     }
 
-    /// The largest of each input held within the window before client tick `now`.
-    pub fn best(&self, now: u64) -> Option<Speeds> {
+    /// The largest of each input held within `window` client ticks before client tick `now`.
+    pub fn best(&self, now: u64, window: u64) -> Option<Speeds> {
         let mut best: Option<Speeds> = None;
         for (k, &(_, speeds)) in self.held.iter().enumerate() {
             if self
                 .held
                 .get(k + 1)
-                .is_some_and(|&(ended, _)| ended + SPEED_WINDOW < now)
+                .is_some_and(|&(ended, _)| ended + window < now)
             {
                 continue;
             }
             best = Some(best.map_or(speeds, |b| b.max(speeds)));
         }
         best
+    }
+}
+
+/// Verdicts of one client tick, in the game's order: a block named again in the same tick gets
+/// the first one.
+#[derive(Clone, Debug, Default)]
+pub struct Verdicts {
+    tick: u64,
+    judged: Vec<([i32; 3], bool)>,
+}
+
+impl Verdicts {
+    /// Whether block `pos` was refused when client tick `tick` judged it, if it was.
+    pub fn verdict(&self, tick: u64, pos: [i32; 3]) -> Option<bool> {
+        if self.tick != tick {
+            return None;
+        }
+        self.judged
+            .iter()
+            .find(|&&(p, _)| p == pos)
+            .map(|&(_, refused)| refused)
+    }
+
+    /// Client tick `tick`'s verdict on block `pos`.
+    pub fn judge(&mut self, tick: u64, pos: [i32; 3], refused: bool) {
+        if self.tick != tick {
+            self.tick = tick;
+            self.judged.clear();
+        }
+        if self.judged.len() < 64 {
+            self.judged.push((pos, refused));
+        }
     }
 }
 
@@ -177,6 +216,8 @@ pub struct Actions {
     pub fast_digs: u32,
     /// The mining speed inputs of the last client ticks, for `fast_break`.
     pub speeds: SpeedMemory,
+    /// The sight verdicts on the STARTs of the client tick the game is at.
+    pub dug: Verdicts,
     /// Looks to judge at the end of the tick: the eyes' feet, the eye height the server has, and
     /// what the tick's pick hit (a point, or a block).
     pub looks: Vec<Look>,
@@ -487,8 +528,38 @@ mod tests {
         for t in 10..60 {
             memory.note(t, slow);
             let expected = if t <= 10 + SPEED_WINDOW { 26.0 } else { 0.0 };
-            assert_eq!(memory.best(t).unwrap().efficiency, expected, "tick {t}");
+            let best = memory.best(t, SPEED_WINDOW).unwrap();
+            assert_eq!(best.efficiency, expected, "tick {t}");
         }
+    }
+
+    /// A fast tool held for one tick in every 39 is remembered only for the player's round trip
+    /// and 6 ticks: on a 100 ms round trip, 8 ticks.
+    #[test]
+    fn a_speed_held_now_and_then_is_remembered_for_the_round_trip() {
+        let fast = Speeds {
+            efficiency: 26.0,
+            break_speed: 1.0,
+            haste: 1.0,
+        };
+        let slow = Speeds {
+            efficiency: 0.0,
+            break_speed: 1.0,
+            haste: 1.0,
+        };
+        let window = speed_window(100);
+        assert_eq!(window, 8);
+        assert_eq!(speed_window(5000), SPEED_WINDOW);
+        let mut memory = SpeedMemory::default();
+        let mut lowest = f64::INFINITY;
+        for t in 0..400 {
+            memory.note(t, if t % 39 == 0 { fast } else { slow });
+            lowest = lowest.min(memory.best(t, window).unwrap().efficiency);
+            if t % 39 > 9 {
+                assert_eq!(memory.best(t, window).unwrap().efficiency, 0.0, "tick {t}");
+            }
+        }
+        assert_eq!(lowest, 0.0);
     }
 
     #[test]

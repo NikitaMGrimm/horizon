@@ -280,11 +280,38 @@ impl Server {
             border: &border,
             streaming: None,
         };
-        let _ = self.hub.drain_packets(&mut ctx);
-        // The packets read off the front of the inbox: whole ticks' changes are the game's now,
-        // and a part-read tick's are too, its actions read before its move.
+        let events = self.hub.drain_packets(&mut ctx);
+        // The packets read off the front of the inbox: the game takes them in order, a START on
+        // a block judged by `dig`'s sight on the blocks the ticks before it left, and each tick's
+        // changes made at its tick end; a part-read tick's are made too, its actions read before
+        // its move.
         let mut read = before - self.hub.guests[0].inbox.len();
         let mut changed = Vec::new();
+        for event in events {
+            match event {
+                HostEvent::Packet(conn, p) => {
+                    if let S::PlayerAction(a) = &*p
+                        && a.action == 0
+                        && self.world_has(a.pos)
+                    {
+                        let world = &self.world;
+                        let collision = Some(&self.collision);
+                        let _ = self.hub.anticheat_dig_sight(conn, a.pos, world, collision);
+                    }
+                }
+                HostEvent::TickEnd(conn) => {
+                    let (count, changes) = self.heard.pop_front().unwrap();
+                    read -= count;
+                    for ([x, y, z], placed) in changes {
+                        let state = if placed { STONE } else { BlockStateId(0) };
+                        self.world.set(x, y, z, state).unwrap();
+                        changed.push((x, y, z));
+                    }
+                    self.hub.client_tick_end(conn);
+                }
+                _ => {}
+            }
+        }
         while let Some((count, _)) = self.heard.front_mut() {
             if read == 0 {
                 break;
@@ -321,6 +348,10 @@ impl Server {
             };
             self.hear(client, ticks as usize);
         }
+    }
+
+    fn world_has(&self, [x, y, z]: [i32; 3]) -> bool {
+        self.world.block(x, y, z) != BlockStateId(0)
     }
 
     fn level(&self, check: Check) -> f32 {
