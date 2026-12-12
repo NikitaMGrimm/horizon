@@ -10,14 +10,18 @@
 //! when the next attack comes is counted then, not when the tick ends: a client that never ends its
 //! ticks (ServerboundClientTickEndPacket withheld) was never counted at all.
 //!
-//! [`Context`] keeps what spans ticks. Two of its rules act: a sustained click rate no hand reaches
-//! ([`Foul::Rate`]), and two entities of one tick so far apart around the player that no single
-//! crosshair holds both ([`Foul::WideTargets`]). Its other rules only log ([`Hint`]): `handleKeybinds`
-//! skips the attack key while an item is in use, and `Minecraft.tick` skips `handleKeybinds` while a
-//! screen is open (a container, the bed's chat); a critical hit needs a fall the client's own moves
-//! didn't make; clicks at one exact interval; and a target swapped for one far around the player
-//! from one tick to the next. A dead player's attacks never get this far: the hub drops them as
-//! `handleAttack` does (`hasClientLoaded`).
+//! [`Context`] keeps what spans ticks. Two of its rules act: two entities of one tick so far apart
+//! around the player that no single crosshair holds both ([`Foul::WideTargets`]), and a target far
+//! around from the last tick's that the look the tick reported doesn't face ([`Foul::OffLook`]:
+//! `Minecraft.tick` picks the tick's target with the look `LocalPlayer.sendPosition` then reports).
+//! Its other rules only log ([`Hint`]): `handleKeybinds` skips the attack key while an item is in
+//! use, and `Minecraft.tick` skips `handleKeybinds` while a screen is open (a container, the bed's
+//! chat); a critical hit needs a fall the client's own moves didn't make; clicks at one exact
+//! interval; a target swapped for one far around the player from one tick to the next; a click
+//! rate past what a hand makes, held for seconds without a pause; and click bursts past 20 a second
+//! adding up. Fast clicking is logged only: a drag clicker's strokes reach 45 a second, chained
+//! with short resets, and the server's attack strength already makes spam clicks weak. A dead player's attacks never get this far: the hub drops
+//! them as `handleAttack` does (`hasClientLoaded`).
 //!
 //! Attack speed itself is the server's: `Player.attack` scales the blow by the server's own
 //! `getAttackStrengthScale`, whose ticker the server resets on each swing (`handlePunch`) and attack
@@ -37,18 +41,21 @@ pub enum Foul {
     /// [`Foul::TwoTargets`] with the two more than [`WIDE`] degrees apart around the player's eyes,
     /// however far either may have moved since its client saw it: the angle left after that.
     WideTargets(i32, i32, f32),
-    /// At least [`RATE_ATTACKS`] attacks within fewer than [`RATE_TICKS`] client ticks and as
-    /// many server ticks: how many, over how many ticks of the slower clock.
-    Rate(u32, u64),
+    /// The first target of a tick that swapped to one more than [`WIDE`] degrees around from the
+    /// last tick's, where the look the tick reported doesn't face it: which, and how far it is off
+    /// the look's line, in blocks, beyond its slack.
+    OffLook(i32, f32),
 }
 
 impl Foul {
     /// What the foul weighs on the combat level. A tick with a missing swing or a second target
-    /// weighs 1, as it always has; the fouls no hand makes on a lag weigh enough that a few kick.
+    /// weighs 1, as it always has; targets far apart in one tick weigh enough that a few kick, and
+    /// a swap the look doesn't face, which an aura makes each tick it swaps, weighs 2.
     pub fn weight(self) -> f32 {
         match self {
             Foul::NoSwing(_) | Foul::TwoTargets(..) => 1.0,
-            Foul::WideTargets(..) | Foul::Rate(..) => 5.0,
+            Foul::OffLook(..) => 2.0,
+            Foul::WideTargets(..) => 5.0,
         }
     }
 }
@@ -98,16 +105,29 @@ impl Attacks {
     }
 }
 
-/// Attacks within [`RATE_TICKS`] that act: 25 a second for three seconds. A person's fastest
-/// jitter or butterfly clicking reaches about 20 a second in bursts, and only the clicks with an
-/// entity under the crosshair are attacks.
-pub const RATE_ATTACKS: usize = 75;
-/// Attacks within [`RATE_TICKS`] that log: 22 a second for three seconds.
-pub const BUSY_ATTACKS: usize = 66;
-/// The window of the click rate, in client ticks and in server ticks alike.
-pub const RATE_TICKS: u64 = 60;
-/// The fewest ticks of either clock between two [`Foul::Rate`] flags.
-const RATE_EVERY: u64 = 20;
+/// [`Hint::Held`]: [`DENSE_ATTACKS`] attacks within [`DENSE_TICKS`] (about 25 a second), from
+/// every attack on for [`HELD_TICKS`], on both clocks, with no [`GAP`]. Jitter and butterfly
+/// clicking reach about 20 a second; a drag clicker's stroke (a finger rubbed across the button)
+/// reaches 25 to 45, a few seconds at most, and the finger then lifts to start the next one.
+pub const DENSE_ATTACKS: usize = 25;
+pub const DENSE_TICKS: u64 = 20;
+/// How long the rate is held before it logs, in ticks of the slower clock: twice a drag stroke.
+pub const HELD_TICKS: u64 = 120;
+/// Ticks of either clock between two attacks that end a run: a finger lifting between strokes, a
+/// pause. An auto clicker at 20 a second or more never leaves one.
+pub const GAP: u64 = 4;
+/// The most attacks of one client tick heard on one server tick that count toward the click rate:
+/// a client that froze (a collection, a chunk's hitch) sends the clicks of the freeze in the first
+/// tick after it, and a hand never makes more than three in a tick otherwise.
+const PER_TICK: u32 = 3;
+/// [`Hint::Busy`]: each run between [`GAP`]s adds the attacks it had past [`BUSY_FREE`] and 20 a
+/// second over its length (the slower clock's); the sum drains [`BUSY_DRAIN`] a second and logs
+/// from [`BUSY_LOG`]. Bursts of 30 a second, two seconds on and one off, log within about twenty
+/// seconds; a hand's clicking at up to 20 never adds up. A drag clicker's strokes log as well.
+const BUSY_PER_SECOND: f64 = 20.0;
+const BUSY_FREE: f64 = 5.0;
+const BUSY_DRAIN: f64 = 2.0;
+pub const BUSY_LOG: f64 = 60.0;
 
 /// Degrees between two targets of one tick, from the player's eyes, above which they are
 /// [`Foul::WideTargets`], and between the targets of two ticks in a row above which the swap is a
@@ -119,6 +139,9 @@ pub const WIDE: f64 = 90.0;
 const ENDING: u64 = 5;
 /// Below this distance from the eyes, in blocks, a target's direction says too little.
 const NEAR: f64 = 1.0;
+/// What the player's own eyes may have moved since the server had them, in blocks, besides twice
+/// its speed: [`Foul::OffLook`] takes the eyes where the server had the player at the attack.
+const EYE_SLACK: f64 = 0.1;
 /// Wide swaps within [`SWAP_TICKS`] client ticks that log.
 const SWAPS: usize = 3;
 const SWAP_TICKS: u64 = 40;
@@ -155,8 +178,11 @@ pub const HINT_EVERY: u64 = 100;
 /// What only logs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hint {
-    /// [`BUSY_ATTACKS`] attacks in under [`RATE_TICKS`] ticks of both clocks.
-    Busy(u32, u64),
+    /// Every attack for [`HELD_TICKS`] the [`DENSE_ATTACKS`]th within [`DENSE_TICKS`] of it, with
+    /// no [`GAP`] between two: the attacks since, over how many ticks of the slower clock.
+    Held(u32, u64),
+    /// Click bursts adding up to [`BUSY_LOG`] or more attacks past 20 a second: how many.
+    Busy(u32),
     /// [`REGULAR`] or more intervals in a row of this many client ticks.
     Regular(u32, u64),
     /// [`SWAPS`] swaps within [`SWAP_TICKS`] client ticks, each to a target more than [`WIDE`]
@@ -174,7 +200,7 @@ pub enum Hint {
 }
 
 impl Hint {
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 
     fn index(self) -> usize {
         match self {
@@ -185,13 +211,17 @@ impl Hint {
             Hint::Container => 4,
             Hint::Sleeping => 5,
             Hint::FakeCrit => 6,
+            Hint::Held(..) => 7,
         }
     }
 
     /// What its log line says.
     pub fn describe(self) -> String {
         match self {
-            Hint::Busy(n, ticks) => format!("{n} attacks in {ticks} ticks"),
+            Hint::Held(n, ticks) => {
+                format!("{n} attacks in {ticks} ticks, at 25 a second or more without a pause")
+            }
+            Hint::Busy(n) => format!("{n} attacks past 20 a second in bursts lately"),
             Hint::Regular(n, every) => {
                 format!("{n} attacks in a row exactly {every} ticks apart")
             }
@@ -214,6 +244,9 @@ impl Hint {
 pub struct Seen {
     pub at: [f64; 3],
     pub slack: f64,
+    /// How much farther than a player's its box may reach from `at`, in blocks: for the look
+    /// ([`off_look`]), as a crosshair may pick a big box far from its middle.
+    pub size: f64,
 }
 
 /// The degrees between `a` and `b` around `eye`, less the most that their slack could take off:
@@ -307,6 +340,31 @@ pub fn fake_crit(ticks: &[Replayed]) -> bool {
         && hop.iter().all(|t| t.offset <= HOP_OFF)
 }
 
+/// How far, in blocks, target `at` is off the line the yaw `look` faces from `eye`, seen from above,
+/// beyond its slack, its size and the eyes' `slack`: None where the line reaches it. A crosshair that picks an
+/// entity looks along a ray through its box, and the ray's line seen from above runs through the
+/// box seen from above whatever the pitch: within its slack of the target's middle, or, for a
+/// target behind the eyes, the eyes themselves are.
+pub fn off_look(look: f32, at: Seen, eye: [f64; 3], slack: f64) -> Option<f64> {
+    let yaw = f64::from(look).to_radians();
+    let (fx, fz) = (-yaw.sin(), yaw.cos());
+    let (dx, dz) = (at.at[0] - eye[0], at.at[2] - eye[2]);
+    let along = dx * fx + dz * fz;
+    let off = if along >= 0.0 {
+        (dx * fz - dz * fx).abs()
+    } else {
+        (dx * dx + dz * dz).sqrt()
+    };
+    let over = off - at.slack.max(0.0) - at.size.max(0.0) - slack.max(0.0);
+    (over.is_finite() && over > 0.0).then_some(over)
+}
+
+/// What a run of `n` attacks over `ticks` adds to [`Hint::Busy`]: its attacks past [`BUSY_FREE`]
+/// and 20 a second.
+fn busy_excess(n: u32, ticks: u64) -> f64 {
+    (f64::from(n) - BUSY_FREE - BUSY_PER_SECOND * ticks as f64 / 20.0).max(0.0)
+}
+
 /// The states of [`Context::gates`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -333,8 +391,14 @@ pub struct Context {
     ended_at: Option<u64>,
     /// The last attacks: the client tick each came in and the server tick it was heard on.
     clicks: VecDeque<(u64, u64)>,
-    /// The client and server ticks of the last [`Foul::Rate`].
-    rated: Option<(u64, u64)>,
+    /// Since which attack (its client and server ticks) every attack was dense, and how many.
+    dense: Option<(u64, u64, u32)>,
+    /// The client and server ticks of the last attack, and how many it was in them.
+    per_tick: (u64, u64, u32),
+    /// The run since the last [`GAP`]: its first attack's client and server ticks, and how many.
+    run: Option<(u64, u64, u32)>,
+    /// [`Hint::Busy`]'s sum of the runs before this one.
+    busy: f64,
     /// The client tick of the last attack, the interval before it, and how many in a row had it.
     last_click: Option<u64>,
     interval: (u64, u32),
@@ -344,6 +408,11 @@ pub struct Context {
     last_target: Option<(i32, Option<Seen>, u64)>,
     /// The client ticks of the last wide swaps, and the widest of them.
     swaps: VecDeque<(u64, f32)>,
+    /// The tick's wide swap, for [`Foul::OffLook`] at its end: the target, where it is, and the
+    /// eyes (with their slack) it was attacked from.
+    swapped: Option<(i32, Seen, [f64; 3], f64)>,
+    /// The yaw the client last reported.
+    look: Option<f32>,
     /// The last server tick the client answered for, as of each of its last three tick ends.
     seen: [Option<u64>; 3],
     gates: [Gate; 2],
@@ -355,6 +424,9 @@ pub struct Context {
     /// Attacks the server took as falling, waiting for the replay: the client tick before each, as
     /// the replay's record counts them.
     crits: VecDeque<u64>,
+    /// The last tick the replay had played when it was excused (it took the client's moves for
+    /// what it couldn't play: a knockback near another entity, a block it didn't know).
+    excused_at: Option<u64>,
     /// Each hint's lines, and the server tick of its last one.
     logged: [u32; Hint::COUNT],
     last_logged: [Option<u64>; Hint::COUNT],
@@ -366,39 +438,27 @@ impl Context {
         self.ticks
     }
 
-    /// An attack on `target` heard on server tick `now`; `seen`, where the server has it. A
-    /// [`Foul::Rate`] once the click rate passes what a hand reaches, and the hints it gives.
+    /// An attack on `target` heard on server tick `now`; `seen`, where the server has it, and
+    /// `eye`, the player's eyes, which may have moved `moved` blocks a tick. The hints it gives.
     pub fn attack(
         &mut self,
         target: i32,
         seen: Option<Seen>,
         eye: [f64; 3],
+        moved: f64,
         now: u64,
         hints: &mut Vec<Hint>,
-    ) -> Option<Foul> {
+    ) {
         let tick = self.ticks + 1;
-        // The click rate, by the slower of the client's clock and the server's: a lag's backlog
-        // comes in a heap on the server's, and a client that ends no ticks stops its own.
-        self.clicks.push_back((tick, now));
-        while self.clicks.len() > RATE_ATTACKS {
-            self.clicks.pop_front();
-        }
-        let within = |n: usize, clicks: &VecDeque<(u64, u64)>| {
-            let &(t, s) = clicks.get(clicks.len().checked_sub(n)?)?;
-            let span = (tick - t).max(now.saturating_sub(s));
-            (span < RATE_TICKS).then_some(span)
+        // The clicks of a freeze, all in its first tick, count as a hand's most.
+        let (t, s, n) = self.per_tick;
+        self.per_tick = if (t, s) == (tick, now) {
+            (t, s, n.saturating_add(1))
+        } else {
+            (tick, now, 1)
         };
-        let mut foul = None;
-        if let Some(span) = within(RATE_ATTACKS, &self.clicks) {
-            if self
-                .rated
-                .is_none_or(|(t, s)| tick >= t + RATE_EVERY || now >= s + RATE_EVERY)
-            {
-                self.rated = Some((tick, now));
-                foul = Some(Foul::Rate(RATE_ATTACKS as u32, span.max(1)));
-            }
-        } else if let Some(span) = within(BUSY_ATTACKS, &self.clicks) {
-            hints.push(Hint::Busy(BUSY_ATTACKS as u32, span.max(1)));
+        if self.per_tick.2 <= PER_TICK {
+            self.click(tick, now, hints);
         }
         // The interval in client ticks; several attacks in one tick are no interval.
         if let Some(last) = self.last_click.replace(tick) {
@@ -424,6 +484,7 @@ impl Context {
                 && angle > WIDE
             {
                 self.swaps.push_back((tick, angle as f32));
+                self.swapped = seen.map(|seen| (target, seen, eye, 2.0 * moved + EYE_SLACK));
             }
             while self
                 .swaps
@@ -439,7 +500,66 @@ impl Context {
             }
             self.last_target = Some((target, seen, tick));
         }
-        foul
+    }
+
+    /// The click rate, for an attack in client tick `tick` heard on server tick `now`: the runs
+    /// between gaps, [`Hint::Held`] and [`Hint::Busy`].
+    fn click(&mut self, tick: u64, now: u64, hints: &mut Vec<Hint>) {
+        // Ticks between two attacks, by the slower of the client's clock and the server's: a lag's
+        // backlog comes in a heap on the server's, and a client that ends no ticks stops its own.
+        let span = |(t, s): (u64, u64)| (tick - t).max(now.saturating_sub(s));
+        let last = self.clicks.back().copied();
+        // A gap on either clock ends the run: a lag's heap may hide it on the server's, and a
+        // client that ends no ticks has it only there.
+        let gap = last.is_none_or(|(t, s)| tick >= t + GAP || now >= s + GAP);
+        if let Some(last) = last {
+            self.busy = (self.busy - BUSY_DRAIN * span(last) as f64 / 20.0).max(0.0);
+        }
+        if gap {
+            // The run ended with the last attack.
+            if let (Some((t, s, n)), Some((lt, ls))) = (self.run, last) {
+                self.busy += busy_excess(n, (lt - t).max(ls.saturating_sub(s)));
+            }
+            self.run = Some((tick, now, 0));
+            self.dense = None;
+        }
+        self.clicks.push_back((tick, now));
+        while self.clicks.len() > DENSE_ATTACKS {
+            self.clicks.pop_front();
+        }
+        let run = self.run.get_or_insert((tick, now, 0));
+        run.2 = run.2.saturating_add(1);
+        let run = *run;
+        let dense = self.clicks.len() == DENSE_ATTACKS && span(self.clicks[0]) <= DENSE_TICKS;
+        self.dense = match (dense, self.dense) {
+            (false, _) => None,
+            (true, None) => Some((tick, now, 1)),
+            (true, Some((t, s, n))) => Some((t, s, n.saturating_add(1))),
+        };
+        if let Some((t, s, n)) = self.dense
+            && span((t, s)) >= HELD_TICKS
+        {
+            hints.push(Hint::Held(n, span((t, s))));
+        }
+        let busy = self.busy + busy_excess(run.2, span((run.0, run.1)));
+        if busy >= BUSY_LOG {
+            hints.push(Hint::Busy(busy as u32));
+        }
+    }
+
+    /// ServerboundMovePlayerPacket with a turn: the yaw the client reported.
+    pub fn turned(&mut self, yaw: f32) {
+        if yaw.is_finite() {
+            self.look = Some(yaw);
+        }
+    }
+
+    /// The yaw the server gave the client (at its login, or a teleport's), where the client hasn't
+    /// reported one since: a client that never turns reports none.
+    pub fn given(&mut self, yaw: f32) {
+        if self.look.is_none() {
+            self.turned(yaw);
+        }
     }
 
     /// [`Foul::TwoTargets`] made [`Foul::WideTargets`] where the tick's first target and this one,
@@ -485,7 +605,7 @@ impl Context {
     /// ServerboundClientTickEndPacket heard on server tick `now`: `seen`, the last server tick the
     /// client answered for; `states`, the server's (which one of each, or None); `using`, whether
     /// the client said it uses an item and hasn't let go. The attacks whose state outlasted them
-    /// are hinted.
+    /// are hinted; the tick's wide swap the reported look doesn't face is a [`Foul::OffLook`].
     pub fn tick_end(
         &mut self,
         seen: Option<u64>,
@@ -493,7 +613,11 @@ impl Context {
         using: bool,
         now: u64,
         hints: &mut Vec<Hint>,
-    ) {
+    ) -> Option<Foul> {
+        let off_look = self.swapped.take().and_then(|(target, at, eye, slack)| {
+            let off = off_look(self.look?, at, eye, slack)?;
+            Some(Foul::OffLook(target, off as f32))
+        });
         self.ticks += 1;
         self.ended_at = Some(now);
         self.tick_target = None;
@@ -516,6 +640,7 @@ impl Context {
             }
             false
         });
+        off_look
     }
 
     /// An attack the server took as falling, after the record's client tick `tick` (the last one
@@ -536,9 +661,13 @@ impl Context {
         &mut self,
         played: u64,
         ended: u64,
+        excused: bool,
         tick: impl Fn(u64) -> Option<Replayed>,
         hints: &mut Vec<Hint>,
     ) {
+        if excused {
+            self.excused_at = Some(played);
+        }
         // A record made anew counts from 0 again: what waited was another record's.
         if self.crits.back().is_some_and(|&at| at > ended) {
             self.crits.clear();
@@ -554,6 +683,14 @@ impl Context {
                 break;
             }
             self.crits.pop_front();
+            // The replay took the client's moves for what it couldn't play (a push near another
+            // entity, a block it didn't know) over the hop: its ground says nothing then.
+            if self
+                .excused_at
+                .is_some_and(|e| e + HOP_TICKS as u64 + 1 >= at)
+            {
+                continue;
+            }
             // The hop and the tick before it, oldest first, as far back as the replay keeps.
             let mut hop: Vec<Replayed> = (0..=HOP_TICKS as u64 + 1)
                 .map_while(|back| tick(at.checked_sub(back)?))
@@ -671,34 +808,65 @@ mod tests {
         }
     }
 
-    /// Clicks at these milliseconds, heard `lag(ms)` server ticks late (never before an earlier
-    /// one): the fouls and hints of each, as `Context` sees them with the tick ends between.
-    fn clicks(times: &[f64], lag: impl Fn(f64) -> u64) -> (Vec<Foul>, Vec<Hint>) {
-        let (mut c, mut fouls, mut hints) = (Context::default(), Vec::new(), Vec::new());
+    /// Attacks in these client ticks, each heard on its server tick (never before an earlier one),
+    /// as `Context` sees them with the tick ends between: the hints they give, each with the
+    /// attack it came with.
+    fn feed(attacks: &[(u64, u64)]) -> Vec<(usize, Hint)> {
+        let (mut c, mut hints, mut out) = (Context::default(), Vec::new(), Vec::new());
         let (mut tick, mut heard) = (0u64, 0u64);
-        let seen = |at: [f64; 3]| Some(Seen { at, slack: 0.0 });
-        for &ms in times {
-            let client = (ms / 50.0) as u64;
+        let seen = |at: [f64; 3]| {
+            Some(Seen {
+                at,
+                slack: 0.0,
+                size: 0.0,
+            })
+        };
+        for (n, &(client, server)) in attacks.iter().enumerate() {
             while tick < client {
                 tick += 1;
                 c.tick_end(None, [None; 2], false, heard.max(tick), &mut hints);
             }
-            heard = heard.max(client + lag(ms));
-            fouls.extend(c.attack(7, seen([3.0, 1.6, 0.0]), [0.0; 3], heard, &mut hints));
+            heard = heard.max(server);
+            c.attack(7, seen([3.0, 1.6, 0.0]), [0.0; 3], 0.0, heard, &mut hints);
+            out.extend(hints.drain(..).map(|h| (n, h)));
         }
-        (fouls, hints)
+        out
     }
 
-    fn rates(fouls: &[Foul]) -> usize {
-        fouls.iter().filter(|f| matches!(f, Foul::Rate(..))).count()
+    /// Clicks at these milliseconds, heard `lag(ms)` server ticks late: the hints they give.
+    fn clicks(times: &[f64], lag: impl Fn(f64) -> u64) -> Vec<(usize, Hint)> {
+        let attacks: Vec<(u64, u64)> = times
+            .iter()
+            .map(|&ms| ((ms / 50.0) as u64, (ms / 50.0) as u64 + lag(ms)))
+            .collect();
+        feed(&attacks)
+    }
+
+    fn held(hints: &[(usize, Hint)]) -> usize {
+        hints
+            .iter()
+            .filter(|(_, h)| matches!(h, Hint::Held(..)))
+            .count()
+    }
+
+    fn busy(hints: &[(usize, Hint)]) -> usize {
+        hints
+            .iter()
+            .filter(|(_, h)| matches!(h, Hint::Busy(_)))
+            .count()
+    }
+
+    /// The attack the first hint of a kind came with.
+    fn first(hints: &[(usize, Hint)], kind: fn(&Hint) -> bool) -> Option<usize> {
+        hints.iter().find(|(_, h)| kind(h)).map(|&(n, _)| n)
     }
 
     /// People clicking as fast as they do, for minutes: jitter clicking at 12 to 20 a second with
     /// the spread a hand has, and butterfly clicking (two fingers, each click sometimes counted
     /// twice by the switch) at up to 20 a second, in bursts and with pauses, heard over a
-    /// connection that holds packets back and lets them go in a heap. None of it acts.
+    /// connection that holds packets back and lets them go in a heap. None of it logs.
     #[test]
-    fn a_hand_clicking_as_fast_as_it_can_never_flags() {
+    fn a_hand_clicking_as_fast_as_it_can_never_logs() {
         let mut rng = Lcg(7);
         let lags: [&dyn Fn(f64) -> u64; 3] = [
             &|_| 0,
@@ -715,8 +883,8 @@ mod tests {
                     ms += (1000.0 / cps) * (1.0 + 0.2 * rng.normal()).max(0.3);
                     times.push(ms);
                 }
-                let (fouls, _) = clicks(&times, lag);
-                assert_eq!(rates(&fouls), 0, "jitter at {cps}");
+                let hints = clicks(&times, lag);
+                assert_eq!((held(&hints), busy(&hints)), (0, 0), "jitter at {cps}");
                 // Butterfly: pairs a few milliseconds apart, at `cps` counted clicks.
                 let mut times = Vec::new();
                 let mut ms = 0.0;
@@ -730,71 +898,209 @@ mod tests {
                     }
                 }
                 times.sort_by(f64::total_cmp);
-                let (fouls, _) = clicks(&times, lag);
-                assert_eq!(rates(&fouls), 0, "butterfly at {cps}");
+                let hints = clicks(&times, lag);
+                assert_eq!((held(&hints), busy(&hints)), (0, 0), "butterfly at {cps}");
             }
         }
     }
 
-    /// A click rate no hand keeps up, by both clocks, acts within a second of the window filling,
-    /// and again each second; however late the server hears it.
+    /// A click rate no finger holds, by both clocks, logs once it has held [`HELD_TICKS`];
+    /// however late the server hears it.
     #[test]
-    fn a_rate_no_hand_keeps_up_is_caught() {
-        for cps in [26.0, 30.0, 40.0, 100.0] {
+    fn a_rate_no_hand_keeps_up_logs() {
+        for cps in [27.0, 30.0, 40.0, 100.0] {
             for lag in [0u64, 6, 20] {
-                let times: Vec<f64> = (1..(cps * 10.0) as usize)
+                let times: Vec<f64> = (1..(cps * 20.0) as usize)
                     .map(|n| n as f64 * 1000.0 / cps)
                     .collect();
-                let (fouls, _) = clicks(&times, |ms| lag + (ms as u64 / 1000) % 3);
-                // Ten seconds: the first within three, then one a second.
+                // The first hint: after about seven seconds.
+                let hints = clicks(&times, |ms| lag + (ms as u64 / 1000) % 3);
+                let at = first(&hints, |h| matches!(h, Hint::Held(..))).map(|n| times[n]);
                 assert!(
-                    (6..=10).contains(&rates(&fouls)),
-                    "{cps} a second, {lag} ticks late: {fouls:?}"
+                    at.is_some_and(|ms| (6_000.0..9_000.0).contains(&ms)),
+                    "{cps} a second, {lag} ticks late: first at {at:?}"
                 );
             }
         }
     }
 
-    /// A client that stops ending its ticks keeps its clicks on the server's clock: a thousand
-    /// attacks in one tick that never ends act; and a lag's backlog, all heard on one server tick,
-    /// is still timed by the client's ticks.
+    /// A client that stops ending its ticks keeps its clicks on the server's clock: forty a second
+    /// in one tick that never ends logs; and a lag's backlog, all heard on one server tick, is
+    /// still timed by the client's ticks.
     #[test]
     fn the_rate_is_timed_by_the_slower_clock() {
-        let (mut c, mut hints) = (Context::default(), Vec::new());
-        let mut fouls = Vec::new();
-        for n in 0..1000u64 {
-            fouls.extend(c.attack(7, None, [0.0; 3], n / 40, &mut hints));
+        let never_ends: Vec<(u64, u64)> = (0..600u64).map(|n| (0, n / 2)).collect();
+        assert!(held(&feed(&never_ends)) > 0, "a tick that never ends");
+        // Forty a second for ten seconds, heard at once after it.
+        let backlog: Vec<(u64, u64)> = (0..400u64).map(|n| (n / 2, 300)).collect();
+        assert!(held(&feed(&backlog)) > 0, "two a tick is 40 a second");
+        let backlog: Vec<(u64, u64)> = (0..200u64).map(|n| (n, 300)).collect();
+        assert_eq!(held(&feed(&backlog)), 0, "one a tick is 20 a second");
+    }
+
+    /// A client that freezes (a collection, a chunk's hitch) for one to five seconds while its
+    /// player clicks at 15 a second sends the freeze's clicks in the tick after it: no rate in it.
+    #[test]
+    fn the_clicks_of_a_freeze_never_log() {
+        let mut rng = Lcg(11);
+        for freeze in [1_000.0, 3_000.0, 5_000.0] {
+            let mut attacks = Vec::new();
+            let mut ms = 0.0;
+            while ms < 120_000.0 {
+                ms += (1000.0 / 15.0) * (1.0 + 0.2 * rng.normal()).max(0.3);
+                // A freeze every fifteen seconds: no tick runs, so its clicks wait for the next.
+                let cycle = ms % 15_000.0;
+                let at = if cycle < freeze {
+                    ms - cycle + freeze
+                } else {
+                    ms
+                };
+                let tick = (at / 50.0) as u64;
+                attacks.push((tick, tick + 2));
+            }
+            let hints = feed(&attacks);
+            assert_eq!(
+                (held(&hints), busy(&hints)),
+                (0, 0),
+                "freezes of {freeze} ms"
+            );
         }
-        assert!(rates(&fouls) > 0, "a tick that never ends");
-        // Twenty a second for three seconds, heard at once after it.
-        let (mut c, mut fouls) = (Context::default(), Vec::new());
-        for tick in 0..60u64 {
-            fouls.extend(c.attack(7, None, [0.0; 3], 100, &mut hints));
-            fouls.extend(c.attack(7, None, [0.0; 3], 100, &mut hints));
-            c.tick_end(None, [None; 2], false, 100, &mut hints);
-            let _ = tick;
+    }
+
+    /// Drag clicking: strokes of one to three seconds at 25 to 45 a second, then the finger lifts
+    /// for a fifth of a second to a second and a half, or goes straight on to jitter or butterfly
+    /// clicking at up to 20 for a few seconds; for ten minutes a fight, over the connections above.
+    /// The strokes log as bursts, never as a held rate.
+    #[test]
+    fn drag_clicking_never_logs_a_held_rate() {
+        let lags: [&dyn Fn(f64) -> u64; 3] = [
+            &|_| 0,
+            &|ms| 6 + if (ms as u64 / 3000) % 2 == 1 { 20 } else { 0 },
+            &|ms| (ms * 7.3) as u64 % 11,
+        ];
+        for seed in 1..=6 {
+            let mut rng = Lcg(seed);
+            let mut times = Vec::new();
+            let mut ms = 0.0;
+            while ms < 600_000.0 {
+                let cps = 25.0 + 20.0 * rng.next();
+                let end = ms + 1000.0 + 2000.0 * rng.next();
+                while ms < end {
+                    ms += (1000.0 / cps) * (1.0 + 0.3 * rng.normal()).max(0.2);
+                    times.push(ms);
+                }
+                if rng.next() < 0.5 {
+                    ms += 200.0 + 1300.0 * rng.next();
+                } else {
+                    let cps = 8.0 + 12.0 * rng.next();
+                    let butterfly = rng.next() < 0.5;
+                    let end = ms + 1000.0 + 4000.0 * rng.next();
+                    while ms < end {
+                        let every = if butterfly { 2000.0 } else { 1000.0 } / cps;
+                        ms += every * (1.0 + 0.2 * rng.normal()).max(0.3);
+                        times.push(ms);
+                        if butterfly {
+                            times.push(ms + 8.0 + 20.0 * rng.next());
+                        }
+                    }
+                    ms += 200.0 + 1300.0 * rng.next();
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            for (k, lag) in lags.iter().enumerate() {
+                let hints = clicks(&times, lag);
+                assert_eq!(held(&hints), 0, "seed {seed}, lag {k}");
+                assert!(busy(&hints) > 0, "seed {seed}, lag {k}: strokes log");
+            }
         }
-        assert_eq!(rates(&fouls), 2, "two a tick is 40 a second: {fouls:?}");
-        let (mut c, mut fouls) = (Context::default(), Vec::new());
-        for _ in 0..60u64 {
-            fouls.extend(c.attack(7, None, [0.0; 3], 100, &mut hints));
-            c.tick_end(None, [None; 2], false, 100, &mut hints);
+    }
+
+    /// An auto clicker in bursts, pausing between them, never holds the rate, but its bursts add
+    /// up and log: within half a minute at two seconds on and one off at 30 and 40 a second, and
+    /// one on and one off at 40.
+    #[test]
+    fn auto_clicker_bursts_add_up_and_log() {
+        for (cps, on, off) in [(30.0, 2.0, 1.0), (40.0, 2.0, 1.0), (40.0, 1.0, 1.0)] {
+            let mut times = Vec::new();
+            let mut start = 0.0;
+            while start < 60_000.0 {
+                let n = (cps * on) as usize;
+                times.extend((0..n).map(|k| start + k as f64 * 1000.0 / cps));
+                start += (on + off) * 1000.0;
+            }
+            let hints = clicks(&times, |_| 0);
+            let at = first(&hints, |h| matches!(h, Hint::Busy(_))).map(|n| times[n]);
+            println!("bursts at {cps} a second, {on} s on, {off} off: busy from {at:?} ms");
+            assert_eq!(held(&hints), 0);
+            assert!(
+                at.is_some_and(|ms| ms < 30_000.0),
+                "{cps} a second, {on} s on, {off} off: {at:?}"
+            );
         }
-        assert_eq!(rates(&fouls), 0, "one a tick is 20 a second");
+    }
+
+    /// A wide swap the look the tick reported faces is a vanilla flick; one it doesn't is an aura
+    /// that picked its target without turning.
+    #[test]
+    fn a_wide_swap_off_the_reported_look_is_caught() {
+        let eye = [0.0, 1.62, 0.0];
+        let at = |x: f64, z: f64| {
+            Some(Seen {
+                at: [x, 1.0, z],
+                slack: 0.6,
+                size: 0.0,
+            })
+        };
+        for (turn, caught) in [(None, true), (Some(180.0), false), (Some(170.0), false)] {
+            let (mut c, mut hints) = (Context::default(), Vec::new());
+            c.turned(0.0);
+            c.attack(7, at(0.0, 3.0), eye, 0.0, 1, &mut hints);
+            assert_eq!(c.tick_end(None, [None; 2], false, 1, &mut hints), None);
+            c.attack(8, at(0.2, -3.0), eye, 0.0, 2, &mut hints);
+            if let Some(yaw) = turn {
+                c.turned(yaw);
+            }
+            let foul = c.tick_end(None, [None; 2], false, 2, &mut hints);
+            assert_eq!(
+                matches!(foul, Some(Foul::OffLook(8, off)) if off > 1.0),
+                caught,
+                "turned {turn:?}: {foul:?}"
+            );
+        }
+        // Seen from above, a target ahead is on the line wherever the pitch points; one beside
+        // the line by more than its slack is off it, and one behind the eyes is off by its distance.
+        let s = Seen {
+            at: [0.0, 5.0, 3.0],
+            slack: 0.6,
+            size: 0.0,
+        };
+        assert_eq!(off_look(0.0, s, eye, 0.1), None);
+        let beside = Seen {
+            at: [2.0, 1.0, 3.0],
+            slack: 0.6,
+            size: 0.0,
+        };
+        assert!(off_look(0.0, beside, eye, 0.1).is_some_and(|o| (o - 1.3).abs() < 1e-9));
+        let behind = Seen {
+            at: [0.0, 1.0, -3.0],
+            slack: 0.6,
+            size: 0.0,
+        };
+        assert!(off_look(0.0, behind, eye, 0.1).is_some_and(|o| (o - 2.3).abs() < 1e-9));
     }
 
     /// Clicks to the exact tick over and over log; a hand's spread doesn't.
     #[test]
     fn clicks_at_one_exact_interval_log_and_a_hands_dont() {
-        let regular = |hints: &[Hint]| {
+        let regular = |hints: &[(usize, Hint)]| {
             hints
                 .iter()
-                .filter(|h| matches!(h, Hint::Regular(..)))
+                .filter(|(_, h)| matches!(h, Hint::Regular(..)))
                 .count()
         };
         for every in [2.0, 4.0, 13.0] {
             let times: Vec<f64> = (1..60).map(|n| n as f64 * every * 50.0 + 10.0).collect();
-            let (_, hints) = clicks(&times, |_| 0);
+            let hints = clicks(&times, |_| 0);
             assert!(regular(&hints) > 0, "every {every} ticks");
         }
         let mut rng = Lcg(3);
@@ -805,7 +1111,7 @@ mod tests {
                 ms += (1000.0 / cps) * (1.0 + 0.2 * rng.normal()).max(0.3);
                 times.push(ms);
             }
-            let (_, hints) = clicks(&times, |_| 0);
+            let hints = clicks(&times, |_| 0);
             assert_eq!(regular(&hints), 0, "a hand at {cps} a second");
         }
     }
@@ -816,6 +1122,7 @@ mod tests {
         let at = |x: f64, z: f64, slack: f64| Seen {
             at: [x, 1.6, z],
             slack,
+            size: 0.0,
         };
         // In front and behind, a little below the eyes: nearly 180 degrees.
         let behind = apart(eye, at(3.0, 0.0, 0.0), at(-3.0, 0.0, 0.0)).unwrap();
@@ -834,13 +1141,13 @@ mod tests {
         let mut hints = Vec::new();
         let (front, back) = (Some(at(3.0, 0.0, 0.5)), Some(at(-3.0, 0.0, 0.5)));
         // A client that never ended a tick: its "tick" is any length.
-        c.attack(7, front, eye, 1, &mut hints);
+        c.attack(7, front, eye, 0.0, 1, &mut hints);
         assert_eq!(
             c.widen(Foul::TwoTargets(7, 8), back, eye, 1),
             Foul::TwoTargets(7, 8)
         );
         c.tick_end(None, [None; 2], false, 1, &mut hints);
-        c.attack(7, front, eye, 2, &mut hints);
+        c.attack(7, front, eye, 0.0, 2, &mut hints);
         let wide = c.widen(Foul::TwoTargets(7, 8), back, eye, 2);
         assert!(
             matches!(wide, Foul::WideTargets(7, 8, a) if a > 150.0),
@@ -871,6 +1178,7 @@ mod tests {
             Some(Seen {
                 at: [x, 1.6, 0.5],
                 slack: 0.3,
+                size: 0.0,
             })
         };
         let swaps = |every: u64| {
@@ -882,7 +1190,7 @@ mod tests {
                     } else {
                         (8, -3.0)
                     };
-                    c.attack(id, at(x), eye, tick, &mut hints);
+                    c.attack(id, at(x), eye, 0.0, tick, &mut hints);
                 }
                 c.tick_end(None, [None; 2], false, tick, &mut hints);
             }
@@ -1032,18 +1340,26 @@ mod tests {
             _ => None,
         };
         c.falling_attack(6);
-        c.judge_crits(5, 6, hop, &mut hints);
+        c.judge_crits(5, 6, false, hop, &mut hints);
         assert!(hints.is_empty(), "the replay hasn't played tick 6");
-        c.judge_crits(6, 6, hop, &mut hints);
+        c.judge_crits(6, 6, false, hop, &mut hints);
         assert_eq!(hints, vec![Hint::FakeCrit]);
         // An attack the replay never plays is dropped after a while.
         c.falling_attack(7);
-        c.judge_crits(6, 300, hop, &mut hints);
+        c.judge_crits(6, 300, false, hop, &mut hints);
         assert_eq!((c.crits.len(), hints.len()), (0, 1));
         // A record made anew drops what waited for the old one.
         c.falling_attack(500);
-        c.judge_crits(3, 4, hop, &mut hints);
+        c.judge_crits(3, 4, false, hop, &mut hints);
         assert_eq!((c.crits.len(), hints.len()), (0, 1));
+        // A hop the replay was excused over (it took the client's moves for a push it couldn't
+        // play) isn't judged.
+        let mut c = Context::default();
+        let mut hints = Vec::new();
+        c.falling_attack(6);
+        c.judge_crits(5, 6, true, hop, &mut hints);
+        c.judge_crits(6, 6, false, hop, &mut hints);
+        assert!(hints.is_empty(), "{hints:?}");
     }
 
     #[test]

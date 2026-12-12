@@ -12,6 +12,7 @@ use horizon_anticheat::{Check, Config, Strikes};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
 mod combat;
+pub(super) use combat::drop_ends_use;
 
 use std::{
     collections::HashMap,
@@ -359,7 +360,9 @@ impl Hub {
             if let Some(foul) = self.guests.update(i, |g| g.anticheat.attacks.tick_end()) {
                 self.combat_foul(i, foul, events);
             }
-            self.combat_tick_end(i);
+            if let Some(foul) = self.combat_tick_end(i) {
+                self.combat_foul(i, foul, events);
+            }
         }
         let Some(ac) = self.anticheat.as_deref() else {
             return;
@@ -475,7 +478,9 @@ impl Hub {
                     "attacked entities {first} and {then} in one tick, {angle:.0} degrees apart"
                 )
             }
-            Foul::Rate(attacks, ticks) => format!("attacked {attacks} times in {ticks} ticks"),
+            Foul::OffLook(target, off) => format!(
+                "attacked entity {target}, far around from the last tick's target, {off:.1} blocks off the look the tick reported"
+            ),
         };
         self.flag(i, Check::Combat, foul.weight(), &detail, events)
     }

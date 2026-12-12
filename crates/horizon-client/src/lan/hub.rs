@@ -4665,10 +4665,12 @@ impl Hub {
                     self.move_player(i, Some([p.x, p.y, p.z]), None, p.flags, ctx, events);
                 }
                 S::MovePlayerPosRot(p) => {
+                    self.combat_turned(i, p.yaw);
                     let (pos, rot) = ([p.x, p.y, p.z], (p.yaw, p.pitch));
                     self.move_player(i, Some(pos), Some(rot), p.flags, ctx, events);
                 }
                 S::MovePlayerRot(p) => {
+                    self.combat_turned(i, p.yaw);
                     self.move_player(i, None, Some((p.yaw, p.pitch)), p.flags, ctx, events);
                 }
                 S::MovePlayerStatus(p) => {
@@ -4919,7 +4921,9 @@ impl Hub {
                         main.map(|s| &s.item) != g.offhand.as_ref().map(|s| &s.item)
                     };
                     self.guests.update(i, |g| {
-                        let stops = p.action == 6 || (p.action == 7 && swapped(g));
+                        let stops = p.action == 6
+                            || (p.action == 7 && swapped(g))
+                            || super::anticheat::drop_ends_use(g, p.action);
                         if g.heard_use.is_some() && stops {
                             g.heard_use = None;
                             if let Some(record) = g.record.as_mut() {

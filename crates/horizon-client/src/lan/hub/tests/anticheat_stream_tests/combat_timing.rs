@@ -7,8 +7,9 @@ use crate::lan::entity::EntityState;
 use horizon_anticheat::combat::Hint;
 
 /// Every hint, for counting.
-const HINTS: [Hint; 7] = [
-    Hint::Busy(0, 0),
+const HINTS: [Hint; 8] = [
+    Hint::Held(0, 0),
+    Hint::Busy(0),
     Hint::Regular(0, 0),
     Hint::Swap(0.0),
     Hint::Using,
@@ -36,11 +37,30 @@ fn state_hints(bench: &Bench) -> Vec<(Hint, u32)> {
     hints
 }
 
-/// [`any_hints`] but the busy clicking one, which a hand at 20 a second may give now and then.
+/// [`any_hints`] but the busy clicking one, which a drag clicker's strokes give.
 fn hints_but_busy(bench: &Bench) -> Vec<(Hint, u32)> {
     let mut hints = any_hints(bench);
     hints.retain(|(h, _)| !matches!(h, Hint::Busy(..)));
     hints
+}
+
+/// The yaw that faces entity `target` (a mob of the bench's, or a guest) from where the client is:
+/// a hand aims before it clicks.
+fn aim(bench: &Bench, target: i32) -> Option<f32> {
+    let at = match bench.entities.iter().find(|e| e.id == target) {
+        Some(e) => e.position,
+        None => {
+            bench
+                .hub
+                .guests
+                .iter()
+                .find(|g| g.entity_id == target)?
+                .position
+        }
+    };
+    let p = bench.client.position;
+    let (dx, dz) = (at[0] - p.x, at[2] - p.z);
+    Some((-dx).atan2(dz).to_degrees() as f32)
 }
 
 /// A mob at `at` (its feet), moving at `velocity`.
@@ -122,18 +142,24 @@ impl Link {
 }
 
 /// A hand clicking: the client ticks of its next clicks, as jitter clicking (`cps` with a fifth
-/// as spread) or butterfly clicking (two fingers, each click now and then counted twice).
+/// as spread), butterfly clicking (two fingers, each click now and then counted twice), or drag
+/// clicking (strokes of one to three seconds at 25 to 45 a second, the finger lifted a fifth of a
+/// second to a second and a half between them).
 struct Hand {
     cps: f64,
     butterfly: bool,
+    /// The drag stroke's end, in milliseconds, if the hand drags.
+    stroke: Option<f64>,
     next_ms: f64,
 }
 
 impl Hand {
     fn new(rng: &mut Rng) -> Self {
+        let drag = rng.chance(0.3);
         Self {
             cps: [8.0, 12.0, 16.0, 20.0][rng.below(4) as usize],
-            butterfly: rng.chance(0.4),
+            butterfly: !drag && rng.chance(0.4),
+            stroke: drag.then_some(0.0),
             next_ms: 0.0,
         }
     }
@@ -141,25 +167,34 @@ impl Hand {
     /// The clicks that fall in client tick `tick`.
     fn clicks(&mut self, rng: &mut Rng, tick: u64) -> u32 {
         let end = (tick + 1) as f64 * 50.0;
+        let unit = |rng: &mut Rng| rng.below(1000) as f64 / 1000.0;
         let mut n = 0;
         while self.next_ms < end {
+            if let Some(stroke) = self.stroke
+                && self.next_ms >= stroke
+            {
+                if stroke > 0.0 {
+                    self.next_ms += 200.0 + 1300.0 * unit(rng);
+                }
+                self.cps = 25.0 + 20.0 * unit(rng);
+                self.stroke = Some(self.next_ms + 1000.0 + 2000.0 * unit(rng));
+                continue;
+            }
             n += 1;
-            let normal = (0..12)
-                .map(|_| rng.below(1000) as f64 / 1000.0)
-                .sum::<f64>()
-                - 6.0;
+            let normal = (0..12).map(|_| unit(rng)).sum::<f64>() - 6.0;
             let mean = if self.butterfly { 2000.0 } else { 1000.0 } / self.cps;
             if self.butterfly {
                 n += 1;
             }
-            self.next_ms += mean * (1.0 + 0.2 * normal).max(0.3);
+            let spread = if self.stroke.is_some() { 0.3 } else { 0.2 };
+            self.next_ms += mean * (1.0 + spread * normal).max(0.3);
         }
         n
     }
 }
 
 /// Honest fights through the hub, with the replay on as the live server has it: hands clicking up
-/// to 20 a second (jitter and butterfly), swinging before or after each attack, on mobs and
+/// to 20 a second (jitter and butterfly) or dragging at 25 to 45 in strokes, swinging before or after each attack, on mobs and
 /// players that move, while the player walks, sprints, jumps for critical hits and falls off
 /// ledges (a mace's fall), sweeps, blocks with a shield and lets go to hit with an axe, over 20 to
 /// 300 ms of ping with bursts. `combat` never flags and never logs.
@@ -169,6 +204,7 @@ fn honest_fights_never_flag_or_log_combat() {
         return;
     };
     let (mut attacks, mut falling, mut blocks, mut busy) = (0u32, 0u32, 0u32, 0u32);
+    let mut drags = 0u32;
     for seed in seeds(2) {
         let mut rng = Rng::new(seed);
         let yard = rng.pick(&[Yard::Bare, Yard::Shapes, Yard::Cliffs]);
@@ -196,6 +232,7 @@ fn honest_fights_never_flag_or_log_combat() {
             ];
             let mut pilot = Pilot::new(&mut rng);
             let mut hand = Hand::new(&mut rng);
+            drags += u32::from(hand.stroke.is_some());
             let swings_first = rng.chance(0.3);
             let burst = rng.pick(&[0, 6, 20]);
             let mut link = Link::new();
@@ -207,7 +244,24 @@ fn honest_fights_never_flag_or_log_combat() {
             let mut accepted = None;
             for i in 0..length {
                 let at = format!("seed {seed}, tick {i}, {}", bench.around());
-                let (input, yaw) = pilot.next(&mut rng);
+                let (input, mut yaw) = pilot.next(&mut rng);
+                let clicks = if shield == 0 {
+                    // A target held a while, then another.
+                    if rng.chance(0.05) {
+                        target = rng.pick(&[7, 8, 40]);
+                    }
+                    hand.clicks(&mut rng, i as u64)
+                } else {
+                    // handleKeybinds throws the attack key's clicks away while an item is in use.
+                    hand.clicks(&mut rng, i as u64);
+                    0
+                };
+                // Minecraft.tick picks the target under the crosshair: the hand aims at it.
+                if clicks > 0
+                    && let Some(aimed) = aim(&bench, target)
+                {
+                    yaw = aimed;
+                }
                 let (mut packets, grounded) = bench.step(input, yaw, Claim::Honest, 0);
                 packets.retain(|p| match p {
                     S::AcceptTeleportation(a) => accepted.replace(a.id) != Some(a.id),
@@ -216,11 +270,7 @@ fn honest_fights_never_flag_or_log_combat() {
                 let mut tick = Vec::new();
                 // Minecraft.handleKeybinds: attacks first, then the use key.
                 if shield == 0 {
-                    // A target held a while, then another.
-                    if rng.chance(0.05) {
-                        target = rng.pick(&[7, 8, 40]);
-                    }
-                    for _ in 0..hand.clicks(&mut rng, i as u64) {
+                    for _ in 0..clicks {
                         attacks += 1;
                         falling += u32::from(!grounded && bench.client.velocity.y < 0.0);
                         if swings_first {
@@ -240,8 +290,6 @@ fn honest_fights_never_flag_or_log_combat() {
                         }));
                     }
                 } else {
-                    // handleKeybinds throws the attack key's clicks away while an item is in use.
-                    hand.clicks(&mut rng, i as u64);
                     shield -= 1;
                     if shield == 0 {
                         // Let go (RELEASE_USE_ITEM), then the axe in the next tick's keys.
@@ -275,13 +323,93 @@ fn honest_fights_never_flag_or_log_combat() {
                 assert!(bench.kicked().is_none(), "{at}: {:?}", bench.kicked());
                 assert_eq!(hints_but_busy(&bench), vec![], "{at}");
             }
-            busy += hints(&bench, Hint::Busy(0, 0));
+            busy += hints(&bench, Hint::Busy(0));
         }
     }
     println!(
-        "honest fights: {attacks} attacks, {falling} falling, {blocks} shield blocks, {busy} busy hints"
+        "honest fights: {attacks} attacks, {falling} falling, {blocks} shield blocks, {busy} busy hints, {drags} drag fights"
     );
-    assert!(attacks > 0 && falling > 0 && blocks > 0);
+    assert!(attacks > 0 && falling > 0 && blocks > 0 && drags > 0);
+}
+
+/// Knockback that lifts the player (a hit from a mob or from a player, ClientboundSetEntityMotion),
+/// then an attack on the way down: a fall the server's push made, which the replay plays, or takes
+/// from the client where it was excused (a push next to another entity). Never a fake crit.
+#[test]
+fn a_fall_from_knockback_never_logs_a_fake_crit() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    for (from, excused) in [
+        ("mob", false),
+        ("mob", true),
+        ("player", false),
+        ("player", true),
+    ] {
+        let mut world = scene(f, Yard::Bare, &mut Rng::new(0));
+        let start = Vec3::new(20.5, f64::from(FLOOR), 20.5);
+        let mut bench = Bench::new(f, &mut world, start);
+        bench.hub.set_anticheat(recording());
+        bench.hub.guests.update(0, |g| {
+            g.record
+                .get_or_insert_default()
+                .teleported([start.x, start.y, start.z], false);
+        });
+        let target = if from == "mob" {
+            bench.entities = vec![mob(7, [start.x, start.y, start.z + 2.5], [0.0; 3])];
+            7
+        } else {
+            add_player(&mut bench, 2, 40, [start.x, start.y, start.z + 2.5]);
+            40
+        };
+        let (mut pushed, mut since, mut falling) = (None, 99u64, 0u32);
+        for tick in 0..600u64 {
+            // The client takes the push before its tick (handleSetEntityMotion).
+            if let Some(v) = pushed.take() {
+                let [x, y, z]: [f64; 3] = v;
+                bench.client.velocity = Vec3::new(x, y, z);
+                since = 0;
+            }
+            let (mut packets, grounded) = bench.step(0, 0.0, Claim::Honest, tick);
+            since += 1;
+            if !grounded && bench.client.velocity.y < 0.0 && since < 14 {
+                falling += 1;
+                packets.splice(1..1, [attack(target), swing()]);
+                since = 99;
+            }
+            bench.serve(packets);
+            if tick % 30 == 10 {
+                // Knocked back and up, a little different each time.
+                let k = (tick / 30) as f64;
+                let v = horizon_protocol::buf::LpVec3::quantize([
+                    0.2 + 0.05 * (k % 4.0),
+                    0.36 + 0.02 * (k % 3.0),
+                    -0.3,
+                ]);
+                bench.hub.guests.update(0, |g| {
+                    let id = g.entity_id;
+                    g.send(&play::Clientbound::SetEntityMotion(play::SetEntityMotion {
+                        id,
+                        velocity: v,
+                    }));
+                });
+                pushed = Some(v);
+            }
+            bench.replay();
+            if excused && since <= 2 {
+                bench.hub.guests.update(0, |g| {
+                    if let Some(replay) = g.replay.as_deref_mut() {
+                        replay.excuse();
+                    }
+                });
+            }
+            let at = format!("{from}, excused {excused}, tick {tick}");
+            assert_eq!(bench.level(Check::Combat), 0.0, "{at}");
+            assert_eq!(hints_but_busy(&bench), vec![], "{at}");
+        }
+        println!("knockback from a {from}, excused {excused}: {falling} falling attacks");
+        assert!(falling > 10, "{from}: {falling}");
+    }
 }
 
 /// The worker's cooldown jumps (13 ticks between attacks while jumping, some on the ground and
@@ -431,10 +559,10 @@ fn a_critical_hits_fall_the_client_never_made_logs() {
     }
 }
 
-/// An auto clicker's rate, swung for, on one target: kicked once it has held 25 a second for a few
-/// seconds; at 20 a second, never.
+/// An auto clicker's rate, swung for, on one target: logged once it has held 25 a second for
+/// longer than a drag stroke lasts, never flagged or kicked; at 20 a second, not logged either.
 #[test]
-fn an_auto_clicker_past_any_hand_is_kicked() {
+fn an_auto_clicker_past_any_hand_logs_and_is_never_kicked() {
     let Some(f) = fixture() else {
         return;
     };
@@ -443,7 +571,7 @@ fn an_auto_clicker_past_any_hand_is_kicked() {
         let start = Vec3::new(20.5, f64::from(FLOOR), 20.5);
         let mut bench = Bench::new(f, &mut world, start);
         bench.entities = vec![mob(7, [start.x, start.y, start.z + 2.5], [0.0; 3])];
-        let (mut flagged, mut kicked, mut sent) = (None, None, 0.0f64);
+        let (mut logged, mut sent) = (None, 0.0f64);
         for tick in 0..400u64 {
             let (mut packets, _) = bench.step(0, 0.0, Claim::Honest, tick);
             let due = ((tick + 1) as f64 * cps / 20.0).floor() - sent;
@@ -452,6 +580,120 @@ fn an_auto_clicker_past_any_hand_is_kicked() {
             }
             sent += due;
             bench.serve(packets);
+            if hints(&bench, Hint::Held(0, 0)) > 0 {
+                logged.get_or_insert(tick);
+            }
+            assert_eq!(bench.level(Check::Combat), 0.0, "{cps}/s, tick {tick}");
+            assert!(bench.kicked().is_none(), "{cps}/s");
+        }
+        println!("auto clicker {cps}/s: held rate logged at tick {logged:?}, never kicked");
+        if cps <= 20.0 {
+            assert_eq!(logged, None, "{cps}");
+        } else {
+            assert!(logged.is_some_and(|t| t < 200), "{cps}: {logged:?}");
+        }
+    }
+}
+
+/// Clicking in bursts with pauses between, swung for, on one target, for a minute: a drag
+/// clicker's chained strokes (two seconds at 30 a second with a 0.3 s reset, 1.5 s at 35 with
+/// 0.5 s, two seconds at 40 with a second) and an auto clicker's bursts (two seconds on and one off
+/// at 30 and 40 a second, one on and one off at 40) alike are never flagged or kicked. Their bursts
+/// add up and log, the auto clicker's within half a minute.
+#[test]
+fn clicking_in_bursts_logs_and_is_never_kicked() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let rows = [
+        ("drag", 30.0, 40u64, 6u64),
+        ("drag", 35.0, 30, 10),
+        ("drag", 40.0, 40, 20),
+        ("auto clicker", 30.0, 40, 20),
+        ("auto clicker", 40.0, 40, 20),
+        ("auto clicker", 40.0, 20, 20),
+    ];
+    for (who, cps, on, off) in rows {
+        let mut world = scene(f, Yard::Bare, &mut Rng::new(0));
+        let start = Vec3::new(20.5, f64::from(FLOOR), 20.5);
+        let mut bench = Bench::new(f, &mut world, start);
+        bench.entities = vec![mob(7, [start.x, start.y, start.z + 2.5], [0.0; 3])];
+        let (mut logged, mut sent) = (None, 0.0f64);
+        for tick in 0..1200u64 {
+            let (mut packets, _) = bench.step(0, 0.0, Claim::Honest, tick);
+            let phase = tick % (on + off);
+            if phase < on {
+                let due = ((phase + 1) as f64 * cps / 20.0).floor() - sent;
+                for _ in 0..due as u32 {
+                    packets.splice(1..1, [attack(7), swing()]);
+                }
+                sent += due;
+            } else {
+                sent = 0.0;
+            }
+            bench.serve(packets);
+            if hints(&bench, Hint::Busy(0)) > 0 {
+                logged.get_or_insert(tick);
+            }
+            let row = format!("{who} {cps}/s {on} on {off} off, tick {tick}");
+            assert_eq!(bench.level(Check::Combat), 0.0, "{row}");
+            assert!(bench.kicked().is_none(), "{row}");
+        }
+        let held = hints(&bench, Hint::Held(0, 0));
+        println!(
+            "{who} bursts {cps}/s, {on} ticks on, {off} off: busy logged at tick {logged:?}, {held} held, never kicked"
+        );
+        assert_eq!(held, 0, "{who} {cps}/s {on} on {off} off");
+        if who == "auto clicker" {
+            assert!(
+                logged.is_some_and(|t| t < 600),
+                "{cps}/s {on} on {off} off: {logged:?}"
+            );
+        }
+    }
+}
+
+/// An aura that ends a client tick between its two attacks hits one target a tick, front then back,
+/// without turning: each swap behind is off the look its tick reported, and it is kicked within a
+/// second. A person flicking round to the target behind, the look reported, never flags.
+#[test]
+fn a_swap_the_reported_look_doesnt_face_is_kicked() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    for flick in [false, true] {
+        let mut world = scene(f, Yard::Bare, &mut Rng::new(0));
+        let start = Vec3::new(20.5, f64::from(FLOOR), 20.5);
+        let mut bench = Bench::new(f, &mut world, start);
+        let (x, y, z) = (start.x, start.y, start.z);
+        bench.entities = vec![
+            mob(7, [x, y, z + 2.5], [0.0; 3]),
+            mob(8, [x, y, z - 2.5], [0.0; 3]),
+        ];
+        let (packets, _) = bench.step(0, 0.0, Claim::Honest, 0);
+        bench.serve(packets);
+        let (mut flagged, mut kicked) = (None, None);
+        for tick in 1..100u64 {
+            if flick {
+                // One target a tick, turned to it first: front, then a flick round to the back.
+                let (target, yaw) = if tick % 2 == 0 { (7, 0.0) } else { (8, 180.0) };
+                let (mut packets, _) = bench.step(0, yaw, Claim::Honest, tick);
+                packets.splice(1..1, [attack(target), swing()]);
+                bench.serve(packets);
+            } else {
+                let (mut packets, _) = bench.step(0, 0.0, Claim::Honest, tick);
+                packets.splice(
+                    1..1,
+                    [
+                        attack(7),
+                        swing(),
+                        S::ClientTickEnd(Empty),
+                        attack(8),
+                        swing(),
+                    ],
+                );
+                bench.serve(packets);
+            }
             if bench.level(Check::Combat) > 0.0 {
                 flagged.get_or_insert(tick);
             }
@@ -460,11 +702,13 @@ fn an_auto_clicker_past_any_hand_is_kicked() {
                 break;
             }
         }
-        println!("auto clicker {cps}/s: flagged at tick {flagged:?}, kicked at tick {kicked:?}");
-        if cps <= 20.0 {
-            assert_eq!((flagged, kicked), (None, None), "{cps}");
+        println!(
+            "swap off the look, flick {flick}: flagged at tick {flagged:?}, kicked at tick {kicked:?}"
+        );
+        if flick {
+            assert_eq!((flagged, kicked), (None, None));
         } else {
-            assert!(kicked.is_some_and(|t| t < 200), "{cps}: {kicked:?}");
+            assert!(kicked.is_some_and(|t| t < 20), "{kicked:?}");
         }
     }
 }
@@ -541,8 +785,14 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
     let Some(f) = fixture() else {
         return;
     };
-    for case in ["shield", "container", "bed"] {
+    // "dropped": a shield raised in the main hand, then dropped (DROP_ITEM), and an attack in the
+    // same batch, which the server hears before its game drops the shield and ends the use.
+    for case in ["shield", "dropped", "container", "bed"] {
         for honest in [true, false] {
+            if case == "dropped" && !honest {
+                continue;
+            }
+            let shield = case == "shield" || case == "dropped";
             let mut world = scene(f, Yard::Bare, &mut Rng::new(0));
             let start = Vec3::new(20.5, f64::from(FLOOR), 20.5);
             let mut bench = Bench::new(f, &mut world, start);
@@ -551,7 +801,11 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
                 g.record
                     .get_or_insert_default()
                     .teleported([start.x, start.y, start.z], false);
-                g.offhand = Some(stack("minecraft:shield"));
+                if case == "dropped" {
+                    g.inventory[g.selected] = Some(stack("minecraft:shield"));
+                } else {
+                    g.offhand = Some(stack("minecraft:shield"));
+                }
             });
             bench.entities = vec![mob(7, [start.x, start.y, start.z + 2.5], [0.0; 3])];
             // The state begins on the server's tick 30 and ends on its tick 90.
@@ -564,7 +818,7 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
                 let (packets, _) = bench.step(0, 0.0, Claim::Honest, tick);
                 // The client has the state from the tick its pong shows on, the screen open from
                 // its next tick; a shield is up from the client's own use on.
-                let has_it = if case == "shield" {
+                let has_it = if shield {
                     now > begin && now < end + lag
                 } else {
                     now > begin + lag && now < end + lag
@@ -574,9 +828,9 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
                 if attacks {
                     stream.extend([attack(7), swing()]);
                 }
-                if case == "shield" && now == begin {
+                if shield && now == begin {
                     stream.push(S::UseItem(play::UseItem {
-                        hand: 1,
+                        hand: i32::from(case == "shield"),
                         sequence: 1,
                         yaw: 0.0,
                         pitch: 0.0,
@@ -584,10 +838,10 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
                 }
                 if now == end + lag {
                     match case {
-                        "shield" => stream.insert(
+                        "shield" | "dropped" => stream.insert(
                             0,
                             S::PlayerAction(play::PlayerAction {
-                                action: 6,
+                                action: if case == "shield" { 6 } else { 5 },
                                 pos: [0, 0, 0],
                                 direction: 0,
                                 sequence: 0,
@@ -605,11 +859,12 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
                 }
                 bench.serve(stream);
                 // The game's part, after the packets: the state as it has it.
-                let ends_by_packet = case == "shield" || case == "container";
+                let ends_by_packet = shield || case == "container";
                 let server_on =
                     now + 1 >= begin && now + 1 < end + if ends_by_packet { lag } else { 0 };
                 bench.hub.guests.update(0, |g| match case {
                     "shield" => g.living_flags = i8::from(g.heard_use.is_some()) * 3,
+                    "dropped" => g.living_flags = i8::from(g.heard_use.is_some()),
                     "container" => {
                         if server_on && g.menu.is_none() {
                             g.menu_generation += 1;
@@ -649,7 +904,7 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
             let logged = state_hints(&bench);
             println!("{case}, honest {honest}: {logged:?}, first by tick {first:?}");
             let hint = match case {
-                "shield" => Hint::Using,
+                "shield" | "dropped" => Hint::Using,
                 "container" => Hint::Container,
                 _ => Hint::Sleeping,
             };
@@ -664,7 +919,7 @@ fn attacks_a_vanilla_clients_screens_and_keys_stop_log() {
 }
 
 /// An auto clicker at one exact interval logs; an aura that swaps each tick to a target behind
-/// the player logs. Neither flags.
+/// the player, turning to it, logs. Neither flags.
 #[test]
 fn an_exact_clicker_and_a_swapping_aura_log() {
     let Some(f) = fixture() else {
@@ -681,11 +936,13 @@ fn an_exact_clicker_and_a_swapping_aura_log() {
         ];
         let mut first = None;
         for tick in 0..200u64 {
-            let (mut packets, _) = bench.step(0, 0.0, Claim::Honest, tick);
             let id = match case {
                 "every 3 ticks" => (tick % 3 == 0).then_some(7),
                 _ => Some(if tick % 2 == 0 { 7 } else { 8 }),
             };
+            // The swapping aura turns to each target, reporting the look it picked it with.
+            let yaw = if id == Some(8) { 180.0 } else { 0.0 };
+            let (mut packets, _) = bench.step(0, yaw, Claim::Honest, tick);
             if let Some(id) = id {
                 packets.splice(1..1, [attack(id), swing()]);
             }
