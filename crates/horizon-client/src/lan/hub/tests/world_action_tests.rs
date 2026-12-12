@@ -555,10 +555,13 @@ fn early_stops_block_after_block_flag_dig() {
     assert_eq!(level(&cheat, Check::Dig), 2.0);
 }
 
-/// Vanilla's pick hits only blocks with an outline: a use on air (an air place) flags. A use on the
-/// block the client placed a tick before, which the server hasn't placed yet, doesn't.
+/// Vanilla's pick hits only blocks with an outline: a use on air (an air place) is logged, and
+/// passed on (an older ghost block is used as air too). A use on the block the client placed a
+/// tick before, which the server hasn't placed yet, isn't.
 #[test]
-fn a_use_on_air_flags_but_not_on_a_block_just_placed() {
+fn a_use_on_air_is_logged_but_not_on_a_block_just_placed() {
+    // `place`'s log slot for a use on air.
+    let logged = |hub: &Hub| hub.guests[0].anticheat.world.logged[10].is_some();
     let top = [0.5, 1.0, 0.5];
     let (floor, placed) = ([0, 63, 1], [0, 64, 1]);
     let mut honest = player();
@@ -575,6 +578,7 @@ fn a_use_on_air_flags_but_not_on_a_block_just_placed() {
         &[floor],
     );
     assert_eq!(level(&honest, Check::Place), 0.0);
+    assert!(!logged(&honest));
 
     let mut cheat = player();
     let events = send_in(
@@ -582,8 +586,9 @@ fn a_use_on_air_flags_but_not_on_a_block_just_placed() {
         vec![aim(placed), use_on(placed, 1, top), tick_end()],
         &[floor],
     );
-    assert_eq!(level(&cheat, Check::Place), 1.0);
-    assert!(handed(&events).is_empty());
+    assert_eq!(level(&cheat, Check::Place), 0.0);
+    assert!(logged(&cheat));
+    assert_eq!(handed(&events), [placed]);
 }
 
 /// Placements at a face's very corners and edges, looking at the point clicked: the top of the

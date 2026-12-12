@@ -18,7 +18,9 @@ const LOG_WALL: usize = 1;
 const LOG_FACE: usize = 2;
 const LOG_LOOK: usize = 3;
 const LOG_FAST: usize = 4;
-const LOG_TOTEM: usize = 10;
+/// With `place`'s offset of 5, slot 10.
+const LOG_AIR: usize = 5;
+const LOG_TOTEM: usize = 15;
 
 /// Blocks the server changed lately, for the sight check: a client may not have them yet.
 #[derive(Default)]
@@ -326,7 +328,8 @@ impl Hub {
         let beside = std::array::from_fn(|k| pos[k] + normal[k]);
         // Vanilla's pick hits only a block with an outline, so a use on air is one on a block its
         // client has and the server doesn't: one it placed or broke lately (a refused placement's
-        // ghost), or one the server changed lately.
+        // ghost), one the server changed lately, or an older ghost (the ground claims' repair tells
+        // the client of those), so it only logs.
         let on_air = ctx.world.loaded(pos[0], pos[2])
             && self
                 .encoder
@@ -342,7 +345,7 @@ impl Hub {
         let mut dropped = false;
         if on_air && self.world_judged(i) {
             let detail = format!("used block {}, which is air", block_text(pos));
-            dropped |= self.flag(i, Check::Place, 1.0, &detail, events);
+            self.world_log(i, Check::Place, LOG_AIR, &detail);
         }
         if let Some((n, first)) = other {
             let detail = format!(

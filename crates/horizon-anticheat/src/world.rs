@@ -99,7 +99,8 @@ pub struct Actions {
     /// Client ticks in a row that used an item.
     pub use_streak: u32,
     used_this_tick: bool,
-    /// When a log-only line was last written for each kind, in client ticks.
+    /// When a log-only line was last written for each kind, in client ticks: `dig`'s at 0 to 4,
+    /// `place`'s at 5 to 10, `inventory`'s at 15.
     pub logged: [Option<u64>; 16],
 }
 
