@@ -4,7 +4,7 @@
 //! entities and blocks, and hands them in ([`Hub::anticheat_geometry`]).
 use super::hub::{HostEvent, Hub};
 use horizon_anticheat::Check;
-use horizon_anticheat::combat_geometry::{self as geo, Heard, Hitbox, Judged, Reach, Sight};
+use horizon_anticheat::combat_geometry::{self as geo, Heard, Hitbox, Judged, Pair, Reach, Sight};
 
 /// Blocks a look may miss a box by and still point at it: a rider's look turns with a turning
 /// vehicle between the client's pick and the rotation it sends.
@@ -19,10 +19,9 @@ pub struct Attack {
     /// The attack range with the held item, before vanilla's 3-block buffer
     /// (`AttackRange.maxReach` plus its hitbox margin).
     pub range: f64,
-    /// Where the client may have picked from.
-    pub eyes: Vec<[f64; 3]>,
-    /// The target's boxes over the attack's window ([`Hub::geometry_window`]).
-    pub boxes: Vec<Hitbox>,
+    /// Where the client may have picked from, with the target's boxes over the attack's window
+    /// ([`Hub::geometry_pairs`]).
+    pub pairs: Vec<Pair>,
     pub sight: Sight,
 }
 
@@ -78,12 +77,54 @@ impl Hub {
             .update(i, |g| g.anticheat.geometry.to_judge(target, now))
     }
 
-    /// The target's boxes over `window`, empty when none were recorded then.
-    pub fn geometry_boxes(&self, target: i32, window: (u64, u64)) -> Vec<Hitbox> {
-        self.anticheat
-            .as_deref()
-            .and_then(|ac| ac.geometry.tracks.get(target))
-            .map_or_else(Vec::new, |t| t.swept(window.0, window.1))
+    /// The eyes and boxes for an attack on `target` over `window` (`combat_geometry::pairs`):
+    /// from `feet`, or for a passenger from the boxes of its own entity `passenger`. Empty when the
+    /// target has none recorded then.
+    #[allow(clippy::too_many_arguments)]
+    pub fn geometry_pairs(
+        &self,
+        target: i32,
+        window: (u64, u64),
+        passenger: Option<i32>,
+        feet: &[[f64; 3]],
+        heights: &[f64],
+        half: f64,
+        height: f64,
+    ) -> Vec<Pair> {
+        let Some(tracks) = self.anticheat.as_deref().map(|ac| &ac.geometry.tracks) else {
+            return Vec::new();
+        };
+        let Some(track) = tracks.get(target) else {
+            return Vec::new();
+        };
+        let own = passenger.and_then(|id| tracks.get(id));
+        geo::pairs(window, track, own, feet, heights, half, height)
+    }
+
+    /// Whether guest `i`'s reach, wall or aim level is at its setback: its attacks are dropped.
+    pub fn geometry_at_setback(&self, i: usize) -> bool {
+        let Some(ac) = self.anticheat.as_deref() else {
+            return false;
+        };
+        let g = &self.guests[i];
+        [Check::Reach, Check::Wall, Check::Aim].iter().any(|&c| {
+            let setback = ac.config.actions(c).setback;
+            ac.config.runs(c)
+                && setback > 0.0
+                && g.anticheat.vl(&ac.config, c, self.ticks) >= setback
+        })
+    }
+
+    /// An attack of guest `conn`'s with nothing heard to judge it by: dropped at a setback, or
+    /// when attacks went unheld lately (more at once than are held): never let through unjudged.
+    pub fn geometry_drops_unheard(&self, conn: u32) -> bool {
+        self.guests
+            .iter()
+            .position(|g| g.conn == conn)
+            .is_some_and(|i| {
+                self.geometry_at_setback(i)
+                    || self.guests[i].anticheat.geometry.overflowed(self.ticks)
+            })
     }
 
     /// Whether the block at `pos` was sent to the players at server tick `since` or later.
@@ -168,11 +209,11 @@ impl Hub {
         let tick = self.ticks;
         let target = attack.target;
         let mut dropped = false;
-        if reach && !attack.boxes.is_empty() {
+        if reach && !attack.pairs.is_empty() {
             let range = self
                 .guests
                 .update(i, |g| g.anticheat.geometry.range(attack.range, tick));
-            let distance = geo::reach(&attack.eyes, &attack.boxes);
+            let distance = geo::reach_pairs(&attack.pairs);
             let said = |over: f64| {
                 format!(
                     "attacked entity {target} from {distance:.2} blocks, {over:.2} past its range of {range:.2} (lag-compensated)"
@@ -192,18 +233,14 @@ impl Hub {
         if wall && attack.sight == Sight::Blocked {
             let detail = format!("attacked entity {target} with every line to it through blocks");
             dropped |= self.flag(i, Check::Wall, 2.0, &detail, &mut events);
+        } else if wall && attack.sight == Sight::Unjudged {
+            let detail = format!("subtle: attacked entity {target}, too many lines to judge");
+            self.flag(i, Check::Wall, 0.0, &detail, &mut events);
         }
         // Dropped while the level is still at the setback, flagged by this attack or not.
-        if let Some(ac) = self.anticheat.as_deref() {
-            let g = &self.guests[i];
-            dropped |= [Check::Reach, Check::Wall, Check::Aim].iter().any(|&c| {
-                let setback = ac.config.actions(c).setback;
-                ac.config.runs(c) && setback > 0.0 && g.anticheat.vl(&ac.config, c, tick) >= setback
-            });
-        }
+        dropped |= self.geometry_at_setback(i);
         let judged = Judged {
-            eyes: attack.eyes,
-            boxes: attack.boxes,
+            pairs: attack.pairs,
         };
         let ready = self
             .guests
@@ -223,19 +260,13 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        if !ac.config.runs(Check::Aim) || judged.boxes.is_empty() || judged.eyes.is_empty() {
+        if !ac.config.runs(Check::Aim) || judged.pairs.is_empty() {
             return;
         }
         let (most, snap) = (ac.config.aim.angle, ac.config.aim.snap);
         let target = heard.target;
         let dir = geo::look(yaw, pitch);
-        let aim = geo::aim_looks(
-            &judged.eyes,
-            &judged.boxes,
-            (yaw, pitch),
-            previous,
-            AIM_SLACK,
-        );
+        let aim = geo::aim_looks(&judged.pairs, (yaw, pitch), previous, AIM_SLACK);
         if !aim.hits {
             let off = aim.off;
             if off > most {
@@ -253,9 +284,10 @@ impl Hub {
         };
         let turn = geo::angle(geo::look(was_yaw, was_pitch), dir);
         let centered = judged
-            .boxes
+            .pairs
             .iter()
-            .map(|&b| geo::off_center(judged.eyes[0], b, dir))
+            .filter_map(|p| p.eyes.first().map(|&e| (e, &p.boxes)))
+            .flat_map(|(e, boxes)| boxes.iter().map(move |&b| geo::off_center(e, b, dir)))
             .fold(f64::INFINITY, f64::min);
         if turn > snap && centered < SNAP_CENTER {
             let detail = format!(

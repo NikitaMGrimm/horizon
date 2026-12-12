@@ -24,8 +24,21 @@ fn full_block(shape: &horizon_core::geometry::VoxelShape) -> bool {
 }
 
 impl Game<'_> {
-    /// The end of a server tick, before its ping: the boxes of the players here and of the mobs in
-    /// the columns around them, for the attacks to come.
+    /// Where the vehicle `id` a guest rides is: a mob, a boat or a minecart.
+    fn ridden_position(&self, id: u32) -> Option<[f64; 3]> {
+        let p = self
+            .mobs
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.position)
+            .or_else(|| self.boats.iter().find(|b| b.id == id).map(|b| b.position))
+            .or_else(|| self.carts.iter().find(|c| c.id == id).map(|c| c.position))?;
+        Some([p.x, p.y, p.z])
+    }
+
+    /// The end of a server tick, before its ping: the boxes of the players here, of the mobs and
+    /// end crystals in the columns around them, for the attacks to come, and where each rider
+    /// sits on its vehicle.
     pub(in crate::game) fn lan_record_hitboxes(&mut self) {
         let Some(host) = self.lan.as_ref() else {
             return;
@@ -58,22 +71,54 @@ impl Game<'_> {
             .filter(|m| near.contains(&column(m.position.x, m.position.z)))
             .map(|m| (m.id as i32, hitbox(&m.bounds())))
             .collect();
+        // `EntityType.END_CRYSTAL`: 2 by 2, never moving.
+        let crystals: Vec<(i32, Hitbox)> = self
+            .crystals
+            .iter()
+            .filter(|c| c.id != 0 && near.contains(&column(c.position.x, c.position.z)))
+            .map(|c| {
+                let p = c.position;
+                let b = Hitbox::new([p.x - 1.0, p.y, p.z - 1.0], [p.x + 1.0, p.y + 2.0, p.z + 1.0]);
+                (c.id as i32, b)
+            })
+            .collect();
+        let seats: Vec<Option<([f64; 3], [f64; 3])>> = hub
+            .guests
+            .iter()
+            .map(|g| {
+                g.vehicle
+                    .and_then(|v| self.ridden_position(v))
+                    .map(|at| (at, g.position))
+            })
+            .collect();
         if let Some(host) = self.lan.as_mut() {
-            host.hub.geometry_record(players.into_iter().chain(mobs));
+            for (i, seat) in seats.into_iter().enumerate() {
+                host.hub
+                    .guests
+                    .update(i, |g| g.anticheat.geometry.seat = seat);
+            }
+            host.hub
+                .geometry_record(players.into_iter().chain(mobs).chain(crystals));
         }
     }
 
     /// Before handleAttack: reach, wall and aim for guest `conn`'s attack on entity `id`. True when
     /// the anticheat drops the attack.
     pub(super) fn combat_geometry_drops(&mut self, conn: u32, gi: usize, id: i32) -> bool {
-        let Some(host) = self.lan.as_mut() else {
+        let Some(host) = self.lan.as_ref() else {
             return false;
         };
         if !host.hub.geometry_runs() {
             return false;
         }
-        let Some(window) = host.hub.geometry_window(conn, id) else {
+        let vehicle = host.hub.guests[gi].vehicle;
+        let drives = vehicle.is_some_and(|v| self.guest_controls_vehicle(conn, v));
+        let vehicle_at = vehicle.and_then(|v| self.ridden_position(v));
+        let Some(host) = self.lan.as_mut() else {
             return false;
+        };
+        let Some(window) = host.hub.geometry_window(conn, id) else {
+            return host.hub.geometry_drops_unheard(conn);
         };
         let g = &host.hub.guests[gi];
         // Nothing the client picked from: the game refuses the attack anyway, or the server hasn't
@@ -85,29 +130,30 @@ impl Game<'_> {
             && g.awaiting_teleport.is_none()
             && host.hub.here(g)
             && g.entity_id != id;
-        let boxes = if judged {
-            host.hub.geometry_boxes(id, window)
-        } else {
-            Vec::new()
-        };
-        if boxes.is_empty() {
-            host.hub.geometry_forget(conn, id);
-            return false;
-        }
-        let heights = geo::eye_heights(g.eye_height());
-        // A passenger's client shows its vehicle as the server sent it, a few ticks late.
-        let ridden = if g.vehicle.is_some() {
-            host.hub.geometry_boxes(g.entity_id, window)
-        } else {
-            Vec::new()
-        };
         let d = g.dimensions();
         let (half, height) = (f64::from(d.width) / 2.0, f64::from(d.height));
-        let eyes = geo::eyes(g.position, &heights, &ridden, half, height);
+        let heights = geo::eye_heights(g.eye_height(), height);
+        let feet = if drives {
+            geo::driver_feet(g.position, g.anticheat.geometry.seat, vehicle_at)
+        } else {
+            vec![g.position]
+        };
+        // A passenger's client shows its vehicle as the server sent it, a few ticks late.
+        let passenger = (vehicle.is_some() && !drives).then_some(g.entity_id);
+        let pairs = if judged {
+            host.hub
+                .geometry_pairs(id, window, passenger, &feet, &heights, half, height)
+        } else {
+            Vec::new()
+        };
+        if pairs.is_empty() {
+            host.hub.geometry_forget(conn, id);
+            return host.hub.geometry_at_setback(gi);
+        }
         let since = window.0;
         let (world, collision) = (&self.world, &self.collision);
         let hub = &host.hub;
-        let sight = geo::sight(&eyes, &boxes, &mut |c: [i32; 3]| {
+        let sight = geo::sight(&pairs, &mut |c: [i32; 3]| {
             if !world.loaded(c[0], c[2]) {
                 return Cell::Open;
             }
@@ -137,8 +183,7 @@ impl Game<'_> {
         let attack = Attack {
             target: id,
             range,
-            eyes,
-            boxes,
+            pairs,
             sight,
         };
         let Some(host) = self.lan.as_mut() else {

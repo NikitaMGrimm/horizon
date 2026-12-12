@@ -378,3 +378,165 @@ fn attacks_looking_away_from_the_target_are_flagged_and_kicked() {
     assert_eq!(n, 8);
     assert_eq!(level(&game, &config, Check::Reach), 0.0, "within the range");
 }
+
+/// Guest 1 seated as the driver of the vehicle `id`.
+fn board(game: &mut Game<'_>, id: u32) {
+    game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+        (g.vehicle, g.vehicle_order) = (Some(id), 1);
+    });
+    game.guest_boarded(1, None);
+}
+
+/// The driver's client moves its vehicle to `to`, heading +z.
+fn drive(game: &mut Game<'_>, to: [f64; 3]) {
+    game.lan_guest_packet(
+        1,
+        S::MoveVehicle(play::MoveVehicleRequest {
+            position: to,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+        }),
+    );
+}
+
+/// A server tick of a riding guest: its seat from its own ride tick, then [`tick`].
+fn ride_tick(game: &mut Game<'_>) {
+    game.guest_vehicle_tick(1);
+    tick(game);
+}
+
+/// A NoAI pig floating with the middle of its 0.9 box at `eye` height, its near face `ahead`
+/// blocks along +z from `eye`.
+fn pig_ahead(game: &mut Game<'_>, eye: [f64; 3], ahead: f64) -> i32 {
+    summon(game, [eye[0], eye[1] - 0.45, eye[2] + ahead + 0.45])
+}
+
+/// The guest's eyes where the server has it.
+fn eyes(game: &Game<'_>) -> [f64; 3] {
+    let g = &game.lan.as_ref().unwrap().hub.guests[0];
+    [g.position[0], g.position[1] + g.eye_height(), g.position[2]]
+}
+
+/// A horse galloping at 0.7 blocks a tick: its rider's move and its attack come in one server
+/// tick, so the server still seats the rider a step back while the client picked from the seat
+/// its move gave it. A hit at 3.0 from there is fine. Eight ticks past the pig, an attack from 5.9
+/// is judged from the seat, not from anywhere the horse went.
+#[test]
+fn a_rider_is_judged_from_its_seat_on_its_mounts_last_move() {
+    let mut resources = None;
+    let Some(mut game) = server_game(&mut resources) else {
+        return;
+    };
+    level_at_origin(&mut game);
+    assert!(game.run_command("summon minecraft:horse 0.5 100 0.5 {NoAI:1b,Tame:1b}"));
+    game.lan_assign_ids();
+    let h = game
+        .mobs
+        .iter()
+        .position(|m| &*m.kind.id == "minecraft:horse")
+        .unwrap();
+    game.mobs[h].extra.set_saddled(true);
+    game.mobs[h].rider = Some(horizon_client::mobs::equine::Rider {
+        client: true,
+        ..Default::default()
+    });
+    let horse = game.mobs[h].id;
+    let _rx = join_guest(&mut game, [0.5, 100.0, 0.5]);
+    let config = anticheat(&mut game);
+    board(&mut game, horse);
+    let start = eyes(&game);
+    assert!(start[1] > 102.0, "seated on the horse: {start:?}");
+    // The client's eyes six steps on, 3.0 short of the pig's near face.
+    let step = 0.7;
+    let at_hit = [start[0], start[1], start[2] + 6.0 * step];
+    let pig = pig_ahead(&mut game, at_hit, 3.0);
+    for _ in 0..10 {
+        ride_tick(&mut game);
+    }
+    for k in 1..=20 {
+        let to = [0.5, 100.0, 0.5 + k as f64 * step];
+        drive(&mut game, to);
+        assert_eq!(
+            game.mobs[h].position.z, to[2],
+            "the server took the horse's move"
+        );
+        if k == 6 {
+            attack(&mut game, pig);
+            assert_eq!(level(&game, &config, Check::Reach), 0.0, "from the seat");
+        }
+        if k == 20 {
+            // 14 steps on: 9.8 past the hit, 5.9 past the pig's far face.
+            attack(&mut game, pig);
+            assert!(
+                level(&game, &config, Check::Reach) > 0.0,
+                "judged from where it sits"
+            );
+        }
+        ride_tick(&mut game);
+    }
+}
+
+/// A boat on blue ice, 3.5 blocks a tick: a hit at 3.0 from the seat its last move gave it.
+#[test]
+fn a_fast_boats_driver_is_judged_from_its_seat() {
+    let mut resources = None;
+    let Some(mut game) = server_game(&mut resources) else {
+        return;
+    };
+    level_at_origin(&mut game);
+    assert!(game.run_command("summon minecraft:oak_boat 0.5 100 0.5"));
+    game.lan_assign_ids();
+    let boat = game.boats[0].id;
+    let _rx = join_guest(&mut game, [0.5, 100.0, 0.5]);
+    let config = anticheat(&mut game);
+    board(&mut game, boat);
+    let start = eyes(&game);
+    let step = 3.5;
+    let at_hit = [start[0], start[1], start[2] + 3.0 * step];
+    let pig = pig_ahead(&mut game, at_hit, 3.0);
+    for _ in 0..10 {
+        ride_tick(&mut game);
+    }
+    for k in 1..=3 {
+        let to = [0.5, 100.0, 0.5 + k as f64 * step];
+        drive(&mut game, to);
+        assert_eq!(game.boats[0].position.z, to[2], "the server took the move");
+        if k == 3 {
+            attack(&mut game, pig);
+        }
+        ride_tick(&mut game);
+    }
+    assert_eq!(level(&game, &config, Check::Reach), 0.0);
+    assert_eq!(level(&game, &config, Check::Aim), 0.0);
+}
+
+/// An attack the checks never heard of passes only when nothing is held against the player: at a
+/// setback, or after more attacks at once than are held, it is dropped.
+#[test]
+fn attacks_never_heard_of_are_dropped_at_a_setback_or_after_a_burst() {
+    let mut resources = None;
+    let Some(mut game) = server_game(&mut resources) else {
+        return;
+    };
+    level_at_origin(&mut game);
+    let near = summon(&mut game, pig_at_distance(2.5));
+    let far = summon(&mut game, pig_at_distance(4.6));
+    let _rx = join_guest(&mut game, [0.5, 100.0, 0.5]);
+    let config = anticheat(&mut game);
+    for _ in 0..10 {
+        tick(&mut game);
+    }
+    assert!(!game.combat_geometry_drops(1, 0, near), "nothing against it");
+    for _ in 0..41 {
+        game.lan.as_mut().unwrap().hub.geometry_heard(0, far);
+    }
+    assert!(game.combat_geometry_drops(1, 0, near), "past a burst");
+    for _ in 0..50 {
+        tick(&mut game);
+    }
+    assert!(!game.combat_geometry_drops(1, 0, near), "the burst long past");
+    attack(&mut game, far);
+    assert!(level(&game, &config, Check::Reach) >= config.reach.setback);
+    assert!(game.combat_geometry_drops(1, 0, near), "at the setback");
+}
