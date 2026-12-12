@@ -5750,7 +5750,7 @@ mod tests {
         const CHOICE: &str = "horizon.pages.music.tooltip";
         const COLOUR: &str = "horizon.pages.graphics.tooltip";
         const RANGE: &str = "horizon.pages.settings.tooltip";
-        const MISSING: &str = "horizon.pages.absent.tooltip";
+        const MISSING: &str = "test.mod.absent.tooltip";
         let setting = |key: &str, tooltip: Option<&str>, value: V| NativeSetting {
             key: key.into(),
             label: key.into(),
