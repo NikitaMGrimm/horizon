@@ -830,6 +830,7 @@ pub fn put_tick(w: &mut W, t: &ClientTick) {
         launch,
         used,
         slowed,
+        attacked: _,
     } = *t;
     w.u8(input);
     w.bool(sprinting);
@@ -861,6 +862,7 @@ pub fn get_tick(r: &mut R) -> Result<ClientTick> {
         launch: r.opt(|r| Ok((r.u8()?, r.bool()?)))?,
         used: r.opt(R::bool)?,
         slowed: r.opt(|r| Ok((r.f32()?, r.bool()?)))?,
+        attacked: false,
     })
 }
 
@@ -1053,6 +1055,7 @@ pub fn put_over(w: &mut W, o: &Over) {
         gross_air,
         gross_from,
         gross_worst,
+        movement: _,
     } = o;
     w.u32(*ticks);
     w.f64(*worst);
@@ -1078,6 +1081,7 @@ pub fn get_over(r: &mut R) -> Result<Over> {
         gross_air: r.bool()?,
         gross_from: r.opt(R::three)?,
         gross_worst: r.opt(get_played)?,
+        movement: Default::default(),
     })
 }
 
@@ -1229,5 +1233,6 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         seen_use,
         ticks,
         boundaries: Default::default(),
+        movement: Default::default(),
     })
 }
