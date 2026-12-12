@@ -11,7 +11,10 @@
 //!   replay that differ in it come together by 2 % a tick, whatever went wrong between them (a
 //!   jump a tick early, a push missed). A client that ends [`GLIDE`] or more above the replay on
 //!   tick after tick without that offset shrinking is pushed up by something the replay doesn't
-//!   have: [`GLIDE_TICKS`] such ticks make a run, and each one from then on is gross.
+//!   have: [`GLIDE_TICKS`] such ticks make a run, and each one from then on is gross. The run
+//!   goes up two for such a tick and down one for any other move, so a lie that changes from tick
+//!   to tick (every other tick shrinking, or under [`GLIDE`]) still builds it, where more than a
+//!   third of the airborne moves keep their offset.
 //! - Silent ticks: a still client sends its position once in 20 ticks, and nothing between, so a
 //!   hover held still came to a candidate a second, and took the run ten seconds to start and its
 //!   gross ticks one a second after that. A vanilla client in the air always falls, and with it
@@ -51,8 +54,14 @@ const LEVEL_UP: f64 = 0.15;
 const GLIDE: f64 = 0.03;
 const GLIDE_SLACK: f64 = 2.0e-4;
 
-/// Glide ticks, up one for each and down one for each other move, from which they are gross.
+/// Glide ticks in a row from which they are gross.
 pub(super) const GLIDE_TICKS: u8 = 12;
+
+/// The glide run: up [`GLIDE_UP`] for a glide tick, down one for any other move, gross from
+/// [`GLIDE_RUN`], and never over [`GLIDE_MOST`], so the ticks after a long glide are soon under it.
+const GLIDE_UP: u8 = 2;
+pub(super) const GLIDE_RUN: u8 = GLIDE_TICKS * GLIDE_UP;
+const GLIDE_MOST: u8 = 2 * GLIDE_RUN;
 
 /// The most silent ticks a candidate counts: a vanilla client's reminder comes on the twentieth.
 const SILENT_MOST: u8 = 19;
@@ -92,7 +101,7 @@ fn rises(played: &Played) -> bool {
 pub struct Vertical {
     /// The last move's vertical offset, where it was an airborne tick a glide could go on from.
     pub(crate) fall_off: Option<f64>,
-    /// Glide ticks, up one for each and down one for each other move.
+    /// The glide run ([`GLIDE_RUN`]).
     pub(crate) glide: u8,
     /// The last gross tick was vertical: the setback it brings is one [`Vertical::restart`] keeps
     /// the runs through.
@@ -158,11 +167,11 @@ impl Vertical {
         self.glide = if exempted {
             0
         } else if candidate {
-            self.glide.saturating_add(1)
+            (self.glide + GLIDE_UP).min(GLIDE_MOST)
         } else {
             self.glide.saturating_sub(1)
         };
-        candidate && self.glide >= GLIDE_TICKS
+        candidate && self.glide >= GLIDE_RUN
     }
 
     /// A played tick (`said_air` its move's ground flag, `position` whether it had one, `hover`
@@ -207,7 +216,7 @@ impl Vertical {
         (self.last_air, self.silent, self.covered) = (false, 0, 0);
         self.last_candidate = false;
         if own {
-            self.glide = self.glide.min(GLIDE_TICKS);
+            self.glide = self.glide.min(GLIDE_RUN);
             hover.min(super::AIR_HOVER_TICKS)
         } else {
             self.glide = 0;

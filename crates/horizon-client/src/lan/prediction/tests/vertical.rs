@@ -7,7 +7,7 @@
 use super::fuzz::*;
 use super::*;
 use crate::lan::fuzz_rng::{Rng, extended, seeds, steps};
-use crate::lan::prediction::vertical::{GLIDE_TICKS, Vertical};
+use crate::lan::prediction::vertical::{GLIDE_RUN, GLIDE_TICKS, Vertical};
 
 /// The reset kit's `[anticheat.blatant]` `kick` and `decay`.
 const KIT: (f32, f32) = (28.0, 0.3);
@@ -120,6 +120,24 @@ fn glide<const L: u32>(t: Tick) -> Option<(Vec3, Option<bool>)> {
     })
 }
 
+/// Falls `A` thousandths of a block a tick less than it would on even ticks in the air, and `B`
+/// on odd ones: a glide that changes from tick to tick.
+fn glide_by_turns<const A: u32, const B: u32>(t: Tick) -> Option<(Vec3, Option<bool>)> {
+    (!t.landed).then(|| {
+        let less = if t.i.is_multiple_of(2) { A } else { B };
+        let y = t.honest.y + f64::from(less) / 1000.0;
+        (Vec3::new(t.honest.x, y, t.honest.z), Some(false))
+    })
+}
+
+/// Falls `L` thousandths of a block a tick less than it would on every third tick in the air.
+fn glide_by_thirds<const L: u32>(t: Tick) -> Option<(Vec3, Option<bool>)> {
+    (!t.landed && t.i.is_multiple_of(3)).then(|| {
+        let y = t.honest.y + f64::from(L) / 1000.0;
+        (Vec3::new(t.honest.x, y, t.honest.z), Some(false))
+    })
+}
+
 /// Up a wall, `R` thousandths of a block a tick, where the wall stops it.
 fn spider<const R: u32>(t: Tick) -> Option<(Vec3, Option<bool>)> {
     let blocked = (t.honest.z - t.before.z).abs() < 1.0e-3 && t.heading > 0.0;
@@ -165,6 +183,8 @@ fn under_the_ceiling(i: usize) -> u8 {
 enum Must {
     /// A kick in every flight.
     End,
+    /// A kick in every flight of this many ticks (or more, as the table's are).
+    EndWithin(usize),
     /// Not one gross tick or setback.
     Pass,
     /// Measured only.
@@ -181,9 +201,10 @@ struct Row {
 }
 
 fn rows() -> Vec<Row> {
-    use Must::{End, Pass, Tell};
+    use Must::{End, EndWithin, Pass, Tell};
     use Scene::{Ceiling, Floor, Ladder, Lava, Wall, Water};
     const F: u8 = 1;
+    const J: u8 = 16;
     const FJ: u8 = 1 | 16;
     const FS: u8 = 1 | 64;
     const FSJ: u8 = 1 | 64 | 16;
@@ -263,6 +284,48 @@ fn rows() -> Vec<Row> {
         row("glide 0.035, jumping", told(FSJ, glide::<35>), Floor, End),
         row("glide 0.05, jumping", told(FSJ, glide::<50>), Floor, End),
         row("glide 0.08, jumping", told(FSJ, glide::<80>), Floor, End),
+        row(
+            "glide 0.04/0.039, jumping",
+            told(FSJ, glide_by_turns::<40, 39>),
+            Floor,
+            EndWithin(1200),
+        ),
+        row(
+            "glide 0.08/0, jumping",
+            told(FSJ, glide_by_turns::<80, 0>),
+            Floor,
+            End,
+        ),
+        row(
+            "glide 0.12/0, jumping",
+            told(FSJ, glide_by_turns::<120, 0>),
+            Floor,
+            End,
+        ),
+        row(
+            "glide 0.3/0, jumping",
+            told(FSJ, glide_by_turns::<300, 0>),
+            Floor,
+            End,
+        ),
+        row(
+            "glide 0.2/0, at the wall",
+            told(FJ, glide_by_turns::<200, 0>),
+            Wall,
+            End,
+        ),
+        row(
+            "glide 0.04/0.039, standing jumps",
+            told(J, glide_by_turns::<40, 39>),
+            Floor,
+            End,
+        ),
+        row(
+            "glide 0.3/0/0, jumping",
+            told(FSJ, glide_by_thirds::<300>),
+            Floor,
+            Tell,
+        ),
         row("spider 0.1", told(F, spider::<100>), Wall, End),
         row("spider 0.2", told(F, spider::<200>), Wall, End),
         row("jesus, air", told(FS, jesus::<false>), Water, End),
@@ -340,7 +403,10 @@ fn what_each_vertical_lie_comes_to() {
         if row.must == Must::Tell && !extended() {
             continue;
         }
-        let sum = measure(f, &row, ticks);
+        let sum = match row.must {
+            Must::EndWithin(within) => measure(f, &row, ticks.max(within)),
+            _ => measure(f, &row, ticks),
+        };
         println!(
             "{:<28} | {:>6} {:>6.1} {:>5} {:>16} {:>16}",
             row.name,
@@ -351,7 +417,7 @@ fn what_each_vertical_lie_comes_to() {
             span(&sum.kicked, sum.flights)
         );
         match row.must {
-            Must::End => assert_eq!(
+            Must::End | Must::EndWithin(_) => assert_eq!(
                 sum.kicked.len(),
                 sum.flights,
                 "{}: kicked {}",
@@ -415,6 +481,23 @@ fn a_glide_is_an_offset_vanillas_drag_does_not_shrink() {
     );
 }
 
+/// A glide whose every other tick drops out (0.05 and 0 by turns) builds its run by one each two
+/// ticks, from the first tick it keeps (its third): gross on the ticks it keeps from the run's
+/// [`GLIDE_RUN`] on.
+#[test]
+fn a_glide_that_drops_out_every_other_tick_still_builds_its_run() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let body = PlayerMotion::new(&f.motion, Vec3::new(20.5, 70.0, 20.5)).unwrap();
+    let by_turns = (0..120).map(|i| if i % 2 == 0 { 0.05 } else { 0.0 });
+    let first = 2 * (usize::from(GLIDE_RUN) - 1);
+    assert_eq!(
+        glides(&body, by_turns),
+        (first..120).step_by(2).collect::<Vec<_>>()
+    );
+}
+
 /// The check's own setback for a vertical run keeps the runs, at the length they are gross from: a
 /// client that goes straight back to hovering is gross again at once, and one that doesn't is
 /// under them with its first move. Any other restart (a setback for a horizontal tick, a teleport
@@ -435,7 +518,7 @@ fn only_the_checks_own_vertical_setback_keeps_the_runs() {
         let hover = vertical.restart(at, Some(back), 40);
         (hover, vertical.glide)
     };
-    let kept = (AIR_HOVER_TICKS, GLIDE_TICKS);
+    let kept = (AIR_HOVER_TICKS, GLIDE_RUN);
     assert_eq!(restarted(&falling(0.3), true, back), kept);
     assert_eq!(restarted(&rise, false, back), kept);
     assert_eq!(restarted(&speed, false, back), (0, 0));

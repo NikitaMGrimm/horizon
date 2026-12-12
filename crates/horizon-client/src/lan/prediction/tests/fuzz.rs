@@ -490,6 +490,8 @@ pub(super) enum Cheat {
 /// A client tick, as [`Cheat::Told`] lies about it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Tick {
+    /// The client tick's number in the flight.
+    pub(super) i: usize,
     pub(super) before: Vec3,
     pub(super) honest: Vec3,
     /// On the ground after the tick, as played honestly.
@@ -1147,6 +1149,7 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
                     Some(Vec3::new(before.x, height, before.z + heading * speed))
                 }
                 Some(Cheat::Told(_, lie)) => lie(Tick {
+                    i,
                     before,
                     honest,
                     landed: client.ground.on_ground,
