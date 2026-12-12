@@ -5498,11 +5498,14 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
             slim: true,
             ..Textures::default()
         };
-        game.remote
-            .as_mut()
-            .unwrap()
-            .skin_textures
-            .insert(npc_uuid, tex.clone());
+        game.remote.as_mut().unwrap().skin_textures.insert(
+            npc_uuid,
+            super::StoredTextures {
+                textures: tex.clone(),
+                property: None,
+                verified: true,
+            },
+        );
 
         let player_kind = game
             .remote
@@ -5534,7 +5537,8 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
                 .as_ref()
                 .unwrap()
                 .level_player_textures
-                .get(&901),
+                .get(&901)
+                .map(|stored| &stored.textures),
             Some(&tex)
         );
 

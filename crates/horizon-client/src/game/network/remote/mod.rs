@@ -469,14 +469,34 @@ fn stepped_move(
     }
 }
 
-/// `Minecraft.services().profileKeySignatureValidator()`: the services' profile-key keys, which a
-/// player's chat key must be signed by. Asked for once per connection to a server, off the game
-/// thread.
+/// `Minecraft.services().profileKeySignatureValidator()` and the session
+/// service's profile-property keys: the services' keys, split as
+/// `ServicesKeySet` keeps them — the player-certificate keys a player's
+/// chat key must be signed by, and the profile-property keys a profile's
+/// `textures` property must be signed by. Asked for once per connection to
+/// a server, off the game thread.
 pub(super) enum ServicesKeys {
     Pending,
-    Ready(Vec<RsaPublicKey>),
+    Ready {
+        certificate: Vec<RsaPublicKey>,
+        property: Vec<RsaPublicKey>,
+    },
     /// `canValidateProfileKeys()` is false: none could be had.
     Missing,
+}
+
+/// A listed profile's unpacked `textures` property beside the raw property
+/// it came from, so its signature can be verified once the services'
+/// profile-property keys settle (`verified`): until then it is never
+/// counted signed.
+#[derive(Clone)]
+pub(super) struct StoredTextures {
+    pub(super) textures: horizon_client::skins::Textures,
+    /// The property's `(value, signature)` as the server sent it, when the
+    /// entry came from a player-info property.
+    pub(super) property: Option<(String, Option<String>)>,
+    /// `textures.signed` was settled against the property keys.
+    pub(super) verified: bool,
 }
 /// The signed-in account's `/minecraft/profile` fetch.
 #[derive(Default)]
@@ -714,8 +734,9 @@ pub(super) struct Remote {
     players: HashMap<u128, String>,
     /// `ClientPacketListener.playerInfoMap` as player-list entries, and which of them are listed.
     tab_players: HashMap<u128, horizon_client::tab_list::TabPlayer>,
-    /// Each listed profile's unpacked `textures` property.
-    skin_textures: HashMap<u128, horizon_client::skins::Textures>,
+    /// Each listed profile's unpacked `textures` property, with its raw
+    /// property for signature verification.
+    skin_textures: HashMap<u128, StoredTextures>,
     /// Active skin and cape from the services profile when the server sent none.
     own_profile: OwnProfile,
     /// The skin texture each profile's players show, once its download is ready.
@@ -736,7 +757,7 @@ pub(super) struct Remote {
     /// The `textures` each player entity found in the player list first
     /// (`AbstractClientPlayer.getPlayerInfo` keeps that `PlayerInfo`): its skin
     /// outlives the entry, which NPC plugins remove a moment after spawning.
-    level_player_textures: HashMap<i32, horizon_client::skins::Textures>,
+    level_player_textures: HashMap<i32, StoredTextures>,
     /// `ClientPacketListener.seenPlayers`: the player-info entries of the
     /// players whose entity this connection has added. It outlives an entity's
     /// removal and a dimension change, as vanilla's does.
@@ -2312,6 +2333,44 @@ impl Remote {
             .filter(|id| **id != self.profile)
             .count()
     }
+    /// The services' profile-property keys when they have settled, else
+    /// `None`: while pending or missing, no remote `textures` property
+    /// verifies — authlib's empty key set makes every signature invalid,
+    /// and a secure lookup then shows the default skin.
+    pub(super) fn settled_property_keys(&self) -> Option<Vec<RsaPublicKey>> {
+        match &*self.services_keys.lock().unwrap_or_else(|e| e.into_inner()) {
+            ServicesKeys::Ready { property, .. } => Some(property.clone()),
+            _ => None,
+        }
+    }
+    /// The profile-property keys to verify against now: the settled set, or
+    /// empty while pending or missing (which verifies nothing).
+    pub(super) fn property_keys(&self) -> Vec<RsaPublicKey> {
+        self.settled_property_keys().unwrap_or_default()
+    }
+    /// Verifies each stored `textures` property once the services' keys
+    /// have settled, so a property that arrived while they were pending
+    /// counts signed only when a property key truly vouches for it.
+    pub(super) fn settle_skin_signatures(&mut self) {
+        let Some(keys) = self.settled_property_keys() else {
+            return;
+        };
+        for stored in self
+            .skin_textures
+            .values_mut()
+            .chain(self.level_player_textures.values_mut())
+        {
+            if stored.verified {
+                continue;
+            }
+            if let Some((value, signature)) = &stored.property {
+                stored.textures.signed =
+                    horizon_client::skins::verify_property(value, signature.as_deref(), &keys)
+                        == horizon_client::skins::Signature::Signed;
+            }
+            stored.verified = true;
+        }
+    }
     /// `ClientPacketListener.enforcesSecureChat()`: `canValidateProfileKeys() &&
     /// serverEnforcesSecureChat`. None while the server enforces it and the services' keys are
     /// still on their way.
@@ -2320,7 +2379,7 @@ impl Remote {
             return Some(false);
         }
         match &*self.services_keys.lock().unwrap_or_else(|e| e.into_inner()) {
-            ServicesKeys::Ready(_) => Some(true),
+            ServicesKeys::Ready { .. } => Some(true),
             ServicesKeys::Missing => Some(false),
             ServicesKeys::Pending => None,
         }
@@ -2350,14 +2409,18 @@ impl Remote {
     fn new_chat_validator(&self, sender: u128) -> (secure_chat::MessageValidator, bool) {
         let keys = self.services_keys.lock().unwrap_or_else(|e| e.into_inner());
         let (can_validate, settled) = match &*keys {
-            ServicesKeys::Ready(_) => (true, true),
+            ServicesKeys::Ready { .. } => (true, true),
             ServicesKeys::Missing => (false, true),
             ServicesKeys::Pending => (false, false),
         };
         let fallback =
             secure_chat::MessageValidator::fallback(can_validate && self.enforces_secure_chat);
-        let (ServicesKeys::Ready(keys), Some(Some((id, expires_at, key, signature)))) =
-            (&*keys, self.chat_sessions.get(&sender))
+        let (
+            ServicesKeys::Ready {
+                certificate: keys, ..
+            },
+            Some(Some((id, expires_at, key, signature))),
+        ) = (&*keys, self.chat_sessions.get(&sender))
         else {
             if matches!(&*keys, ServicesKeys::Missing)
                 && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
@@ -2437,9 +2500,9 @@ fn object_skin_changed(published: &HashMap<String, String>, key: &str, skin: &st
 /// looks the PlayerInfo up once and holds it, removed from the list or not).
 fn skin_entries(
     level_players: &HashMap<i32, u128>,
-    listed: &HashMap<u128, horizon_client::skins::Textures>,
-    kept: &mut HashMap<i32, horizon_client::skins::Textures>,
-) -> Vec<(u128, horizon_client::skins::Textures)> {
+    listed: &HashMap<u128, StoredTextures>,
+    kept: &mut HashMap<i32, StoredTextures>,
+) -> Vec<(u128, StoredTextures)> {
     for (id, uuid) in level_players {
         if !kept.contains_key(id)
             && let Some(textures) = listed.get(uuid)
