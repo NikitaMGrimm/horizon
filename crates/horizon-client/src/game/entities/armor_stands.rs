@@ -1230,6 +1230,7 @@ impl Game<'_> {
     ) {
         self.entity_event_by(event, at, by);
     }
+    #[cfg(test)]
     pub(super) fn tick_armor_stands(&mut self) -> Result<()> {
         self.tick_armor_stands_if(|_| true)
     }
@@ -4268,13 +4269,12 @@ mod stand_shulker_join_order_tests {
     use horizon_core::{geometry::Vec3, position::BlockPos};
 
     /// A shulker hanging from a ceiling block opens its lid downward onto an
-    /// armor stand that joined the level after it (the stand stands on the
-    /// floor under the shell, head in the swept lid box). Vanilla ticks the
-    /// stand after the shulker (join order), so the downward push — stopped
-    /// by the floor the stand stands on — lands before the stand travels,
-    /// and the stand ends the tick grounded with gravity's speed, on the
-    /// floor. Ticking the stand first instead lets the late push overwrite
-    /// that settled ground state.
+    /// armor stand falling toward the floor under it, the stand having joined
+    /// the level after the shulker. Vanilla ticks the stand after the
+    /// shulker, so the lid's downward push reaches the falling stand before
+    /// its own travel lands it on the floor that same tick, grounded. With
+    /// the stand ticked first instead, the late push — stopped by the floor
+    /// the stand just landed on — overwrites that settled ground state.
     #[test]
     #[ignore = "daily"]
     fn a_later_stand_stays_grounded_when_a_shulker_lid_push_is_stopped_by_the_floor() {
@@ -4290,39 +4290,40 @@ mod stand_shulker_join_order_tests {
             .unwrap();
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
-        assert!(game.run_command("setblock 8 202 8 stone"));
-        // The shulker joins first, hanging lid-down from the ceiling block;
-        // the stand joins after it, under the shell.
+        assert!(game.run_command("setblock 8 203 8 stone"));
+        // The shulker joins first, hanging lid-down from the ceiling block.
+        // The stand joins after it, falling fast toward the floor with its
+        // head in the swept lid box (the shell's bottom face is at y 202,
+        // the stand's top just above it).
         assert!(game
-            .run_command("summon minecraft:shulker 8.5 201.0 8.5 {AttachFace:1b,NoAI:1b}"));
-        assert!(game
-            .run_command("summon minecraft:armor_stand 8.5 200.0 8.5 {Health:20f}"));
+            .run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
+        assert!(game.run_command(
+            "summon minecraft:armor_stand 8.5 200.03 8.5 {Health:20f,Motion:[0.0d,-0.5d,0.0d]}"
+        ));
         assert_eq!(game.armor_stands.len(), 1);
-        for _ in 0..3 {
-            game.tick_world(true).unwrap();
-        }
-        let a = &game.armor_stands[0];
-        assert!(a.on_ground, "settled on the floor under the closed lid");
-        assert_eq!(a.position.y, 200.0, "feet on the floor top");
-        // Open the lid: it eases down a step per tick, pushing the stand
-        // down into the floor that stops the push.
+        // Open the lid: its first step down pushes the falling stand, whose
+        // own tick then lands it on the floor.
         let shulker = game
             .mobs
             .iter()
             .position(|m| m.species() == horizon_client::mobs::Species::Shulker)
             .expect("the shulker");
+        assert!(
+            game.armor_stands[0].join > game.mobs[shulker].join,
+            "the stand joined after the shulker"
+        );
         game.mobs[shulker].extra.counter = 100;
         game.tick_world(true).unwrap();
         let a = &game.armor_stands[0];
-        assert_eq!(a.position.y, 200.0, "the floor stops the push where it stands");
+        assert_eq!(a.position.y, 200.0, "landed on the floor top that tick");
         assert!(
             a.on_ground,
-            "the push the stand's own tick follows leaves it grounded: y {}",
-            a.position.y
+            "grounded at the end of the tick the lid pushed it: vel.y {}",
+            a.velocity.y
         );
         assert!(
             a.velocity.y < 0.0,
-            "gravity's speed after its travel, not the push's stopped state: {}",
+            "gravity's speed after its travel: {}",
             a.velocity.y
         );
     }
