@@ -105,13 +105,10 @@ impl Game<'_> {
         match self.level_entity(id) {
             // Projectile.isPickable: the redirectable projectiles
             // (`#redirectable_projectile`); ShulkerBullet's is `true`.
-            Some(t @ Target::Projectile(_)) => matches!(
-                self.target_type(t).as_str(),
-                "minecraft:fireball"
-                    | "minecraft:wind_charge"
-                    | "minecraft:breeze_wind_charge"
-                    | "minecraft:shulker_bullet"
-            ),
+            Some(t @ Target::Projectile(_)) => {
+                let kind = self.target_type(t);
+                self.is_redirectable_type(&kind) || kind.as_str() == "minecraft:shulker_bullet"
+            }
             // LivingEntity: not removed. ArmorStand: not a marker.
             Some(Target::Mob(_)) => self.camera_state(id).is_some(),
             Some(Target::Stand(s)) => self.armor_stands.iter().any(|a| a.id == s && !a.marker),
