@@ -229,9 +229,21 @@ impl Game<'_> {
         let counts_openers =
             !opener_started && matches!(slots, Slots::Block(_) | Slots::Double(_, _));
         let hidden = self.native_hidden_slots(pos, items.len());
+        // A mod block's menu type, resolved here, where the open is known to
+        // be a mod block's: a stock or vehicle menu passes `None` even when
+        // its `menu` kind collides with a registered mod menu type, so its
+        // `stillValid` answer and data slots stay the stock ones.
+        let mod_type = match slots {
+            Slots::Block(k) => self
+                .mod_menu_at(k)
+                .and_then(|m| horizon_client::containers::mod_menu_type(m)),
+            _ => None,
+        };
         // A mod menu type's block tells the client where it is, with what its
         // mod writes (`openMenu` with an extra-data writer); a stock menu
-        // sends nothing more.
+        // sends nothing more. A native mod container opening one of the
+        // vanilla menus (`MOD_MENUS`) has no content mod menu type either,
+        // but its screen still needs the extra data naming its block.
         let extra = match slots {
             Slots::Block(k) if self.mod_menu_at(k).is_some() => {
                 let mut data = None;
@@ -263,7 +275,7 @@ impl Game<'_> {
             return MenuOpen::Refused;
         };
         host.hub
-            .open_container(conn, menu, title, pos, slots, items, extra);
+            .open_container(conn, menu, mod_type, title, pos, slots, items, extra);
         if !hidden.is_empty() {
             host.hub.hide_menu_slots(conn, hidden);
         }
@@ -376,7 +388,7 @@ impl Game<'_> {
             return false;
         };
         host.hub
-            .open_container(conn, menu, title, pos, slots, items, None);
+            .open_container(conn, menu, None, title, pos, slots, items, None);
         self.player_menu_opening(conn);
         true
     }
