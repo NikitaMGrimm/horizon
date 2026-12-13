@@ -150,7 +150,7 @@ fn a_tracked_portal_cooldown_ticks_down_with_no_portal_blocks_loaded() {
         game.handle_entity_portals();
         // The saved `PortalCooldown` is the live countdown another level
         // (or the chunk save) would read.
-        let mut tag = Tag::compound([]);
+        let mut tag = Tag::Compound(Default::default());
         game.save_portal_cooldown(1, &mut tag);
         assert_eq!(
             horizon_client::save::number(tag.get("PortalCooldown")),
