@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -524,6 +524,140 @@ fn list_with_packs(
     out.extend(packs.into_iter().map(|pack| registry_instance(store, pack)));
     out[1..].sort_by_key(|i| (i.group.clone(), i.name.to_lowercase()));
     out
+}
+
+/// `path` with links in its existing part resolved: the longest existing ancestor is
+/// canonicalized, and the rest (which does not exist yet, so holds no link) is appended,
+/// folding `.` and `..`. A link naming an instance folder is therefore judged by the folder
+/// it names, even when the folder under it has not been made yet.
+pub(crate) fn resolved_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |dir| dir.join(path))
+    };
+    let mut existing = absolute.as_path();
+    let (prefix, real) = loop {
+        if let Ok(real) = fs::canonicalize(existing) {
+            break (existing.to_path_buf(), backend::plain(real));
+        }
+        match existing.parent() {
+            Some(parent) => existing = parent,
+            None => return absolute,
+        }
+    };
+    let Ok(rest) = absolute.strip_prefix(&prefix) else {
+        return real;
+    };
+    let mut resolved = real;
+    for component in rest.components() {
+        match component {
+            Component::Normal(name) => resolved.push(name),
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    resolved
+}
+
+/// The instance folder a game-home-relative path names `instances/<slug>`, or a pack profile's
+/// `home/`, by folder name: for a folder no listed instance has yet (it does not exist).
+fn structural_instance(relative: &Path) -> Option<String> {
+    let mut parts = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        });
+    let first = parts.next()?;
+    if first == OWN {
+        parts.next()
+    } else if first == "ports" || first == "horizon-packs" {
+        let pack = parts.next()?;
+        (parts.next().as_deref() == Some("home")).then_some(pack)
+    } else {
+        None
+    }
+}
+
+/// The name of the instance whose folder `resolved` is or is inside: the deepest listed
+/// instance it is under, or (`homes` empty for the structural check) the instance folder it
+/// names under the game home, the default instance's own. Component-wise, so a sibling
+/// (`horizon-server` beside `horizon`) is never inside.
+fn colliding_instance(
+    resolved: &Path,
+    game_home: &Path,
+    homes: &[(String, PathBuf)],
+) -> Option<String> {
+    let listed = homes
+        .iter()
+        .filter(|(_, home)| resolved.starts_with(home))
+        .map(|(name, home)| (name.as_str(), home.components().count()))
+        .max_by_key(|&(_, depth)| depth);
+    if let Some(name) = resolved
+        .strip_prefix(game_home)
+        .ok()
+        .and_then(structural_instance)
+    {
+        let deeper_listed = listed.is_some_and(|(_, depth)| depth > game_home.components().count());
+        if !deeper_listed {
+            return Some(name);
+        }
+    }
+    // No listed instance matched: the game home itself is the default instance's folder.
+    if listed.is_none() && resolved.starts_with(game_home) {
+        return Some("Horizon".into());
+    }
+    listed.map(|(name, _)| name.to_string())
+}
+
+fn refuse_paths_with(
+    paths: &[&Path],
+    game_home: &Path,
+    homes: &[(String, PathBuf)],
+) -> Result<(), String> {
+    for path in paths {
+        if let Some(instance) = colliding_instance(&resolved_path(path), game_home, homes) {
+            return Err(crate::i18n::trf(
+                "{path} is inside the {instance} instance folder, so a dedicated server cannot use it. Choose a path outside your Horizon instances.",
+                &[
+                    ("path", &path.display().to_string()),
+                    ("instance", &instance),
+                ],
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn refuse_server_paths_in(paths: &[&Path], game_home: &Path, data: &Path) -> Result<(), String> {
+    let homes: Vec<(String, PathBuf)> = list_in(game_home, data)
+        .iter()
+        .map(|instance| (instance.name.clone(), resolved_path(&instance.home)))
+        .collect();
+    refuse_paths_with(paths, &resolved_path(game_home), &homes)
+}
+
+/// Refuses each `path` that is an instance's game folder or inside one (links resolved).
+pub(crate) fn refuse_server_paths(paths: &[&Path]) -> Result<(), String> {
+    refuse_server_paths_in(paths, &backend::game_home(), &backend::data_dir())
+}
+
+/// [`refuse_server_paths`] for one path, in the game home and data folder given.
+pub(crate) fn refuse_server_path_in(
+    path: &Path,
+    game_home: &Path,
+    data: &Path,
+) -> Result<(), String> {
+    refuse_server_paths_in(&[path], game_home, data)
+}
+
+/// [`refuse_server_paths`] judging only the game home's own layout, without reading the
+/// instance list: for `horizon-server` commands, which the window asks often.
+pub(crate) fn refuse_server_path_structural(path: &Path) -> Result<(), String> {
+    refuse_paths_with(&[path], &resolved_path(&backend::game_home()), &[])
 }
 
 fn port_instance(store: &Store, pack: modpacks::Listed) -> Instance {

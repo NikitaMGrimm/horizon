@@ -1129,3 +1129,57 @@ fn a_file_over_the_cap_is_not_read() {
     assert!(read_text_capped(&file, MAX_TEXT_FILE).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_server_folder_at_or_inside_an_instance_is_refused_by_name() {
+    let root = scratch("server-folder");
+    let (game, data) = (root.join("horizon"), root.join("launcher"));
+    player_home(&game);
+    let alpha = game.join("instances/alpha");
+    fs::create_dir_all(&alpha).unwrap();
+    let refuse = |path: &Path| refuse_server_path_in(path, &game, &data).unwrap_err();
+    // The default instance is the game home itself, and a folder inside it.
+    assert!(refuse(&game).contains("Horizon"));
+    assert!(refuse(&game.join("saves/World/server")).contains("Horizon"));
+    // An own instance, the folder itself and one not made yet inside it.
+    assert!(refuse(&alpha).contains("alpha"));
+    assert!(refuse(&alpha.join("mine")).contains("alpha"));
+    // Pack profiles play from `<work>/home`.
+    assert!(refuse(&game.join("ports/small-pack/home")).contains("Small Pack"));
+    assert!(refuse(&game.join("horizon-packs/cozy/home")).contains("Cozy"));
+    // An instance folder that does not exist yet is still an instance folder.
+    assert!(refuse(&game.join("instances/future/mine")).contains("future"));
+    // Siblings are not inside: a folder beside the game home, and the launcher's own
+    // servers folder beside it, are ordinary server folders.
+    for folder in [root.join("horizon-server"), data.join("servers/mine")] {
+        assert!(
+            refuse_server_path_in(&folder, &game, &data).is_ok(),
+            "{folder:?}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_folder_through_a_link_to_an_instance_is_refused() {
+    let root = scratch("server-folder-link");
+    let (game, data) = (root.join("horizon"), root.join("launcher"));
+    player_home(&game);
+    let alpha = game.join("instances/alpha");
+    put(&alpha.join("options.txt"), "fov:90\n");
+    let before = files(&alpha);
+    std::os::unix::fs::symlink(&alpha, root.join("alias")).unwrap();
+    std::os::unix::fs::symlink(&game, root.join("game-alias")).unwrap();
+    let refuse = |path: &Path| refuse_server_path_in(path, &game, &data).unwrap_err();
+    assert!(refuse(&root.join("alias")).contains("alpha"));
+    // The leaf does not exist yet: the link in its existing parent gives it away.
+    assert!(refuse(&root.join("alias/mine")).contains("alpha"));
+    assert!(refuse(&root.join("game-alias/mine")).contains("Horizon"));
+    assert_eq!(
+        files(&alpha),
+        before,
+        "nothing was written into the instance"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
