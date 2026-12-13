@@ -201,10 +201,7 @@ impl BlockTintSource for ByGround {
     ) -> u32 {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let on_stone = level.block_state([x, y - 1, z]).block() == self.stone;
-        match (
-            on_stone,
-            state.property(metadata, "distance").unwrap(),
-        ) {
+        match (on_stone, state.property(metadata, "distance").unwrap()) {
             (true, Some("1")) => 0x40_80C0,
             (true, _) => 0x20_4060,
             (false, _) => 0x10_2030,

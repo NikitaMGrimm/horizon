@@ -494,7 +494,7 @@ impl Game<'_> {
             .controllers_at(pos)
             .filter_map(TicketController::from_slot)
         {
-            push(&controller.id(), forced_level);
+            push(controller.id(), forced_level);
         }
         direct.sort_unstable_by(|a, b| (&a.kind, a.level).cmp(&(&b.kind, b.level)));
         Some(direct)
@@ -2304,7 +2304,7 @@ mod tests {
     }
     thread_local! {
         /// What each validation was shown: its controller, then the block positions.
-        static SEEN: std::cell::RefCell<Vec<(String, Vec<[i32; 3]>)>> =
+        static SEEN: std::cell::RefCell<Vec<(&'static str, Vec<[i32; 3]>)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
@@ -3126,9 +3126,9 @@ mod tests {
             // A validation is shown one controller's tickets, whichever mod hears it.
             let seen = SEEN.take();
             let quarry_seen = vec![[1, 64, 1], [9, 64, 9]];
-            assert!(seen.contains(&("machines:quarry".to_owned(), quarry_seen.clone())));
-            assert!(seen.contains(&("machines:drill".to_owned(), vec![[1, 64, 1]])));
-            assert!(seen.contains(&("other:vault".to_owned(), vec![[1, 64, 1]])));
+            assert!(seen.contains(&("machines:quarry", quarry_seen.clone())));
+            assert!(seen.contains(&("machines:drill", vec![[1, 64, 1]])));
+            assert!(seen.contains(&("other:vault", vec![[1, 64, 1]])));
             assert!(
                 seen.iter().all(|(id, _)| *id != "machines:plain"),
                 "never asked"

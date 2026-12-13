@@ -29,9 +29,8 @@ pub struct TicketController {
 impl TicketController {
     /// The controller's namespaced id (`mymod:quarry`), as its tickets are saved under it; empty
     /// for a registration that was refused.
-    pub fn id(self) -> String {
-        self.info()
-            .map_or_else(String::new, |info| info.id.to_string())
+    pub fn id(self) -> &'static str {
+        self.info().map_or("", |info| intern_id(&info.id))
     }
     /// The controller in slot `slot` of the installed table. For the game.
     // hidden: a game-side helper, not part of the mod surface
@@ -86,4 +85,23 @@ fn controllers() -> crate::parts::InstalledRef<[ControllerInfo]> {
         return crate::parts::InstalledRef::owned(table);
     }
     crate::parts::installed_controllers()
+}
+
+/// Intern a controller id for [`TicketController::id`]: the same name always
+/// returns the same leaked string, so repeated installs reuse one entry and
+/// the set grows only with distinct controller names (a handful per process).
+fn intern_id(id: &str) -> &'static str {
+    static INTERNED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<&'static str>>,
+    > = std::sync::OnceLock::new();
+    let mut set = INTERNED
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(existing) = set.get(id) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(id.into());
+    set.insert(leaked);
+    leaked
 }

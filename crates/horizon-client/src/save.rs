@@ -3492,12 +3492,12 @@ impl SaveDir {
     pub fn save_mod_tickets(
         &self,
         tickets: &ModTickets,
-        id_of: impl Fn(u32) -> Option<String>,
+        id_of: impl Fn(u32) -> Option<&'static str>,
     ) -> Result<()> {
         let path = self.mod_tickets_path();
         let list: Vec<Tag> = tickets
             .to_save()
-            .filter_map(|t| Some(mod_ticket_to_nbt(t, &id_of(t.controller)?)))
+            .filter_map(|t| Some(mod_ticket_to_nbt(t, id_of(t.controller)?)))
             .collect();
         if list.is_empty() && !path.exists() {
             return Ok(());
