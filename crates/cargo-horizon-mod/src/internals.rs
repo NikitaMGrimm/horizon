@@ -217,6 +217,7 @@ const TEMPORARY_ATTEMPTS: u64 = 16;
 /// makes that name be skipped instead of followed. The rename replaces `path` itself, even
 /// when `path` is a symlink, and the existing file's permissions carry over.
 pub(crate) fn atomic_write(path: &Path, contents: String) -> Result<(), String> {
+    reclaim_orphaned_temporaries(path);
     static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
     let permissions = match fs::metadata(path) {
         Ok(metadata) => Some(metadata.permissions()),
@@ -264,6 +265,99 @@ fn create_temporary(path: &Path, first: u64) -> std::io::Result<(PathBuf, fs::Fi
         std::io::ErrorKind::AlreadyExists,
         "no unused temporary file name",
     ))
+}
+
+/// Removes this target's temporaries left by writers that are no longer running.
+///
+/// A writer killed mid-write cannot remove its own temporary, so the next writer for the
+/// same target reclaims it. Only regular files strictly matching this target's naming
+/// shape and owned by a dead PID go; anything ambiguous stays. Best effort: a directory
+/// that cannot be read, or a file another process removes mid-sweep, is left alone.
+#[cfg(unix)]
+fn reclaim_orphaned_temporaries(path: &Path) {
+    let target = path.file_name().unwrap_or_default().to_string_lossy();
+    if target.is_empty() {
+        return;
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or_else(|| Path::new("."));
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(pid) = parse_temporary_owner(&name, &target) else {
+            continue;
+        };
+        if pid == 0 || pid == own || process_is_running(pid) {
+            continue;
+        }
+        let candidate = entry.path();
+        let is_regular =
+            fs::symlink_metadata(&candidate).is_ok_and(|metadata| metadata.file_type().is_file());
+        if is_regular {
+            // `NotFound` (removed mid-sweep) and any other failure leave the write to proceed.
+            let _ = fs::remove_file(&candidate);
+        }
+    }
+}
+
+/// On non-Unix targets there is no liveness check in this crate's dependencies, so
+/// orphaned temporaries simply stay.
+#[cfg(not(unix))]
+fn reclaim_orphaned_temporaries(_path: &Path) {}
+
+/// The owner PID of a temporary named `.{target}.{pid}.{number}.tmp`, strictly parsed:
+/// both numbers are canonical decimals, so leading zeros, signs, extra components and
+/// overflow never match a name a writer produced.
+#[cfg(unix)]
+fn parse_temporary_owner(file_name: &str, target: &str) -> Option<u32> {
+    if target.is_empty() {
+        return None;
+    }
+    let remainder = file_name
+        .strip_prefix(&format!(".{target}."))?
+        .strip_suffix(".tmp")?;
+    let (pid, number) = remainder.split_once('.')?;
+    let pid = parse_canonical_decimal::<u32>(pid)?;
+    // A second dot would be an extra component, never part of the sequence number.
+    parse_canonical_decimal::<u64>(number)?;
+    Some(pid)
+}
+
+#[cfg(unix)]
+fn parse_canonical_decimal<T>(text: &str) -> Option<T>
+where
+    T: std::str::FromStr,
+{
+    if text.is_empty()
+        || !text.bytes().all(|byte| byte.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Whether process `pid` is running. One this user may not look at counts as running,
+/// as does a PID that cannot be asked about safely: `0`, negative or overflowing values
+/// are never passed to `kill`.
+#[cfg(unix)]
+fn process_is_running(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    if pid <= 0 {
+        return true;
+    }
+    // SAFETY: signal 0 sends nothing, it only asks whether the process is there.
+    let sent = unsafe { libc::kill(pid, 0) };
+    sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn replace(text: &str, entries: &[ListedInternal]) -> Result<(String, String), String> {
@@ -585,6 +679,113 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "written");
         assert_eq!(fs::read_to_string(&referent).unwrap(), "keep");
         assert!(!dangling.exists());
+    }
+
+    /// A PID that was a real process and is now dead: this test binary run with a filter
+    /// matching no test exits at once, so nothing is hardcoded.
+    #[cfg(unix)]
+    fn exited_child_pid() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "reclaim_no_such_test_exists"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        assert!(!process_is_running(pid));
+        pid
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_temporary_owner_strictly_matches_this_targets_temporaries() {
+        assert_eq!(
+            parse_temporary_owner(".horizon-mod.toml.123.4.tmp", "horizon-mod.toml"),
+            Some(123)
+        );
+        assert_eq!(
+            parse_temporary_owner(".horizon-mod.toml.0.0.tmp", "horizon-mod.toml"),
+            Some(0)
+        );
+        for name in [
+            ".other.toml.123.4.tmp",
+            ".horizon-mod.toml.123.tmp",
+            ".horizon-mod.toml.123.4.extra.tmp",
+            ".horizon-mod.toml.0123.4.tmp",
+            ".horizon-mod.toml.123.04.tmp",
+            ".horizon-mod.toml.notapid.4.tmp",
+            ".horizon-mod.toml.-1.4.tmp",
+            ".horizon-mod.toml..4.tmp",
+            ".horizon-mod.toml.123..tmp",
+            ".horizon-mod.toml.99999999999999999999.4.tmp",
+            ".horizon-mod.toml.123.4.tmp.bak",
+            "horizon-mod.toml.123.4.tmp",
+        ] {
+            assert_eq!(
+                parse_temporary_owner(name, "horizon-mod.toml"),
+                None,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            parse_temporary_owner(".horizon-mod.toml.123.4.tmp", ""),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_reclaims_a_temporary_left_by_a_dead_writer() {
+        let dir = Scratch::new("reclaim-dead");
+        let path = dir.join("horizon-mod.toml");
+        let dead = exited_child_pid();
+        let orphaned = dir.join(format!(".horizon-mod.toml.{dead}.42.tmp"));
+        fs::write(&orphaned, "orphan").unwrap();
+        atomic_write(&path, "written".into()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "written");
+        assert!(fs::symlink_metadata(&orphaned).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_reclaim_leaves_temporaries_that_must_stay() {
+        let dir = Scratch::new("reclaim-keeps");
+        let path = dir.join("horizon-mod.toml");
+        let dead = exited_child_pid();
+        let own = std::process::id();
+
+        let live = dir.join(format!(".horizon-mod.toml.{own}.1.tmp"));
+        fs::write(&live, "live").unwrap();
+        let zero = dir.join(".horizon-mod.toml.0.1.tmp");
+        fs::write(&zero, "zero").unwrap();
+        let other_target = dir.join(format!(".other.toml.{dead}.1.tmp"));
+        fs::write(&other_target, "other").unwrap();
+        let unparseable = dir.join(format!(".horizon-mod.toml.{dead}.01.tmp"));
+        fs::write(&unparseable, "unparseable").unwrap();
+
+        let referent = dir.join("referent");
+        fs::write(&referent, "keep").unwrap();
+        let symlink = dir.join(format!(".horizon-mod.toml.{dead}.2.tmp"));
+        std::os::unix::fs::symlink(&referent, &symlink).unwrap();
+        let directory = dir.join(format!(".horizon-mod.toml.{dead}.3.tmp"));
+        fs::create_dir(&directory).unwrap();
+
+        atomic_write(&path, "written".into()).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "written");
+        assert_eq!(fs::read_to_string(&live).unwrap(), "live");
+        assert_eq!(fs::read_to_string(&zero).unwrap(), "zero");
+        assert_eq!(fs::read_to_string(&other_target).unwrap(), "other");
+        assert_eq!(fs::read_to_string(&unparseable).unwrap(), "unparseable");
+        assert!(
+            fs::symlink_metadata(&symlink)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&referent).unwrap(), "keep");
+        assert!(directory.is_dir());
     }
 
     #[test]
