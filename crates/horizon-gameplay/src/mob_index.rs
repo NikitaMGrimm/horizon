@@ -81,7 +81,8 @@ impl MobIndex {
 /// slot left by a removal, a swap, a dimension change or a reused id can
 /// never answer wrongly: it misses, adds just the tail slot when the entry
 /// was appended last, and otherwise falls back to the linear search and
-/// rebuilds. The map holds at most one slot per list entry, and [`Self::clear`]
+/// rebuilds. The map stays bounded at `2 * items.len() + 32` slots (pruned by
+/// a rebuild if churn leaves stale entries behind), and [`Self::clear`]
 /// empties it when the list itself is cleared. A server burst (thousands of
 /// falling blocks landing in one tick) stays O(1) per lookup instead of
 /// rescanning the list for every motion and move packet.
@@ -106,7 +107,11 @@ impl IdIndex {
             && id_of(last) == id
         {
             let i = items.len() - 1;
-            self.slots.insert(id, i as u32);
+            if self.slots.len() >= items.len().saturating_mul(2).saturating_add(32) {
+                self.rebuild(items, id_of);
+            } else {
+                self.slots.insert(id, i as u32);
+            }
             return Some(i);
         }
         let i = items.iter().position(|item| id_of(item) == id)?;
@@ -237,5 +242,19 @@ mod tests {
         assert_eq!(index.find(&ids, |&m| m, 43), Some(5));
         assert_eq!(index.slots.get(&999), Some(&0));
         assert_eq!(index.slots.get(&43), Some(&5));
+    }
+
+    /// Repeatedly spawning and removing entries in a small list must not grow
+    /// the slot map without bound even when every lookup hits the tail path.
+    #[test]
+    fn a_churning_single_entry_list_keeps_the_map_bounded() {
+        let mut index = IdIndex::default();
+        let mut ids = Vec::new();
+        for id in 0..10_000_u32 {
+            ids.clear();
+            ids.push(id);
+            assert_eq!(index.find(&ids, |&m| m, id), Some(0));
+            assert!(index.slots.len() <= 2 * ids.len() + 32);
+        }
     }
 }
