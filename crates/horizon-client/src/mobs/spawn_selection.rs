@@ -1018,14 +1018,16 @@ impl SpawnState {
         (self.spawnable_chunks, self.counts)
     }
     /// `NaturalSpawner.createState`: every non-persistent entity of a
-    /// spawning category in a loaded chunk adds its biome's spawn charge, its
+    /// spawning category in a counted chunk adds its biome's spawn charge, its
     /// category count and (for mobs) the local caps of the players near it.
+    /// `chunk_counted` is vanilla's `getFullChunk` test: only entities in full
+    /// (ticking) chunks count, never ones in render-distance-only chunks.
     pub fn new<'a, L: NaturalLevel, I>(
         l: &L,
         spawnable_chunks: i32,
         players: Vec<SpawnPlayer>,
         entities: I,
-        chunk_loaded: impl Fn(i32, i32) -> bool,
+        chunk_counted: impl Fn(i32, i32) -> bool,
     ) -> Self
     where
         I: IntoIterator,
@@ -1038,7 +1040,7 @@ impl SpawnState {
             players,
             buffers,
             entities,
-            chunk_loaded,
+            chunk_counted,
         )
     }
     /// [`SpawnState::new`] over the allocations of an earlier pass.
@@ -1048,7 +1050,7 @@ impl SpawnState {
         players: Vec<SpawnPlayer>,
         buffers: SpawnBuffers,
         entities: I,
-        chunk_loaded: impl Fn(i32, i32) -> bool,
+        chunk_counted: impl Fn(i32, i32) -> bool,
     ) -> Self
     where
         I: IntoIterator,
@@ -1061,7 +1063,7 @@ impl SpawnState {
                 continue;
             }
             let [x, y, z] = e.block;
-            if !chunk_loaded(x >> 4, z >> 4) {
+            if !chunk_counted(x >> 4, z >> 4) {
                 continue;
             }
             if let Some(cost) = l.spawn_cost(e.entity, x, y, z) {

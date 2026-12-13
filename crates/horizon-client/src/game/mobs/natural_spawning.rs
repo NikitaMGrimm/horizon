@@ -139,6 +139,23 @@ pub(super) fn can_spawn_entities_in_chunk(
     world.chunks.contains_key(&(cx, cz))
 }
 
+/// `NaturalSpawner.createState`'s chunk test (`ServerChunkCache.getFullChunk`
+/// in `tickChunks`): a resident chunk in entity-ticking range, the same gate
+/// a mob's tick takes. A render-distance-only chunk (resident within the view
+/// distance, past the simulation distance) holds mobs that neither tick nor
+/// despawn, so counting them would let far cave mobs saturate the global cap
+/// (#19955). With no tickets the levels tick everywhere, as the headless
+/// fixtures need. O(1), no allocation: one resident lookup and one levels
+/// lookup per counted entity.
+fn counted_chunk(
+    levels: &horizon_client::ticket_levels::Levels,
+    world: &horizon_client::world::World,
+    cx: i32,
+    cz: i32,
+) -> bool {
+    world.chunks.contains_key(&(cx, cz)) && levels.entity_ticking(cx, cz)
+}
+
 /// Natural spawning's candidate chunks (`ChunkMap.collectSpawningChunks`):
 /// the union of every player's 17×17 chunk square, in player then dx/dz
 /// order, each chunk once. `candidates` is one pass's working list (spawning
@@ -1587,8 +1604,9 @@ impl<'a> Game<'a> {
         buffers: SpawnBuffers,
         counted: &[Counted],
     ) -> SpawnState {
+        let levels = self.tickets.levels();
         SpawnState::new_in(level, spawnable, players, buffers, counted, |cx, cz| {
-            self.world.chunks.contains_key(&(cx, cz))
+            counted_chunk(&levels, &self.world, cx, cz)
         })
         .with_limits(self.spawn_policy(self.dim.key()).limits)
     }
@@ -1875,6 +1893,120 @@ impl<'a> Game<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `createState` counts only resident entity-ticking chunks (#19955): at
+    /// view distance 32 and simulation distance 5, the chunk at the simulation
+    /// edge counts, the block-ticking ring past it and every render-only chunk
+    /// beyond it do not, and neither does a ticking chunk that is not resident.
+    #[test]
+    fn counted_chunks_are_resident_entity_ticking_chunks() {
+        use horizon_client::chunk::Chunk;
+        use horizon_client::ticket_levels::{ChunkTickets, Sources};
+        use horizon_client::world::World;
+        use horizon_world::registry::BlockStateId;
+        use std::sync::Arc;
+
+        let mut tickets = ChunkTickets::default();
+        tickets.update(Some(Sources {
+            players: vec![(0, 0)],
+            view_distance: 32,
+            simulation_distance: 5,
+            ..Sources::default()
+        }));
+        let levels = tickets.levels();
+        let mut world = World::new(BlockStateId(0), 0);
+        for key in [(0, 0), (5, 0), (6, 0), (20, 0)] {
+            world
+                .chunks
+                .insert(key, Arc::new(Chunk::empty(key.0, key.1)));
+        }
+        assert!(counted_chunk(&levels, &world, 0, 0), "the player's chunk");
+        assert!(counted_chunk(&levels, &world, 5, 0), "at simulation distance");
+        assert!(
+            !counted_chunk(&levels, &world, 6, 0),
+            "one past simulation distance"
+        );
+        assert!(
+            !counted_chunk(&levels, &world, 20, 0),
+            "render-distance-only"
+        );
+        assert!(
+            !counted_chunk(&levels, &world, 1, 0),
+            "ticking by ticket but not resident"
+        );
+    }
+
+    /// A mob in a render-only chunk adds nothing to the monster cap, a mob in
+    /// a ticking chunk adds one (#19955).
+    #[test]
+    fn mobs_in_render_only_chunks_do_not_count_toward_the_spawn_cap() {
+        if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
+            return;
+        }
+        use crate::game::native_entity_refs::tests::with_game;
+        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
+        use std::sync::Arc;
+        with_game(|game| {
+            game.player = Some(
+                PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap(),
+            );
+            game.settings.render_distance = 32;
+            game.settings.simulation_distance = 5;
+            for key in [(0, 0), (20, 0)] {
+                game.world
+                    .chunks
+                    .insert(key, Arc::new(Chunk::empty(key.0, key.1)));
+            }
+            game.update_chunk_tickets();
+            assert!(game.entity_ticking_area()(8, 8), "chunk (0, 0) ticks");
+            assert!(
+                !game.entity_ticking_area()(328, 8),
+                "chunk (20, 0) is render-only"
+            );
+            let zombie = |block: [i32; 3]| Counted {
+                entity: "minecraft:zombie",
+                category: Category::Monster,
+                block,
+                is_mob: true,
+                persistent: false,
+            };
+            let level = game.natural_level();
+            let players = || {
+                vec![SpawnPlayer {
+                    position: [8.0, 64.0, 8.0],
+                    spectator: false,
+                }]
+            };
+            let monster = Category::ALL
+                .iter()
+                .position(|&c| c == Category::Monster)
+                .unwrap();
+            let ticking = [zombie([8, 64, 8])];
+            let state =
+                game.natural_spawn_state(&level, 289, players(), Default::default(), &ticking);
+            assert_eq!(state.counts().1[monster], 1, "the ticking mob counts");
+            let render_only = [zombie([328, 64, 8])];
+            let state = game.natural_spawn_state(
+                &level,
+                289,
+                players(),
+                Default::default(),
+                &render_only,
+            );
+            assert_eq!(
+                state.counts().1[monster], 0,
+                "the render-only mob must not count"
+            );
+            let both = [zombie([8, 64, 8]), zombie([328, 64, 8])];
+            let state =
+                game.natural_spawn_state(&level, 289, players(), Default::default(), &both);
+            assert_eq!(
+                state.counts().1[monster],
+                1,
+                "only the ticking mob of the two counts"
+            );
+        });
+    }
 
     /// `Level.hasNearbyAlivePlayer` as spawners ask it, against the same
     /// test on every player's full record (`level_players`).
