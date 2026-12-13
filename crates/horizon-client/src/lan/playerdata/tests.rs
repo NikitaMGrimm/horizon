@@ -646,6 +646,89 @@ fn an_owner_autosave_writes_live_attachments_without_touching_other_players() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A leaving owner's clean-quit save writes the live attachments to both the
+/// level's player and the owner's file — the stale map in the guest record
+/// must not be what either carries, since the world save that follows a stop
+/// keeps the player as this save left it — and an empty live map clears a
+/// stale key. The guest record's own map is left untouched throughout.
+#[test]
+fn a_leaving_owner_save_writes_live_attachments_to_level_and_file() {
+    use horizon_mod_runtime::attachments::{
+        AttachmentCodec, AttachmentError, AttachmentType, Holder, ResidentAttachments,
+    };
+    let keep = AttachmentType {
+        namespace: "test",
+        name: "owner_live",
+        default: || 0,
+        codec: Some(AttachmentCodec {
+            encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
+            decode: |c| match c.get(&"count".into()) {
+                Some(Tag::Int(n)) => Ok(*n),
+                _ => Err(AttachmentError::Decode),
+            },
+        }),
+        copy_on_death: false,
+        sync: false,
+    };
+    let count_in = |tag: &Tag| {
+        attachment_compound(tag.get(ATTACHMENTS_KEY))
+            .ok()
+            .flatten()
+            .and_then(|attachments| attachments.get(&"test".into()))
+            .and_then(|ns| ns.get("owner_live"))
+            .and_then(|value| value.get("value"))
+            .and_then(|value| value.get("count"))
+            .cloned()
+    };
+    let dir = world("owner-leave-live");
+    let mut owner = guest();
+    owner.uuid = 8001;
+    owner.saved = Some(Tag::compound(vec![("unrelated_key", Tag::Int(9))]));
+    keep.set(&mut owner.attachments, Holder::Level, 31).unwrap();
+    let mut live = ResidentAttachments::default();
+    keep.set(&mut live, Holder::Level, 42).unwrap();
+
+    let mut level = Level::default();
+    assert!(save_owner_live(&owner, &mut level, &dir, Some(&live)));
+    assert_eq!(
+        count_in(level.player_extra.as_ref().unwrap()),
+        Some(Tag::Int(42)),
+        "the level's player carries the live value"
+    );
+    assert_eq!(
+        count_in(&read_dat(&path(&dir, owner.uuid)).unwrap()),
+        Some(Tag::Int(42)),
+        "the owner's file carries the live value"
+    );
+    assert_eq!(keep.get(&mut owner.attachments, Holder::Level), Ok(31));
+
+    // An empty live map clears the stale key from both places.
+    owner.saved = read_dat(&path(&dir, owner.uuid));
+    let mut level = Level::default();
+    assert!(save_owner_live(
+        &owner,
+        &mut level,
+        &dir,
+        Some(&ResidentAttachments::default())
+    ));
+    assert!(
+        level
+            .player_extra
+            .as_ref()
+            .unwrap()
+            .get(ATTACHMENTS_KEY)
+            .is_none()
+    );
+    assert!(
+        read_dat(&path(&dir, owner.uuid))
+            .unwrap()
+            .get(ATTACHMENTS_KEY)
+            .is_none()
+    );
+    assert_eq!(keep.get(&mut owner.attachments, Holder::Level), Ok(31));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_save_cut_off_between_its_renames_loads_the_dat_old() {
     // PlayerDataStorage.load: a file `write_dat` moved to `.dat_old` and

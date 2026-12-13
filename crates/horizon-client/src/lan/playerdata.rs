@@ -153,14 +153,29 @@ pub fn load_owner(
 /// which they load ([`load_owner`]). True if the file was written; if it was not, level.dat is
 /// left as it was, with the legacy `Data.Player` of an older world still in it.
 pub fn save_owner(guest: &Guest, level: &mut Level, world: &Path) -> bool {
+    save_owner_live(guest, level, world, None)
+}
+
+/// [`save_owner`] writing `live` as the attachments in place of the guest's
+/// stored map, in both `level` and the owner's file: the leaving owner's live
+/// map is the game's, while the guest record still holds the stored one, and
+/// the world save that follows a stop keeps the player as this save left it
+/// (`save_game_metadata` does not store the owner again), so the file written
+/// here must already carry the live values. The guest record is not mutated.
+pub fn save_owner_live(
+    guest: &Guest,
+    level: &mut Level,
+    world: &Path,
+    live: Option<&ResidentAttachments>,
+) -> bool {
     // `MinecraftServer.saveAllChunks`: `saveDataTag(worldData, getSingleplayerProfile().id())`
     // — the server's own profile on every save, never the stale `singleplayer_uuid` a
     // world arrived with (a Realms download, a server world). The player file written is
     // then the owner's own, not another player's the world happened to name.
     level.player_uuid = Some(uuid_ints(guest.uuid));
-    store(guest, level, None);
+    store_with_attachments(guest, level, None, live);
     crate::save::back_up_unreadable_player(&path(world, guest.uuid));
-    if !save(guest, world) {
+    if !save_with_attachments(guest, world, live) {
         return false;
     }
     // `saveDataTag`: level.dat carries the profile the player file is named after, so the
@@ -447,6 +462,19 @@ fn encode_player_tag_with(guest: &Guest, live: Option<&ResidentAttachments>) -> 
 /// Save a leaving guest, including its saved vehicle tree. True if its file was written.
 pub fn save(guest: &Guest, world: &Path) -> bool {
     save_disk(guest, world, false)
+}
+
+/// [`save`] writing `live` as the attachments in place of the guest's stored
+/// map (see [`encode_player_tag_with`]).
+fn save_with_attachments(guest: &Guest, world: &Path, live: Option<&ResidentAttachments>) -> bool {
+    let file = path(world, guest.uuid);
+    match write_dat(&file, encode_player_tag_with(guest, live)) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("Horizon: {} is not saved: {e}", file.display());
+            false
+        }
+    }
 }
 
 pub fn save_disk(guest: &Guest, world: &Path, provenance: bool) -> bool {
