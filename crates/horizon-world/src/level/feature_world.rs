@@ -530,7 +530,6 @@ mod level_get_height_tests {
         worldgen::{generator::GeneratorData, live::LiveFeatures},
     };
     use horizon_core::random::LegacyRandom;
-    use std::path::PathBuf;
 
     /// A test level at a fixed sea level, so the expected answers do not
     /// depend on the registered sea levels other tests set.
@@ -569,20 +568,7 @@ mod level_get_height_tests {
     #[ignore = "daily"]
     fn height_outside_the_world_edge_is_sea_level_plus_one() {
         let f = fixture();
-        let root = std::env::var_os("HORIZON_RESOURCES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../.local/horizon-client")
-                    .join(horizon_core::VANILLA_VERSION)
-            });
-        if !root.join("worldgen").is_dir() {
-            eprintln!(
-                "skipping level height tests: no worldgen at {}",
-                root.display()
-            );
-            return;
-        }
+        let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
         let data = GeneratorData::load(&root.join("worldgen"), &f.registry).expect("worldgen data");
         let features = LiveFeatures::new(&data)
             .expect("features")

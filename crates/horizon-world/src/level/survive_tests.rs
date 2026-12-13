@@ -171,13 +171,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
 #[ignore = "daily"]
 fn declared_growing_plant_pairs_survive_and_pop_in_both_directions() {
     let f = fixture();
-    let root = std::env::var_os("HORIZON_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
+    let root = crate::test_prepared::mandatory_prepared_root("block-behaviours.json");
     let mut b = Behaviours::load(&f.registry, &root).expect("behaviours");
     let id = |name: &str| b.block(f.registry.default_state(name).expect(name));
     let stone = f.registry.default_state("minecraft:stone").unwrap();
