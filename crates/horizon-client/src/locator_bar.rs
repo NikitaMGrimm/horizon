@@ -833,20 +833,20 @@ mod tests {
         w.apply(&tracked(
             waypoint_operation::TRACK,
             77,
-            WaypointTarget::Block([0, 64, 140]),
+            WaypointTarget::Block([0, 65, 140]),
         ));
         // The player's own waypoint is drawn; from the mob it is 40 blocks
         // ahead (the near sprite), not 140 from the player (the far sprite).
         w.apply(&tracked(
             waypoint_operation::TRACK,
             9,
-            WaypointTarget::Block([0, 64, 140]),
+            WaypointTarget::Block([0, 65, 140]),
         ));
         // Behind the spectated camera: not drawn, though ahead of the player.
         w.apply(&tracked(
             waypoint_operation::TRACK,
             3,
-            WaypointTarget::Block([0, 64, -40]),
+            WaypointTarget::Block([0, 65, -40]),
         ));
         let draws = w.draw(&spectated);
         assert_eq!(draws.len(), 1, "{draws:?}");
@@ -868,12 +868,12 @@ mod tests {
         w.apply(&tracked(
             waypoint_operation::TRACK,
             9,
-            WaypointTarget::Block([0, 64, 40]),
+            WaypointTarget::Block([0, 65, 40]),
         ));
         w.apply(&tracked(
             waypoint_operation::TRACK,
             77,
-            WaypointTarget::Block([0, 64, 140]),
+            WaypointTarget::Block([0, 65, 140]),
         ));
         let draws = w.draw(&own);
         assert_eq!(draws.len(), 1, "{draws:?}");
