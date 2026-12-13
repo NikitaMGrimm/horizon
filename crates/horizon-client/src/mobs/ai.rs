@@ -2063,7 +2063,8 @@ pub(super) fn in_rain(m: &Mob, w: &MobWorld) -> bool {
 /// own air handler a NoAI tick skips: four air a tick, up to the maximum,
 /// and only while the air is below it. Air loaded above the maximum (a
 /// saved value) is left alone, never clamped down to the cap.
-/// `LivingEntity.baseTick` runs this only for a living entity.
+/// `LivingEntity.baseTick` runs this only for a living entity, so a
+/// dead NoAI mob is not refilled (callers guard on `alive`).
 fn noai_refill_air(air: i32, max: i32) -> i32 {
     if air < max { (air + 4).min(max) } else { air }
 }
@@ -2072,6 +2073,8 @@ fn noai_refill_air(air: i32, max: i32) -> i32 {
 /// it, anywhere else it runs down from the pre-tick value, and at -20 the
 /// axolotl dries out.
 fn axolotl_air_supply(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>) {
+    // NoAI scope: a dead NoAI axolotl keeps its air (`base_tick` only
+    // reaches the AI handler below while alive).
     if !m.alive() {
         return;
     }
@@ -2090,6 +2093,8 @@ fn axolotl_air_supply(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>) {
 /// takes it back out of water, where the nautilus dries out.
 fn nautilus_air_supply(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>) {
     const MAX_AIR: i32 = 300;
+    // NoAI scope: a dead NoAI nautilus keeps its air (`base_tick` only
+    // reaches the AI handler below while alive).
     if !m.alive() {
         return;
     }
@@ -8027,8 +8032,8 @@ mod nautilus_noai_air_tests {
     }
 
     /// `Nautilus.baseTick`: NoAI skips only handleAirSupply; super.baseTick
-    /// still refills a breathing mob by four, capped at300. Air loaded
-    /// above 300 is below no refill at all in vanilla
+    /// still refills a breathing mob by four, capped at 300. Air loaded
+    /// above 300 is not refilled at all in vanilla
     /// (`getAirSupply() < getMaxAirSupply()`), so it is kept, not clamped.
     #[test]
     #[ignore = "daily"]
@@ -8078,16 +8083,16 @@ mod nautilus_noai_air_tests {
         }
     }
 
-    /// `LivingEntity.baseTick`'s air supply runs only while alive, NoAI
-    /// or not: a dead nautilus keeps whatever air it died with.
+    /// NoAI only: `Nautilus.baseTick` skips `handleAirSupply` without
+    /// AI (with AI, its else branch resets a dead nautilus to 300), and
+    /// `LivingEntity.baseTick`'s refill is alive-only, so a dead NoAI
+    /// nautilus keeps whatever air it died with.
     #[test]
     #[ignore = "daily"]
     fn dead_nautilus_does_not_refill_air() {
         for water in [false, true] {
-            for no_ai in [true, false] {
-                check_dead(water, no_ai, 100);
-                check_dead(water, no_ai, 301);
-            }
+            check_dead(water, true, 100);
+            check_dead(water, true, 301);
         }
     }
 
@@ -8228,16 +8233,16 @@ mod axolotl_noai_air_tests {
         }
     }
 
-    /// `LivingEntity.baseTick`'s air supply runs only while alive, NoAI
-    /// or not: a dead axolotl keeps whatever air it died with.
+    /// NoAI only: `Axolotl.baseTick` skips `handleAirSupply` without
+    /// AI (with AI, its else branch resets a dead axolotl to 6000), and
+    /// `LivingEntity.baseTick`'s refill is alive-only, so a dead NoAI
+    /// axolotl keeps whatever air it died with.
     #[test]
     #[ignore = "daily"]
     fn dead_axolotl_does_not_refill_air() {
         for water in [false, true] {
-            for no_ai in [true, false] {
-                check_dead(water, no_ai, 100);
-                check_dead(water, no_ai, 6001);
-            }
+            check_dead(water, true, 100);
+            check_dead(water, true, 6001);
         }
     }
 }
