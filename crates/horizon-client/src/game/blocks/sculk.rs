@@ -3549,7 +3549,16 @@ mod tests {
             let mut cart = Minecart::new(71, CartKind::Rideable, Vec3::new(0.5, 64.0625, 1.5));
             cart.on_rails = true;
             game.carts.push(cart);
-            game.sculk.falling_items.insert(999);
+            use horizon_client::items::ItemStack;
+            game.spawn_item(
+                ItemStack::new("minecraft:stone", 1),
+                [0.5, 70.0, 0.5],
+                [0.0; 3],
+                0,
+            )
+            .unwrap();
+            let falling_id = game.dropped[0].id;
+            game.sculk.falling_items.insert(falling_id);
 
             // Another level's sculk state, ticked between this level's
             // ticks: every swap unprimes, so each tick here re-primes.
@@ -3564,7 +3573,7 @@ mod tests {
                 game.sculk.swap_level(&mut other);
             }
             assert!(
-                game.sculk.falling_items.contains(&999),
+                game.sculk.falling_items.contains(&falling_id),
                 "priming across swaps keeps falling items (only idle ticks clear them)"
             );
             let (info, _) = game
