@@ -80,9 +80,11 @@ impl Game<'_> {
         // The hurt's own sounds and events (a primed sulfur cube's
         // `entity.tnt.primed` and `PRIME_FUSE`) go out now, inside the
         // hurt, before the caller's post-hurt effects and the projectile's
-        // hit sound — not at the mob tick's deferred outbox drain.
-        if hurt
-            && let Some(index) = self.mobs.iter().position(|mob| mob.id == id)
+        // hit sound — not at the mob tick's deferred outbox drain. This is
+        // unconditional on `hurt`: a cube with a block primes and is only
+        // knocked about, so its hurt answers false with the priming queued.
+        if let Some(index) = self.mobs.iter().position(|mob| mob.id == id)
+            && !self.mobs[index].outbox.is_empty()
         {
             let events = std::mem::take(&mut self.mobs[index].outbox);
             let _ = self.handle_mob_events(events);
