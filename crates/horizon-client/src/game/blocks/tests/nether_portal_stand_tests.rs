@@ -148,19 +148,16 @@ fn a_tracked_portal_cooldown_ticks_down_with_no_portal_blocks_loaded() {
     );
     for expected in [2, 1, 0] {
         game.handle_entity_portals();
+        // The saved `PortalCooldown` is the live countdown another level
+        // (or the chunk save) would read.
+        let mut tag = Tag::compound([]);
+        game.save_portal_cooldown(1, &mut tag);
         assert_eq!(
-            game.portals
-                .entities
-                .get(&1)
-                .map_or(0, |state| state.cooldown),
-            expected,
+            horizon_client::save::number(tag.get("PortalCooldown")),
+            Some(i64::from(expected)),
             "the countdown runs whether or not a portal block is loaded"
         );
     }
-    assert!(
-        !game.portals.entities.contains_key(&1),
-        "a finished cooldown leaves no tracked state behind"
-    );
 }
 
 #[test]

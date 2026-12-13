@@ -1245,6 +1245,13 @@ impl Game<'_> {
             laps.lap("sculk_entity_events");
             return;
         }
+        // Fallback for a listener that appeared during the entity tick
+        // itself (after the start-of-tick priming in `tick_world`): the
+        // baselines are post-move, so that one tick's steps/hits for
+        // already-ticked entities are folded into the baseline instead
+        // of replayed afterwards. Everything from the next tick on is
+        // tracked normally; a listener present at tick start is primed
+        // pre-move (see `sculk_prime_if_listening`) and loses nothing.
         if !self.sculk.trackers_primed {
             self.sculk_prime_entity_trackers();
             self.sculk.trackers_primed = true;
@@ -1253,6 +1260,24 @@ impl Game<'_> {
         laps.lap("sculk_step_on");
         self.tick_entity_events();
         laps.lap("sculk_entity_events");
+    }
+    /// Prime the entity trackers at tick start when a listener is present
+    /// (called from `tick_world` before any entity moves, and from `tick`
+    /// before the window player's own movement): baselines taken here are
+    /// start-of-tick state, so the end-of-tick scan still sees — and
+    /// posts — this tick's genuine steps, landings, splashes, mounts and
+    /// hits. Priming only in `tick_sculk_entities` (after movement) would
+    /// baseline those away on the very tick a sensor/warden/allay first
+    /// appears between ticks. A remote copy keeps its tracking, as its
+    /// events are not posted from here.
+    pub(super) fn sculk_prime_if_listening(&mut self) {
+        if self.remote.is_none()
+            && !self.sculk.trackers_primed
+            && !self.sculk_no_listeners()
+        {
+            self.sculk_prime_entity_trackers();
+            self.sculk.trackers_primed = true;
+        }
     }
     /// Whether nothing in this level can hear a game event this tick: no
     /// sculk sensor, shrieker or catalyst in the index, no warden or allay
@@ -3576,29 +3601,35 @@ mod tests {
 
     /// #14221: with no sculk listener anywhere, the entity tick drops
     /// every tracker (nothing grows, nothing replays) while the warden
-    /// tracker still ticks; placing a sensor primes the trackers from the
-    /// entities' own counters, so the next step lands exactly where
-    /// vanilla's `moveDist`/`nextStep` put it, and standing on the sensor
-    /// is heard at once.
+    /// tracker still ticks. Placing a sensor and priming at tick start
+    /// baselines the trackers from the entities' own counters before
+    /// anything moves, so the very next step lands exactly where
+    /// vanilla's `moveDist`/`nextStep` put it and is heard, and standing
+    /// on a sensor is heard at once.
     #[test]
     #[ignore = "daily"]
     fn idle_sculk_tick_drops_trackers_and_a_placed_sensor_primes_steps() {
         use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, mobs::Mob, motion::PlayerMotion};
+        use horizon_client::mobs::Mob;
         use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
 
         with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            game.sculk_prepare();
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let mut player = PlayerMotion::new(game.motion, Vec3::new(1.5, 65.0, 1.5)).unwrap();
-            player.ground.on_ground = true;
-            game.player = Some(player);
+            step_on_world(game);
+            game.player.as_mut().unwrap().position = Vec3::new(1.5, 65.0, 1.5);
+            game.player.as_mut().unwrap().ground.on_ground = true;
+            // A stone floor for the pig to walk on (the sensor replaces
+            // one block of it below).
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            for x in 0..9 {
+                game.world.set(x, 64, 2, stone).unwrap();
+            }
             let pig_kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            let mut pig = Mob::new(1, pig_kind, Vec3::new(2.5, 65.0, 2.5), 0.0);
+            let mut pig = Mob::new(1, pig_kind, Vec3::new(5.5, 65.0, 2.5), 0.0);
             pig.on_ground = true;
             // The pig's own movement emission advanced its counters while
             // it walked (as its tick does), just short of a step.
@@ -3643,16 +3674,20 @@ mod tests {
             game.world.set(1, 64, 1, sensor).unwrap();
             game.world.set(2, 64, 2, sensor).unwrap();
             game.sculk_sync_index();
-            game.tick_sculk_entities();
+            // Tick start, as `tick_world` does it before anything moves:
+            // baselines are start-of-tick state, so this tick's movement
+            // is still posted by the scan at its end.
+            game.sculk_prime_if_listening();
             assert!(game.sculk.trackers_primed, "activation primes the trackers");
-            let pig_steps = game.sculk.steps[&Who::Mob(1)];
-            assert_eq!(pig_steps.move_dist, 0.9, "primed from the pig's own counter");
-            assert_eq!(pig_steps.next_step, 1.0);
-            assert_eq!(pig_steps.last, [2.5, 65.0, 2.5]);
+            assert_eq!(
+                game.sculk.steps[&Who::Mob(1)].move_dist, 0.9,
+                "primed from the pig's own counter, before it moves"
+            );
             assert_eq!(
                 game.sculk.damaged[&1], 0,
                 "hits already taken are baselined, not replayed"
             );
+            game.tick_sculk_entities();
             let (info, _) = game
                 .sculk_entity((1, 64, 1))
                 .unwrap()
@@ -3662,10 +3697,20 @@ mod tests {
                 .expect("standing on the new sensor is heard at once");
             assert_eq!(info.event, "minecraft:step");
             assert_eq!(info.source, Some(Who::Player.into()));
+            assert!(
+                game.sculk_entity((2, 64, 2))
+                    .unwrap()
+                    .vibration
+                    .selector
+                    .current
+                    .is_none(),
+                "the pig has not stepped yet: its sensor heard nothing"
+            );
 
-            // The pig walks the rest of the metre its own counter had due:
-            // the step it earns on its sensor arrives on this tick, and
-            // only the primed phase makes it due already.
+            // The pig walks the rest of the metre its own counter had due.
+            // It never stands on the sensor at (2, 64, 2), so a vibration
+            // there can only be this tick's motion event — posted because
+            // priming ran before the move, not after it.
             game.mobs.update(0, |m| m.position.x += 0.2);
             game.tick_sculk_entities();
             let pig_steps = game.sculk.steps[&Who::Mob(1)];

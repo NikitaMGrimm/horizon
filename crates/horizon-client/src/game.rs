@@ -4952,6 +4952,10 @@ impl Game<'_> {
         if !self.is_logical_server() {
             // Screen and other shared-host hooks can only stage payloads; publish them now.
             self.flush_shared_payloads();
+            // Prime sculk trackers before the window player moves (a
+            // listener present at tick start baselines pre-move, so this
+            // tick's steps and hits are still posted at tick end).
+            self.sculk_prime_if_listening();
             self.tick_client_lead()?;
             if self.remote.is_some() {
                 return self.with_residency_tick(Self::tick_remote);
@@ -4980,6 +4984,11 @@ impl Game<'_> {
         );
         self.update_chunk_tickets();
         self.score_destroyed_entities();
+        // Prime sculk trackers before any entity moves this tick (see
+        // `sculk_prime_if_listening`): a listener that arrived between
+        // ticks baselines start-of-tick state, so this tick's movement
+        // events are posted, not folded into the baseline.
+        self.sculk_prime_if_listening();
         horizon_client::spans::time("tick_effects", || self.tick_effects(running));
         // Player.tick's ItemCooldowns.tick for the window's player (a
         // server's players count theirs down in `tick_guests`).
