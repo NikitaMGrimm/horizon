@@ -1352,29 +1352,40 @@ impl Game<'_> {
         // over `Entity.baseTick`): air, then hurt time, then death.
         // (PortalCooldown counts down in the portal pass, which owns it.)
         // Each runs before the rest shortcut below, and `stand_rest_key`
-        // refuses a stand any of them is still counting.
-        let a = &mut self.armor_stands[i];
-        // Air below the max refills by 4 a tick (`increaseAirSupply`), in
-        // water too: a stand is in `#can_breathe_under_water`, so it never
-        // takes the drowning branch, and it holds no Breath of the Nautilus
-        // effect, so the water branch's refill check passes either way.
-        // Vanilla refills only while alive (`isAlive`); hurt and death
-        // counting below run regardless.
-        if a.health > 0.0 && a.air_supply < 300 {
-            a.air_supply = (a.air_supply + 4).min(300);
-        }
-        if a.hurt_time > 0 {
-            a.hurt_time -= 1;
-        }
-        // `LivingEntity.baseTick` -> `tickDeath`: a stand at zero health
-        // (loaded or merged so; damage breaks a stand at once instead)
-        // counts its deathTime up and is discarded at 20, dropping nothing.
-        // The removal waits for the pass end (`pass.expired`).
-        if a.health <= 0.0 {
-            a.death_time += 1;
-            if a.death_time >= 20 {
-                pass.expired.push(a.id);
-                return Ok(());
+        // refuses a stand any of them is still counting. The `&mut` is
+        // taken only when a counter will change: an unconditional one
+        // touches the stand every tick, and a resting stand whose network
+        // state was already sent would be marked dirty again and again.
+        {
+            let a = &self.armor_stands[i];
+            if (a.health > 0.0 && a.air_supply < 300)
+                || a.hurt_time > 0
+                || a.health <= 0.0
+            {
+                let a = &mut self.armor_stands[i];
+                // Air below the max refills by 4 a tick (`increaseAirSupply`), in
+                // water too: a stand is in `#can_breathe_under_water`, so it never
+                // takes the drowning branch, and it holds no Breath of the Nautilus
+                // effect, so the water branch's refill check passes either way.
+                // Vanilla refills only while alive (`isAlive`); hurt and death
+                // counting below run regardless.
+                if a.health > 0.0 && a.air_supply < 300 {
+                    a.air_supply = (a.air_supply + 4).min(300);
+                }
+                if a.hurt_time > 0 {
+                    a.hurt_time -= 1;
+                }
+                // `LivingEntity.baseTick` -> `tickDeath`: a stand at zero health
+                // (loaded or merged so; damage breaks a stand at once instead)
+                // counts its deathTime up and is discarded at 20, dropping nothing.
+                // The removal waits for the pass end (`pass.expired`).
+                if a.health <= 0.0 {
+                    a.death_time += 1;
+                    if a.death_time >= 20 {
+                        pass.expired.push(a.id);
+                        return Ok(());
+                    }
+                }
             }
         }
         // ArmorStand.travel: a marker or a NoGravity stand does not move.
