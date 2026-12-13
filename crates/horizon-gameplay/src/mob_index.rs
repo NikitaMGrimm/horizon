@@ -75,6 +75,51 @@ impl MobIndex {
     }
 }
 
+/// A self-validating id → position cache for one entity list whose ids are
+/// unique (falling blocks, primed TNT, dropped items, experience orbs), as
+/// [`MobIndex`] is for mobs. A hit is checked against the list, so a stale
+/// slot left by a removal, a swap, a dimension change or a reused id can
+/// never answer wrongly: it misses, falls back to the linear search and
+/// rebuilds. The map holds at most one slot per list entry, and [`Self::clear`]
+/// empties it when the list itself is cleared. A server burst (thousands of
+/// falling blocks landing in one tick) stays O(1) per lookup instead of
+/// rescanning the list for every motion and move packet.
+#[derive(Default)]
+pub struct IdIndex {
+    slots: FxHashMap<u32, u32>,
+}
+
+impl IdIndex {
+    /// The position of the entry with this id, as
+    /// `items.iter().position(|item| id_of(item) == id)`: the cache when its
+    /// slot still holds the id, otherwise the linear search (which rebuilds
+    /// the cache when it finds the entry).
+    pub fn find<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32, id: u32) -> Option<usize> {
+        if let Some(&i) = self.slots.get(&id)
+            && items.get(i as usize).is_some_and(|item| id_of(item) == id)
+        {
+            return Some(i as usize);
+        }
+        let i = items.iter().position(|item| id_of(item) == id)?;
+        self.rebuild(items, id_of);
+        Some(i)
+    }
+
+    /// Fills the cache from `items`, replacing the old slots.
+    pub fn rebuild<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32) {
+        self.slots.clear();
+        self.slots.reserve(items.len());
+        for (i, item) in items.iter().enumerate() {
+            self.slots.entry(id_of(item)).or_insert(i as u32);
+        }
+    }
+
+    /// Drops every slot, for when the list itself is cleared.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +153,44 @@ mod tests {
         check(&mut index, &[12, 15, 1]);
         ids.clear();
         check(&mut index, &ids);
+    }
+
+    /// Whatever the list went through since the last lookup, the index
+    /// answers as the linear search does, including an id reused at a new
+    /// position after its old entry was removed.
+    #[test]
+    fn an_id_index_finds_what_a_linear_search_finds() {
+        let mut index = IdIndex::default();
+        let check = |index: &mut IdIndex, ids: &[u32]| {
+            for id in 0..20 {
+                let found = index.find(ids, |&m| m, id);
+                assert_eq!(
+                    found,
+                    ids.iter().position(|&m| m == id),
+                    "id {id} in {ids:?}"
+                );
+            }
+        };
+        let mut ids = vec![7, 3, 9, 12];
+        check(&mut index, &ids);
+        // Removing the head shifts every later slot: the cached positions are
+        // stale and must miss, then rebuild, not answer the old indices.
+        ids.remove(0);
+        check(&mut index, &ids);
+        // The removed id comes back at the back, as a respawned entity does.
+        ids.push(7);
+        check(&mut index, &ids);
+        ids.swap(0, 2);
+        check(&mut index, &ids);
+        ids.retain(|&m| m != 9);
+        check(&mut index, &ids);
+        ids.insert(0, 15);
+        check(&mut index, &ids);
+        // Another list altogether: a dimension swapped in, then cleared.
+        check(&mut index, &[12, 15, 1]);
+        ids.clear();
+        check(&mut index, &ids);
+        index.clear();
+        check(&mut index, &[5]);
     }
 }

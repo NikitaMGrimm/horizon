@@ -1585,8 +1585,18 @@ struct Game<'a> {
     tickets: horizon_client::ticket_levels::ChunkTickets,
     random_tick_sections: horizon_client::random_tick_sections::RandomTickSections,
     level_events: Vec<LevelEvent>,
-    /// Falling models by state and selected-model address list; cleared on pack/atlas replacement.
-    falling_vertices: RefCell<HashMap<BlockStateId, Vec<(Vec<usize>, Vec<Vertex>)>>>,
+    /// Falling models by state and selected-model slot list; cleared on pack/atlas replacement.
+    falling_vertices: RefCell<HashMap<BlockStateId, Vec<(Vec<u32>, Vec<Vertex>)>>>,
+    /// Scratch for one falling model's slot list, reused across the blocks of a frame.
+    falling_slots: RefCell<Vec<u32>>,
+    /// `falling` by network id, for the packets that name one (`mob_index::IdIndex`).
+    falling_index: mob_index::IdIndex,
+    /// `tnts` by network id, likewise.
+    tnt_index: mob_index::IdIndex,
+    /// `dropped` by network id, likewise.
+    dropped_index: mob_index::IdIndex,
+    /// `orbs` by network id, likewise.
+    orb_index: mob_index::IdIndex,
     falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
     /// Blocks the server shows for a moment (`ClientboundAddTransientBlockPacket`).
     transient_blocks: transient_blocks::TransientBlocks,
@@ -12064,6 +12074,11 @@ impl<'a> Game<'a> {
             random_tick_sections: Default::default(),
             level_events: Vec::new(),
             falling_vertices: Default::default(),
+            falling_slots: Default::default(),
+            falling_index: Default::default(),
+            tnt_index: Default::default(),
+            dropped_index: Default::default(),
+            orb_index: Default::default(),
             falling: Default::default(),
             transient_blocks: Default::default(),
             paintings: Default::default(),
