@@ -13,7 +13,7 @@ use std::{
 };
 use {
     horizon_core::nbt::Tag,
-    horizon_mod_runtime::attachments::{ATTACHMENTS_KEY, attachment_compound},
+    horizon_mod_runtime::attachments::{ATTACHMENTS_KEY, ResidentAttachments, attachment_compound},
 };
 
 /// `PlayerDataStorage`'s player directory (`players/data`), created on first use
@@ -427,11 +427,20 @@ pub fn player_tag(guest: &Guest) -> Tag {
 }
 
 fn encode_player_tag(guest: &Guest) -> Tag {
+    encode_player_tag_with(guest, None)
+}
+
+/// [`encode_player_tag`] with the attachments to write in place of the guest's
+/// stored map: the single-player owner's live map, which lives in the game
+/// while the owner plays and only reaches the guest record at a guest turn's
+/// end. The guest's own map is left as it was, as `store_owner` restores it
+/// after swapping the live map in for a pause save.
+fn encode_player_tag_with(guest: &Guest, live: Option<&ResidentAttachments>) -> Tag {
     let mut level = Level {
         player_uuid: Some(uuid_ints(guest.uuid)),
         ..Level::default()
     };
-    store(guest, &mut level, None);
+    store_with_attachments(guest, &mut level, None, live);
     level.player_tag()
 }
 
@@ -526,13 +535,39 @@ impl Autosaves {
         self.enqueue_disk(guest, world, false);
     }
 
+    /// [`enqueue`] for the single-player owner: `live` is the owner's live
+    /// attachment map, written in place of the guest's stored one when the
+    /// guest is the owner (`live.0`); any other guest keeps its stored map.
+    pub fn enqueue_live(
+        &mut self,
+        guest: &Guest,
+        world: &Path,
+        live: Option<(u128, &ResidentAttachments)>,
+    ) {
+        self.enqueue_live_disk(guest, world, false, live);
+    }
+
     /// Observe a seal only after an active provenance save has written the same view.
     pub fn enqueue_disk(&mut self, guest: &Guest, world: &Path, provenance: bool) -> bool {
+        self.enqueue_live_disk(guest, world, provenance, None)
+    }
+
+    /// [`enqueue_disk`] with the owner's live attachments (see [`Self::enqueue_live`]).
+    pub fn enqueue_live_disk(
+        &mut self,
+        guest: &Guest,
+        world: &Path,
+        provenance: bool,
+        live: Option<(u128, &ResidentAttachments)>,
+    ) -> bool {
+        // Scoped to the owner turn: the live map replaces only the owner's
+        // stored one, for this snapshot alone; the guest record is untouched.
+        let live = live.and_then(|(uuid, attachments)| (uuid == guest.uuid).then_some(attachments));
         let snapshot = Snapshot {
             uuid: guest.uuid,
             name: guest.name.clone(),
             file: path(world, guest.uuid),
-            tag: maybe_disk_codec(provenance, || encode_player_tag(guest)),
+            tag: maybe_disk_codec(provenance, || encode_player_tag_with(guest, live)),
             durable: provenance,
         };
         if provenance {
@@ -603,18 +638,38 @@ impl Autosaves {
         &mut self,
         players: Vec<(&Guest, T)>,
         world: &Path,
+        seal: impl FnMut(&Guest, T),
+    ) {
+        self.save_disk_sealed_live(
+            players
+                .into_iter()
+                .map(|(guest, with)| (guest, with, None))
+                .collect(),
+            world,
+            seal,
+        );
+    }
+
+    /// [`Self::save_disk_sealed`] where a player's third element is its live
+    /// attachment map in place of the stored one: the single-player owner's,
+    /// passed only for the owner, so every other player's file carries their
+    /// stored map untouched.
+    pub fn save_disk_sealed_live<T>(
+        &mut self,
+        players: Vec<(&Guest, T, Option<&ResidentAttachments>)>,
+        world: &Path,
         mut seal: impl FnMut(&Guest, T),
     ) {
         let ready = self.completed(true);
         self.ready.extend(ready);
         let files = (players.iter())
-            .map(|(guest, _)| {
-                let tag = maybe_disk_codec(true, || encode_player_tag(guest));
+            .map(|(guest, _, live)| {
+                let tag = maybe_disk_codec(true, || encode_player_tag_with(guest, *live));
                 (path(world, guest.uuid), tag)
             })
             .collect();
         let results = crate::save::write_dats_durable(files);
-        for ((guest, with), result) in players.into_iter().zip(results) {
+        for ((guest, with, _), result) in players.into_iter().zip(results) {
             self.landed(guest.uuid, result.is_ok());
             match result {
                 Ok(()) => {
@@ -727,6 +782,19 @@ impl Drop for Autosaves {
 /// Put a guest's state in `level`'s player fields; `vehicle` is the
 /// RootVehicle compound of the ride (`ServerPlayer.saveParentVehicle`).
 pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
+    store_with_attachments(guest, level, vehicle, None);
+}
+
+/// [`store`] writing `live` as the attachments in place of the guest's stored
+/// map (see [`encode_player_tag_with`]): a missing attachments key in the
+/// saved extra compound does not skip a live map that was created since the
+/// file was loaded, and an empty one still clears a key the file carried.
+fn store_with_attachments(
+    guest: &Guest,
+    level: &mut Level,
+    vehicle: Option<Tag>,
+    live: Option<&ResidentAttachments>,
+) {
     level.player_fall_particles = guest
         .motion
         .as_ref()
@@ -798,7 +866,7 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     if let Tag::Compound(map) = extra
         && attachment_compound(map.get(&ATTACHMENTS_KEY.into())).is_ok()
     {
-        let data = guest.attachments.to_nbt();
+        let data = live.unwrap_or(&guest.attachments).to_nbt();
         if data.is_empty() {
             map.remove(&ATTACHMENTS_KEY.into());
         } else {
