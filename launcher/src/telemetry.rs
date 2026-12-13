@@ -255,11 +255,14 @@ fn retain_allowed_in_profiles(main: &Path, consent: &Consent) {
     }
 }
 
-/// Clears every profile outbox, beside `main`'s own ("Delete my data").
-fn clear_profile_outboxes(main: &Path) {
+/// Clears every profile outbox, beside `main`'s own ("Delete my data"). An error is the
+/// caller's to report: claiming nothing is waiting while a profile copy survived would let
+/// the next send gather it under the new install ID.
+fn clear_profile_outboxes(main: &Path) -> std::io::Result<()> {
     for profile in profile_homes(main) {
-        let _ = outbox::clear(&profile);
+        outbox::clear(&profile)?;
     }
+    Ok(())
 }
 
 /// How many items are waiting in `main`'s outbox and every profile's.
@@ -403,12 +406,12 @@ fn delete_my_data_in(
     let remote = match endpoint {
         _ if consent.install_id.is_empty() => {
             outbox::clear(home).map_err(|e| e.to_string())?;
-            clear_profile_outboxes(home);
+            clear_profile_outboxes(home).map_err(|e| e.to_string())?;
             "Nothing was ever sent from here."
         }
         None => {
             outbox::clear(home).map_err(|e| e.to_string())?;
-            clear_profile_outboxes(home);
+            clear_profile_outboxes(home).map_err(|e| e.to_string())?;
             return Err(
                 "Sending is turned off here (HORIZON_TELEMETRY_URL=off), so the server \
                 can't be asked to delete what was sent. Nothing is waiting, and this install keeps \
@@ -440,7 +443,7 @@ fn delete_my_data_in(
                 }
             })?;
             outbox::clear(home).map_err(|e| e.to_string())?;
-            clear_profile_outboxes(home);
+            clear_profile_outboxes(home).map_err(|e| e.to_string())?;
             "The server deleted everything sent from here."
         }
     };
@@ -598,12 +601,15 @@ pub fn label(kind: Kind) -> &'static str {
     SWITCHES.iter().find(|s| s.0 == kind).map_or("", |s| s.1)
 }
 
-/// Sends what is waiting, if there is a server and the player allows it.
+/// Sends what is waiting, if there is a server and the player allows it. With sending turned
+/// off nothing is touched, the main outbox included.
 pub fn send() -> Flush {
     let home = home();
-    gather_profile_outboxes(&home);
     match horizon_telemetry::endpoint() {
-        Some(url) => upload::flush(&home, &url),
+        Some(url) => {
+            gather_profile_outboxes(&home);
+            upload::flush(&home, &url)
+        }
         None => Flush::Nothing,
     }
 }
@@ -971,20 +977,26 @@ mod tests {
         let main = temp_home("profile-gather");
         answer_all(&main);
         let port = seed_profile(&main, "ports/small/home", &crash());
+        let pack = seed_profile(&main, "horizon-packs/cozy/home", &crash());
         let instance = seed_profile(&main, "instances/quiet", &crash());
-        assert_eq!(status_in(&main)["waiting"], 2, "both profiles are waiting");
+        assert_eq!(
+            status_in(&main)["waiting"],
+            3,
+            "all three profiles are waiting"
+        );
         gather_profile_outboxes(&main);
         assert!(outbox::pending(&port).is_empty(), "the port copy is gone");
+        assert!(outbox::pending(&pack).is_empty(), "the pack copy is gone");
         assert!(
             outbox::pending(&instance).is_empty(),
             "the instance copy is gone"
         );
         assert_eq!(
             outbox::pending(&main).len(),
-            2,
-            "both moved to the main outbox"
+            3,
+            "all three moved to the main outbox"
         );
-        assert_eq!(status_in(&main)["waiting"], 2, "still waiting, now in main");
+        assert_eq!(status_in(&main)["waiting"], 3, "still waiting, now in main");
         std::fs::remove_dir_all(&main).unwrap();
     }
 
