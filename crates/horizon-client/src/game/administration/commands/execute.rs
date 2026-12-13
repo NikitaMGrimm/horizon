@@ -133,9 +133,7 @@ impl Game<'_> {
                 .command_guest(conn)
                 .map_or([0.0; 2], |g| [g.yaw, g.pitch]),
             Target::Mob(id) => self
-                .mobs
-                .iter()
-                .find(|m| m.id == id)
+                .mob_by_id(id)
                 .map_or([0.0; 2], |m| [m.yaw, m.head_pitch]),
             Target::Stand(id) => self
                 .armor_stands
@@ -158,6 +156,13 @@ impl Game<'_> {
                 .iter()
                 .find(|f| f.id == id)
                 .map_or([0.0; 2], |f| [f.yaw, 0.0]),
+            Target::General(id) => self
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .map_or([0.0; 2], |row| row.rotation),
             Target::Other(id) => self
                 .others
                 .iter()
@@ -180,9 +185,7 @@ impl Game<'_> {
                 .map_or(1.62, |p| f64::from(p.dimensions.eye_height)),
             Target::Guest(conn) => self.command_guest(conn).map_or(1.62, |g| g.eye_height()),
             Target::Mob(id) => self
-                .mobs
-                .iter()
-                .find(|m| m.id == id)
+                .mob_by_id(id)
                 .map_or(0.0, |m| m.eye_y() - m.position.y),
             // ArmorStand.getDefaultDimensions: a marker's are empty, a small
             // stand's are BABY_DIMENSIONS, whose eye height is 0.9875F.
@@ -287,6 +290,17 @@ impl Game<'_> {
     /// Run a parsed command (`root` is the first context; `ctx` the one with
     /// the executable node): `execute` and `return` walk their own chains.
     pub(in crate::game) fn run_chain(&mut self, root: &Context, ctx: &Context) -> R<i32> {
+        // What a command changes is the command's (`block_changed_by`): `/setblock`, `/fill`...
+        if horizon_world::level::change_cause::active() {
+            return horizon_world::level::change_cause::scope(
+                || horizon_world::level::change_cause::ChangeCause::Command,
+                || self.run_chain_caused(root, ctx),
+            );
+        }
+        self.run_chain_caused(root, ctx)
+    }
+
+    fn run_chain_caused(&mut self, root: &Context, ctx: &Context) -> R<i32> {
         self.exec.commands += 1;
         let limit = self
             .ui
@@ -993,12 +1007,16 @@ impl Game<'_> {
     }
     /// `Level.getHeight` for `execute positioned over <heightmap>`: one above
     /// the highest block of the column that `Heightmap.Types`' predicate
-    /// counts. WORLD_SURFACE is `!state.isAir()`; OCEAN_FLOOR is
+    /// counts, or the sea level + 1 outside -30000000 <= x, z < 30000000.
+    /// WORLD_SURFACE is `!state.isAir()`; OCEAN_FLOOR is
     /// `#blocks_motion_in_heightmap`, MOTION_BLOCKING that or a fluid, and
     /// MOTION_BLOCKING_NO_LEAVES `#blocks_motion_in_heightmap_no_leaves` or a
     /// fluid. The tags, not `BlockState.isSolid()`: a cobweb or a bamboo
     /// sapling is solid but in neither tag, so the scan passes through it.
     fn heightmap_at(&self, kind: &str, x: i32, z: i32) -> i32 {
+        if !(x >= -30000000 && z >= -30000000 && x < 30000000 && z < 30000000) {
+            return self.dim.sea_level().wrapping_add(1);
+        }
         let kind = match kind {
             "ocean_floor" => HeightmapType::OceanFloor,
             "motion_blocking" => HeightmapType::MotionBlocking,
@@ -1880,8 +1898,8 @@ mod stopwatch_condition_tests {
     use super::*;
     use crate::game::native_machines::tests::server_game;
 
-    fn game() -> Game<'static> {
-        let mut game = server_game();
+    fn game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>) -> Game<'a> {
+        let mut game = server_game(resources);
         game.build_registries();
         game.set_allow_commands(true);
         game
@@ -1904,7 +1922,8 @@ mod stopwatch_condition_tests {
     #[test]
     #[ignore = "daily"]
     fn an_existing_stopwatch_matches_its_range_and_a_missing_one_errors() {
-        let mut game = game();
+        let mut resources = None;
+        let mut game = game(&mut resources);
         assert!(game.run_command("stopwatch create foo"));
         let (ok, said) = say(&mut game, "execute if stopwatch foo 0.. run say in-range");
         assert!(

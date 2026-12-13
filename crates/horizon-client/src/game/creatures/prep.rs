@@ -86,6 +86,7 @@ pub(crate) fn hookless<'w>(base: &MobWorld<'w>) -> impl Fn() -> MobWorld<'w> + S
         fluid_tables,
         attributes,
         movement,
+        climbing,
         collision,
         suffocation,
         data,
@@ -135,6 +136,7 @@ pub(crate) fn hookless<'w>(base: &MobWorld<'w>) -> impl Fn() -> MobWorld<'w> + S
         asks_animal_tame: _,
         asks_living_destroy_block: _,
         asks_baby_spawn: _,
+        asks_is_ladder: _,
         who_lookup: _,
         foreign: _,
         border,
@@ -150,6 +152,7 @@ pub(crate) fn hookless<'w>(base: &MobWorld<'w>) -> impl Fn() -> MobWorld<'w> + S
         fluid_tables,
         attributes,
         movement,
+        climbing,
         collision,
         suffocation,
         data,
@@ -199,6 +202,9 @@ pub(crate) fn hookless<'w>(base: &MobWorld<'w>) -> impl Fn() -> MobWorld<'w> + S
         asks_animal_tame: false,
         asks_living_destroy_block: false,
         asks_baby_spawn: false,
+        // Parallel preparation stays disabled whenever any native mod is loaded
+        // (`mob_islands.rs`), so no `IsLadder` block hook can be registered here.
+        asks_is_ladder: false,
         who_lookup: None,
         foreign: None,
         border,
@@ -214,7 +220,8 @@ mod tests {
     #[test]
     #[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
     fn preparation_refreshes_climbing_and_nearest_after_a_move() {
-        let mut game = super::super::super::native_machines::tests::server_game();
+        let mut resources = None;
+        let mut game = super::super::super::native_machines::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
         for command in [

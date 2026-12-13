@@ -316,9 +316,9 @@ impl Game<'_> {
         let ctx = self.player_context(None);
         self.post_game_event("minecraft:entity_place", at, ctx);
         self.paintings.push(candidate);
-        self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
+        self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
         if !self.creative {
-            self.consume_held();
+            self.consume_held_for_transfer();
         }
         self.award_stat("used", &stack.item, 1);
         // HangingEntityItem.useOn returns SUCCESS: the hand swings.
@@ -331,6 +331,11 @@ impl Game<'_> {
         let reach: f64 = self.entity_reach;
         let mut best: Option<(usize, f64)> = None;
         for (i, p) in self.paintings.iter().enumerate() {
+            let mut canceled = false;
+            self.native_client_targeting("painting", p.id as i32, &mut canceled);
+            if canceled {
+                continue;
+            }
             let (lo, hi) = p.bounds();
             let (mut t0, mut t1) = (0.0f64, reach);
             let mut hit = true;
@@ -401,7 +406,7 @@ impl Game<'_> {
             (lo[1] + hi[1]) / 2.0,
             (lo[2] + hi[2]) / 2.0,
         ];
-        self.world.modified.insert((p.pos[0] >> 4, p.pos[2] >> 4));
+        self.world.mark_dirty((p.pos[0] >> 4, p.pos[2] >> 4));
         Some((p, at))
     }
     /// `Painting.dropItem`: the break sound, then the item unless drops are off
