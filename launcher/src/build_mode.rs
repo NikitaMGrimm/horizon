@@ -702,7 +702,18 @@ impl Launcher {
     fn building_card(&self, step: &str, pal: Pal, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let progress = self.native_progress;
-        let percent = percent(progress);
+        // While the build waits for its base's preparation, the card narrates that
+        // preparation — its step words and download share — instead of staying on the
+        // generic waiting words at zero.
+        let (step, percent) = match self.native_waiting() {
+            Some((label, fraction)) => (
+                label,
+                fraction
+                    .map(|f| (f.clamp(0., 1.) * 100.).round() as u32)
+                    .unwrap_or(0),
+            ),
+            None => (step.to_owned(), percent(progress)),
+        };
         let stage = progress.map(|p| p.stage);
         let pills = div()
             .flex()
@@ -798,7 +809,9 @@ impl Launcher {
                     .child(icons),
             )
             .child(bar)
-            .child(text_in(13., pal.muted).truncate().child(step.to_owned()))
+            .child(
+                ui::tabular(text_in(13., pal.muted).truncate().child(step)),
+            )
             .children(self.first_build.map(|bytes| {
                 text_in(13., pal.muted).child(trf(
                     "First time only: Horizon downloads a compiler ({size}) and the mod tools for this game. Later builds take seconds.",

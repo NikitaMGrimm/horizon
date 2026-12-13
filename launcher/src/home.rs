@@ -522,24 +522,12 @@ impl Launcher {
         let n = t.night;
         let now = backend::prepare_step();
         let download = download_progress();
-        let doing = match (download, now) {
-            (Some((done, total)), backend::PrepareStep::Files) => trf(
-                "Downloading Minecraft {version} from Mojang · {done} of {total} files",
-                &[
-                    ("version", version),
-                    ("done", &thousands(done as u64)),
-                    ("total", &thousands(total as u64)),
-                ],
-            ),
-            (Some((done, total)), _) => trf(
-                "Downloading from Mojang · {done} of {total} files",
-                &[
-                    ("done", &thousands(done as u64)),
-                    ("total", &thousands(total as u64)),
-                ],
-            ),
-            (None, _) => self.prepare_log.back().cloned().unwrap_or_default(),
-        };
+        let (doing, fraction) = prepare_doing(
+            version,
+            now,
+            download,
+            self.prepare_log.back().map(String::as_str),
+        );
         let left = left.map(|d| match d.as_secs().div_ceil(60) {
             0 | 1 => tr("about a minute left").to_string(),
             m => trf("about {n} min left", &[("n", &m.to_string())]),
@@ -581,13 +569,11 @@ impl Launcher {
             .flex_col()
             .gap(px(10.))
             .max_w(px(620.))
-            .child(div().flex().child(progress_bar(
-                download.map(|(done, total)| {
-                    let f = done as f32 / total as f32;
-                    (f, f)
-                }),
-                &t,
-            )))
+            .child(
+                div()
+                    .flex()
+                    .child(progress_bar(fraction.map(|f| (f, f)), &t)),
+            )
             .child(
                 div()
                     .flex()
@@ -654,6 +640,41 @@ pub(super) fn download_progress() -> Option<(usize, usize)> {
             getting_ready_preview().then_some((1754, 5160))
         }
     })
+}
+
+/// What a preparation under way is doing, and how far its download has got: the words and
+/// share Home's steps ([`Launcher::steps`]) and a build waiting for its base's preparation
+/// both show. `last` is the preparation log's newest line, shown while no download reports
+/// progress; the share is then `None`, as is the label before the first line.
+pub(super) fn prepare_doing(
+    version: &str,
+    step: backend::PrepareStep,
+    download: Option<(usize, usize)>,
+    last: Option<&str>,
+) -> (String, Option<f32>) {
+    match download {
+        Some((done, total)) => {
+            let label = match step {
+                backend::PrepareStep::Files => trf(
+                    "Downloading Minecraft {version} from Mojang · {done} of {total} files",
+                    &[
+                        ("version", version),
+                        ("done", &thousands(done as u64)),
+                        ("total", &thousands(total as u64)),
+                    ],
+                ),
+                _ => trf(
+                    "Downloading from Mojang · {done} of {total} files",
+                    &[
+                        ("done", &thousands(done as u64)),
+                        ("total", &thousands(total as u64)),
+                    ],
+                ),
+            };
+            (label, Some(done as f32 / total.max(1) as f32))
+        }
+        None => (last.unwrap_or_default().to_string(), None),
+    }
 }
 
 /// The time `total - done` files take at the pace of `done - from` in `spent`: none for the

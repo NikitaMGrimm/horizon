@@ -351,9 +351,12 @@ impl Launcher {
             }))
             .child(actions.relative())
             .children(
-                self.native_step
-                    .as_ref()
-                    .map(|step| quiet_note(step.clone(), &t).relative()),
+                // While the build waits for its preparation, the panel's note narrates that
+                // preparation too, as the build card does.
+                self.native_waiting()
+                    .map(|(label, _)| label)
+                    .or_else(|| self.native_step.clone())
+                    .map(|step| quiet_note(step, &t).relative()),
             )
             .child(body.flex_1().min_h_0().min_w_0().relative());
         Some(

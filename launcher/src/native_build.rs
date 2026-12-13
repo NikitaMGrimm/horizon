@@ -161,6 +161,30 @@ impl Launcher {
         self.native_progress = None;
     }
 
+    /// What a build waiting for its base's preparation shows instead of the generic words
+    /// [`Self::wait_for_prepare`] set: the preparation's own step words and download share,
+    /// derived as Home's steps derive them ([`home::prepare_doing`]), so the card narrates
+    /// the wait. `None` when no build waits, or the wait is for an install (or another
+    /// version's preparation): the card then keeps the build's own words, and once the
+    /// preparation ends [`Self::start_native_build`]'s steps take over again.
+    pub(super) fn native_waiting(&self) -> Option<(String, Option<f32>)> {
+        let waiting = self.native_prepare_first.as_ref()?;
+        let narrates = self.preparing
+            && self
+                .prepare_tag
+                .as_deref()
+                .is_some_and(|tag| backend::prepared_in(tag) == waiting.needs);
+        if !narrates {
+            return None;
+        }
+        Some(waiting_status(
+            &backend::game_version(&waiting.needs),
+            backend::prepare_step(),
+            home::download_progress(),
+            self.prepare_log.back().map(String::as_str),
+        ))
+    }
+
     /// Starts building `instance`'s native mods on `base`, on a thread; `Msg::Native` ends it.
     fn start_native_build(&mut self, instance: instances::Instance, base: String, back_up: bool) {
         // The mods this build is given: its failure is read against them, even if another
@@ -251,6 +275,24 @@ fn native_mods_to_build(home: &std::path::Path) -> Result<std::path::PathBuf, St
     Ok(folder)
 }
 
+/// The words and download share a build waiting for its base's preparation shows: the
+/// preparation's own ([`home::prepare_doing`]), or the generic waiting words before the
+/// preparation's first line or file.
+fn waiting_status(
+    version: &str,
+    step: backend::PrepareStep,
+    download: Option<(usize, usize)>,
+    last_line: Option<&str>,
+) -> (String, Option<f32>) {
+    let (label, fraction) = home::prepare_doing(version, step, download, last_line);
+    let label = if label.is_empty() {
+        tr("Getting ready…").to_string()
+    } else {
+        label
+    };
+    (label, fraction)
+}
+
 /// What a failed build says, and the mods that stopped it: a mod's own compile failure, or its
 /// build script or features the prebuilt game refuses, in plain words naming it, read against
 /// `built`, the mods the build was given (never the instance selected when it ends); any other
@@ -286,6 +328,45 @@ mod tests {
         let (text, failed) = failure_message(error.clone(), &["maps".to_string()]);
         assert_eq!(text, error);
         assert!(failed.is_empty());
+    }
+
+    #[test]
+    fn a_build_waiting_for_its_preparation_narrates_its_steps() {
+        use backend::PrepareStep::*;
+        // Before the preparation has said or downloaded anything: the generic waiting
+        // words, no share — the card's starting point, not its whole wait.
+        let (label, share) = waiting_status("26.3", Files, None, None);
+        assert_eq!(label, tr("Getting ready…"));
+        assert_eq!(share, None);
+
+        // Downloading the game files: the words name the version and the counts, and the
+        // share is the download's.
+        let (label, share) = waiting_status("26.3", Files, Some((1754, 5160)), None);
+        assert!(label.contains("26.3"), "{label}");
+        assert!(
+            label.contains("1,754") && label.contains("5,160"),
+            "{label}"
+        );
+        assert_eq!(share, Some(1754. / 5160.));
+
+        // The download advancing moves both words and share on.
+        let (later, share) = waiting_status("26.3", Files, Some((5160, 5160)), None);
+        assert_ne!(later, label);
+        assert_eq!(share, Some(1.));
+
+        // Past the file download the words drop the version's name but keep counting.
+        let (java, share) = waiting_status("26.3", Java, Some((10, 20)), None);
+        assert!(!java.contains("26.3"), "{java}");
+        assert!(java.contains("10") && java.contains("20"), "{java}");
+        assert_eq!(share, Some(0.5));
+
+        // Between downloads the preparation log's newest line speaks, and a newer line
+        // replaces it.
+        let (label, share) = waiting_status("26.3", Sounds, None, Some("first line"));
+        assert_eq!(label, "first line");
+        assert_eq!(share, None);
+        let (label, _) = waiting_status("26.3", Prepare, None, Some("second line"));
+        assert_eq!(label, "second line");
     }
 
     #[test]
