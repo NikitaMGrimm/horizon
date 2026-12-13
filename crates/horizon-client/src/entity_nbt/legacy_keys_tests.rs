@@ -28,13 +28,13 @@ fn round_trip(snbt: &str, id: &str, species: Species) -> Tag {
 
 fn gone(tag: &Tag, keys: &[&str]) {
     for key in keys {
-        assert!(tag.get(*key).is_none(), "{key} must not survive the save");
+        assert!(tag.get(key).is_none(), "{key} must not survive the save");
     }
 }
 
 fn kept(tag: &Tag, keys: &[&str]) {
     for key in keys {
-        assert!(tag.get(*key).is_some(), "{key} must survive the save");
+        assert!(tag.get(key).is_some(), "{key} must survive the save");
     }
 }
 
