@@ -506,12 +506,12 @@ mod tests {
 
     /// `SulfurCube.hurtServer`: a burning arrow and a burning thrown
     /// trident prime an explosive cube inside the hurt — the primed sound
-    /// is already queued when the hit lands, before the knockback's hit
-    /// sound is due — while a trident that is not on fire only knocks it.
+    /// already plays and the outbox is drained when the hit lands, before
+    /// the knockback's hit sound is due — while a trident that is not on
+    /// fire only knocks it.
     #[test]
     #[ignore = "daily"]
     fn burning_projectiles_prime_a_sulfur_cube_in_the_hurt() {
-        use horizon_client::mobs::MobEvent;
         use horizon_client::projectiles::{Hit, Projectile, ProjectileKind};
         use horizon_core::geometry::Vec3;
         crate::game::native_entity_refs::tests::with_game(|game| {
@@ -562,23 +562,21 @@ mod tests {
                 .unwrap();
                 let cube = &game.mobs[0];
                 assert_eq!(sulfur_cube::primed(cube), primes, "id={id} on_fire={on_fire}");
-                let primed_sounds = cube
-                    .outbox
+                assert!(
+                    cube.outbox.is_empty(),
+                    "id={id}: the hurt drains the cube's outbox: {:?}",
+                    cube.outbox
+                );
+                let heard = game.audio.capture.take().unwrap_or_default();
+                let primed_sounds = heard
                     .iter()
-                    .filter(|e| match e {
-                        MobEvent::Sound(sound, ..) | MobEvent::SourcedSound(sound, ..) => {
-                            *sound == "entity.tnt.primed"
-                        }
-                        _ => false,
-                    })
+                    .filter(|s| s.event == "minecraft:entity.tnt.primed")
                     .count();
                 assert_eq!(
                     primed_sounds,
                     usize::from(primes),
-                    "id={id}: priming sounds in the hurt, not after it: {:?}",
-                    cube.outbox
+                    "id={id}: priming sounds in the hurt, not after it: {heard:?}"
                 );
-                game.audio.capture = None;
             }
         });
     }
