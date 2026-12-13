@@ -444,8 +444,9 @@ impl<'a> Context<'a> {
 
     /// Returns a [`StmtContext`] taken with [`take_stmt_ctx`](Self::take_stmt_ctx)
     /// to the idle slot after a failed parse that never reached lowering.
-    pub(crate) fn restore_stmt_ctx(&mut self, stmt: StmtContext) {
+    pub(crate) fn restore_stmt_ctx(&mut self, mut stmt: StmtContext) {
         debug_assert!(self.stmt_ctx.is_none());
+        stmt.hir_exprs.clear();
         self.stmt_ctx = Some(stmt);
     }
 
@@ -1200,6 +1201,19 @@ impl<'a> Context<'a> {
                     let (constant, _) = var.constant.unwrap();
                     self.add_expression(Expression::Constant(constant), meta)?
                 }
+                // In a constant expression, a variable that is not a named
+                // constant (a local, a `const` parameter, a global) has no
+                // global-arena expression: `var.expr` lives in this
+                // context's arena, and leaking it into the global arena
+                // panics or silently reads another constant's value.
+                ExprPos::AccessBase { .. } if self.is_const => {
+                    return Err(Error {
+                        kind: ErrorKind::SemanticError(
+                            "Variable is not a constant expression".into(),
+                        ),
+                        meta,
+                    });
+                }
                 ExprPos::AccessBase { constant_index } => {
                     // If the index isn't constant all accesses backed by a constant base need
                     // to be done through a proxy local variable, since constants have a non
@@ -1239,18 +1253,25 @@ impl<'a> Context<'a> {
                 ExprPos::Rhs => {
                     if let Some((constant, _)) = self.is_const.then_some(var.constant).flatten() {
                         self.add_expression(Expression::Constant(constant), meta)?
-                    } else {
-                        // Check if this is an Override expression in const context
-                        if self.is_const {
-                            if let Expression::Override(o) = self.expressions[var.expr] {
-                                // Need to add the Override expression to the global arena
-                                self.add_expression(Expression::Override(o), meta)?
-                            } else {
-                                var.expr
-                            }
+                    } else if self.is_const {
+                        // Only an override has a global-arena presence in a
+                        // constant expression. Any other non-constant
+                        // variable (a local, a `const` parameter, a global)
+                        // lives in this context's arena: returning its
+                        // handle would leak it into the global arena.
+                        if let Expression::Override(o) = self.expressions[var.expr] {
+                            // Need to add the Override expression to the global arena
+                            self.add_expression(Expression::Override(o), meta)?
                         } else {
-                            var.expr
+                            return Err(Error {
+                                kind: ErrorKind::SemanticError(
+                                    "Variable is not a constant expression".into(),
+                                ),
+                                meta,
+                            });
                         }
+                    } else {
+                        var.expr
                     }
                 }
             },
