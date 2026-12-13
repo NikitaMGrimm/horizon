@@ -86,7 +86,10 @@ pub fn encode(p: (i32, i32, i32), e: &crate::containers::BlockEntity, block: &st
         BlockEntity::Lectern(l) => {
             if let Some(book) = &l.book {
                 entries.push(("Book", item_to_nbt(book)));
-                entries.push(("Page", Tag::Int(l.page)));
+                // `LecternBlockEntity.loadAdditional`/`setPage`: the page is
+                // `Mth.clamp(page, 0, pageCount - 1)` (so -1 for a pageless book).
+                let count = crate::menu::book_pages(book) as i32;
+                entries.push(("Page", Tag::Int(l.page.max(0).min(count - 1))));
             }
         }
         BlockEntity::Sculk(s) => entries.extend(s.to_nbt()),
