@@ -154,13 +154,108 @@ pub fn consent() -> Consent {
     Consent::load(&home())
 }
 
+/// The game's separate profile folders under `main`, sorted: imported packs
+/// (`ports/<slug>/home`), registry packs (`horizon-packs/<id>/home`) and launcher instances
+/// (`instances/<slug>/`, whose folder is itself the game home). A game played from one of
+/// these writes its telemetry outbox there, not in `main`'s. Missing, unreadable and linked
+/// folders are skipped, as is `main` itself.
+fn profile_homes(main: &Path) -> Vec<PathBuf> {
+    fn plain(dir: &Path) -> bool {
+        std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    }
+    fn children(main: &Path, sub: &str) -> Vec<PathBuf> {
+        let dir = main.join(sub);
+        if !plain(&dir) {
+            return Vec::new();
+        }
+        let mut out: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| plain(p))
+            .collect();
+        out.sort();
+        out
+    }
+    let mut homes: Vec<PathBuf> = children(main, "ports")
+        .into_iter()
+        .chain(children(main, "horizon-packs"))
+        .map(|work| work.join("home"))
+        .chain(children(main, "instances"))
+        .filter(|home| plain(home) && home != main)
+        .collect();
+    homes.sort();
+    homes.dedup();
+    homes
+}
+
+/// Moves what is waiting in the profile outboxes into `main`'s, under `main`'s consent, daily
+/// caps and file bounds ([`outbox::push`]): the profile copy goes once `main` has taken the
+/// item, and at once when `main`'s consent refuses its kind or the item can never be sent.
+/// An item over today's cap, or one that could not be written out, stays where it is for the
+/// next send.
+fn gather_profile_outboxes(main: &Path) {
+    let consent = Consent::load(main);
+    for profile in profile_homes(main) {
+        for (path, item) in outbox::pending(&profile) {
+            // Taken by main, refused by main's consent, or never sendable: the profile copy
+            // goes. Over today's cap or unwritten, `push` says so and the copy stays.
+            if item.validate().is_err()
+                || !consent.allows(item.kind())
+                || matches!(outbox::push(main, &item), Ok(true))
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// Drops waiting items of kinds `consent` refuses from every profile outbox, so turning a
+/// switch off leaves nothing behind in a profile folder (whose own saved answer may lag).
+fn retain_allowed_in_profiles(main: &Path, consent: &Consent) {
+    for profile in profile_homes(main) {
+        for (path, item) in outbox::pending(&profile) {
+            if !consent.allows(item.kind()) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// Clears every profile outbox, beside `main`'s own ("Delete my data").
+fn clear_profile_outboxes(main: &Path) {
+    for profile in profile_homes(main) {
+        let _ = outbox::clear(&profile);
+    }
+}
+
+/// How many items are waiting in `main`'s outbox and every profile's.
+fn waiting_in(main: &Path) -> usize {
+    outbox::pending(main).len()
+        + profile_homes(main)
+            .iter()
+            .map(|p| outbox::pending(p).len())
+            .sum::<usize>()
+}
+
+/// [`waiting_in`] for the game's home, as Settings shows it.
+pub fn waiting_count() -> usize {
+    waiting_in(&home())
+}
+
 /// Records the player's answer. Waiting items of kinds now off are deleted at once.
 pub fn answer(choices: Choices) -> Result<Consent, String> {
-    let home = home();
-    let mut consent = Consent::load(&home);
+    answer_in(&home(), choices)
+}
+
+/// [`answer`] for the game folder `main`.
+fn answer_in(main: &Path, choices: Choices) -> Result<Consent, String> {
+    let mut consent = Consent::load(main);
     consent.answer(choices);
-    consent.save(&home).map_err(|e| e.to_string())?;
-    outbox::retain_allowed(&home);
+    consent.save(main).map_err(|e| e.to_string())?;
+    outbox::retain_allowed(main);
+    retain_allowed_in_profiles(main, &consent);
     Ok(consent)
 }
 
@@ -168,6 +263,7 @@ pub fn answer(choices: Choices) -> Result<Consent, String> {
 /// waiting, one example of each kind, made on this machine.
 pub fn preview() -> (String, String) {
     let home = home();
+    gather_profile_outboxes(&home);
     let waiting = outbox::retain_allowed(&home).len();
     if waiting > 0 {
         let what = format!(
@@ -241,7 +337,7 @@ pub fn with_example_gpu(mut system: System) -> System {
 }
 
 /// "Delete my data": the server deletes everything sent under this install's ID, the waiting
-/// items go, and the install gets a new ID. If the server can't be reached, refuses (no valid
+/// items go (in the main home and every profile's), and the install gets a new ID. If the server can't be reached, refuses (no valid
 /// delete proof registered yet), or sending is turned off so it can't be asked, the ID is kept
 /// — and, unless sending is off, the waiting items too, so the next upload registers the proof
 /// and the deletion can be asked again.
@@ -275,10 +371,12 @@ fn delete_my_data_in(
     let remote = match endpoint {
         _ if consent.install_id.is_empty() => {
             outbox::clear(home).map_err(|e| e.to_string())?;
+            clear_profile_outboxes(home);
             "Nothing was ever sent from here."
         }
         None => {
             outbox::clear(home).map_err(|e| e.to_string())?;
+            clear_profile_outboxes(home);
             return Err(
                 "Sending is turned off here (HORIZON_TELEMETRY_URL=off), so the server \
                 can't be asked to delete what was sent. Nothing is waiting, and this install keeps \
@@ -310,6 +408,7 @@ fn delete_my_data_in(
                 }
             })?;
             outbox::clear(home).map_err(|e| e.to_string())?;
+            clear_profile_outboxes(home);
             "The server deleted everything sent from here."
         }
     };
@@ -469,8 +568,10 @@ pub fn label(kind: Kind) -> &'static str {
 
 /// Sends what is waiting, if there is a server and the player allows it.
 pub fn send() -> Flush {
+    let home = home();
+    gather_profile_outboxes(&home);
     match horizon_telemetry::endpoint() {
-        Some(url) => upload::flush(&home(), &url),
+        Some(url) => upload::flush(&home, &url),
         None => Flush::Nothing,
     }
 }
@@ -482,14 +583,19 @@ pub fn send_in_background() -> std::thread::JoinHandle<()> {
 
 /// The status as `telemetry status` and the MCP tool give it.
 pub fn status_json() -> serde_json::Value {
-    let consent = consent();
+    status_in(&home())
+}
+
+/// [`status_json`] for the game folder `main`.
+fn status_in(main: &Path) -> serde_json::Value {
+    let consent = Consent::load(main);
     serde_json::json!({
         "asked": !consent.needs_asking(),
         "consent_version": consent.version,
         "answered": consent.answered,
         "choices": consent.choices,
         "install_id": consent.install_id,
-        "waiting": outbox::pending(&home()).len(),
+        "waiting": waiting_in(main),
         "server": horizon_telemetry::endpoint(),
         "ping": PING,
     })
@@ -799,5 +905,167 @@ mod tests {
         assert_eq!(Consent::load(&home).install_id, id);
         assert_eq!(outbox::pending(&home).len(), 1, "still waiting to be sent");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// An empty main home of its own under the system's temporary folder.
+    fn temp_home(name: &str) -> PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("horizon-launcher-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        home
+    }
+
+    fn answer_all(home: &Path) {
+        let mut consent = Consent::load(home);
+        consent.answer(Choices::ALL);
+        consent.save(home).unwrap();
+    }
+
+    /// Keeps `item` in the profile at `main/<rel>` (as a game played from there would) and
+    /// returns that profile home.
+    fn seed_profile(main: &Path, rel: &str, item: &Item) -> PathBuf {
+        let profile = main.join(rel);
+        answer_all(&profile);
+        assert!(outbox::push(&profile, item).unwrap());
+        profile
+    }
+
+    fn crash() -> Item {
+        Item::new(Source::Game, "v1", Payload::Crash(Crash::default()))
+    }
+
+    #[test]
+    fn reports_waiting_in_profiles_count_as_waiting_and_move_to_the_main_outbox_on_send() {
+        let main = temp_home("profile-gather");
+        answer_all(&main);
+        let port = seed_profile(&main, "ports/small/home", &crash());
+        let instance = seed_profile(&main, "instances/quiet", &crash());
+        assert_eq!(status_in(&main)["waiting"], 2, "both profiles are waiting");
+        gather_profile_outboxes(&main);
+        assert!(outbox::pending(&port).is_empty(), "the port copy is gone");
+        assert!(
+            outbox::pending(&instance).is_empty(),
+            "the instance copy is gone"
+        );
+        assert_eq!(
+            outbox::pending(&main).len(),
+            2,
+            "both moved to the main outbox"
+        );
+        assert_eq!(status_in(&main)["waiting"], 2, "still waiting, now in main");
+        std::fs::remove_dir_all(&main).unwrap();
+    }
+
+    #[test]
+    fn a_profile_report_over_the_main_daily_cap_stays_in_its_profile() {
+        let main = temp_home("profile-cap");
+        answer_all(&main);
+        for _ in 0..Kind::Crash.daily_cap() {
+            assert!(outbox::push(&main, &crash()).unwrap());
+        }
+        let port = seed_profile(&main, "ports/small/home", &crash());
+        gather_profile_outboxes(&main);
+        assert_eq!(
+            outbox::pending(&port).len(),
+            1,
+            "over today's cap, it waits for a later send"
+        );
+        assert_eq!(
+            outbox::pending(&main).len(),
+            Kind::Crash.daily_cap() as usize
+        );
+        std::fs::remove_dir_all(&main).unwrap();
+    }
+
+    #[test]
+    fn gathering_drops_profile_reports_the_main_answer_refuses() {
+        let main = temp_home("profile-refused");
+        let mut consent = Consent::load(&main);
+        consent.answer(Choices::NONE);
+        consent.save(&main).unwrap();
+        let port = seed_profile(&main, "ports/small/home", &crash());
+        gather_profile_outboxes(&main);
+        assert!(outbox::pending(&port).is_empty(), "refused, so dropped");
+        assert!(outbox::pending(&main).is_empty(), "and never kept in main");
+        std::fs::remove_dir_all(&main).unwrap();
+    }
+
+    #[test]
+    fn turning_a_kind_off_also_drops_it_from_profile_outboxes() {
+        let main = temp_home("profile-answer");
+        answer_all(&main);
+        let port = seed_profile(&main, "ports/small/home", &crash());
+        let bug = Item::new(
+            Source::Launcher,
+            "0.1.5",
+            Payload::Bug(Bug {
+                text: "a bug".into(),
+                ..Bug::default()
+            }),
+        );
+        assert!(outbox::push(&port, &bug).unwrap());
+        answer_in(
+            &main,
+            Choices {
+                crashes: true,
+                ..Choices::NONE
+            },
+        )
+        .unwrap();
+        let waiting: Vec<Kind> = outbox::pending(&port)
+            .iter()
+            .map(|(_, i)| i.kind())
+            .collect();
+        assert_eq!(
+            waiting,
+            [Kind::Crash],
+            "the bug report went, the crash stayed"
+        );
+        std::fs::remove_dir_all(&main).unwrap();
+    }
+
+    #[test]
+    fn deleting_my_data_clears_profile_outboxes_only_when_the_deletion_happens() {
+        let main = temp_home("profile-delete");
+        answer_all(&main);
+        assert!(outbox::push(&main, &crash()).unwrap());
+        let port = seed_profile(&main, "ports/small/home", &crash());
+        let refused = delete_my_data_in(&main, Some("https://example.org".into()), |_, _, _| {
+            Err(
+                "the server refused this deletion (403): no valid delete secret is registered"
+                    .into(),
+            )
+        })
+        .unwrap_err();
+        assert!(refused.contains("refused"), "{refused}");
+        assert_eq!(
+            outbox::pending(&port).len(),
+            1,
+            "a refused deletion keeps waiting items"
+        );
+        let said =
+            delete_my_data_in(&main, Some("https://example.org".into()), |_, _, _| Ok(())).unwrap();
+        assert!(said.contains("deleted everything"), "{said}");
+        assert!(
+            outbox::pending(&port).is_empty(),
+            "the profile copy went too"
+        );
+        assert!(outbox::pending(&main).is_empty());
+        std::fs::remove_dir_all(&main).unwrap();
+    }
+
+    #[test]
+    fn deleting_with_sending_off_also_clears_profile_outboxes() {
+        let main = temp_home("profile-delete-off");
+        answer_all(&main);
+        let port = seed_profile(&main, "ports/small/home", &crash());
+        let off =
+            delete_my_data_in(&main, None, |_, _, _| panic!("the server isn't asked")).unwrap_err();
+        assert!(off.contains("HORIZON_TELEMETRY_URL=off"), "{off}");
+        assert!(
+            outbox::pending(&port).is_empty(),
+            "nothing is left waiting anywhere"
+        );
+        std::fs::remove_dir_all(&main).unwrap();
     }
 }
