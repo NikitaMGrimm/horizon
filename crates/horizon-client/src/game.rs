@@ -11382,14 +11382,20 @@ impl Game<'_> {
                         self.native_frame_end()?;
                     }
                     // Time since the last presented frame, for the counters timed below:
-                    // a pass the swapchain turned away (`rendered == false`) leaves
-                    // `last_presented` alone, so its time folds into this frame instead of
-                    // resetting the interval. Exported frames keep their synthetic step.
+                    // a pass that presented nothing (`rendered == false`) leaves the
+                    // clock alone, so short swapchain refusals fold into the next shown
+                    // frame instead of resetting its interval. After a `Suspended` or
+                    // `Occluded` refusal (minimized or covered window), `on_presented`
+                    // reports `None` for the first restored frame, so the whole gap is
+                    // never recorded as one huge frame time; exported frames keep their
+                    // synthetic step.
                     let presented_elapsed = if rendered {
-                        let since_presented = self.last_presented.presented(now);
-                        if exporting { elapsed } else { since_presented }
+                        self.last_presented
+                            .on_presented(now, exporting.then_some(elapsed))
                     } else {
-                        elapsed
+                        let refused = self.renderer.as_ref().and_then(|r| r.not_drawn());
+                        self.last_presented.on_skipped(refused);
+                        None
                     };
                     // The frame's spans, taken every frame they are recorded so they never
                     // pile up: the slow-frame line's.
@@ -11405,38 +11411,45 @@ impl Game<'_> {
                         if rendered {
                             let ms = |d: Duration| d.as_secs_f32() * 1000.0;
                             perf_times = Some((ms(cpu), r.gpu_times.last().copied()));
-                            self.frame_graph.record(
-                                ms(presented_elapsed),
-                                ms(cpu),
-                                r.gpu_times.last().copied(),
-                                ms(r.last_wait),
-                            );
+                            if let Some(presented) = presented_elapsed {
+                                self.frame_graph.record(
+                                    ms(presented),
+                                    ms(cpu),
+                                    r.gpu_times.last().copied(),
+                                    ms(r.last_wait),
+                                );
+                            }
                             if let Some(&gpu) = r.gpu_times.last() {
                                 self.gpu_utilization =
                                     f64::from(gpu) * 100.0 / f64::from(ms(cpu).max(0.001));
                             }
                             let settled =
                                 self.screen == Screen::Playing && !self.streaming.terrain_loading();
-                            if !exporting {
+                            if !exporting && let Some(presented) = presented_elapsed {
                                 frame_autotune::observe(
                                     &self.settings.horizon,
                                     settled,
                                     (&mut self.gpu_culling_auto, &mut self.dynamic_resolution),
                                     &mut self.frame_graph,
                                     r,
-                                    (ms(cpu), ms(presented_elapsed)),
+                                    (ms(cpu), ms(presented)),
                                 );
                             }
-                            self.frame_stats.record_cpu(ms(cpu));
-                            let render = r.last_encode;
-                            self.frame_stats.record_phases([
-                                ms(updated - now),
-                                ms(ticked - updated),
-                                ms(ticked.elapsed().saturating_sub(r.last_wait + render)),
-                                ms(render),
-                            ]);
-                            self.frame_stats
-                                .record_block_entities(r.static_block_entity_frame_stats());
+                            // The frame's CPU, phase and block-entity series align with its
+                            // frame time below, so they are recorded with it — all skipped
+                            // together for the first frame after a Suspended/Occluded gap.
+                            if presented_elapsed.is_some() {
+                                self.frame_stats.record_cpu(ms(cpu));
+                                let render = r.last_encode;
+                                self.frame_stats.record_phases([
+                                    ms(updated - now),
+                                    ms(ticked - updated),
+                                    ms(ticked.elapsed().saturating_sub(r.last_wait + render)),
+                                    ms(render),
+                                ]);
+                                self.frame_stats
+                                    .record_block_entities(r.static_block_entity_frame_stats());
+                            }
                         }
                         self.frame_stats.record_gpu(&r.gpu_times);
                         r.gpu_times.clear();
@@ -11506,22 +11519,25 @@ impl Game<'_> {
                         log::warn!("Horizon: couldn't save the world icon: {error}");
                     }
                     if rendered {
-                        self.frame_stats
-                            .record(presented_elapsed.as_secs_f32() * 1000.0);
-                        if let Some((cpu, gpu)) = perf_times {
-                            self.record_perf_frame(
-                                presented_elapsed.as_secs_f32() * 1000.0,
-                                cpu,
-                                gpu,
-                                &frame_spans,
-                            );
+                        if let Some(presented) = presented_elapsed {
+                            self.frame_stats.record(presented.as_secs_f32() * 1000.0);
+                            if let Some((cpu, gpu)) = perf_times {
+                                self.record_perf_frame(
+                                    presented.as_secs_f32() * 1000.0,
+                                    cpu,
+                                    gpu,
+                                    &frame_spans,
+                                );
+                            }
                         }
                         if horizon_threads::alloc_count::ON {
                             self.record_frame_allocs();
                         }
-                        self.debug_charts
-                            .frame_times
-                            .log(presented_elapsed.as_nanos() as i64);
+                        if let Some(presented) = presented_elapsed {
+                            self.debug_charts
+                                .frame_times
+                                .log(presented.as_nanos() as i64);
+                        }
                         if self.frames == 0 {
                             // The launcher times Play to this line (launcher/src/perf.rs).
                             log::info!(
@@ -11536,8 +11552,10 @@ impl Game<'_> {
                             && self.screen == Screen::Playing
                             && self.player.is_some()
                         {
-                            self.perf
-                                .frame(presented_elapsed.as_secs_f32() * 1000.0, &frame_spans);
+                            if let Some(presented) = presented_elapsed {
+                                self.perf
+                                    .frame(presented.as_secs_f32() * 1000.0, &frame_spans);
+                            }
                             if startup::filling() {
                                 let mut fill: Vec<(&'static str, usize)> =
                                     self.streaming.stages().to_vec();
