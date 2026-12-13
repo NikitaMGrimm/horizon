@@ -5195,7 +5195,7 @@ impl Game<'_> {
             horizon_client::join_seq::RestoreOrder::SpawnsFirst,
         );
         section_steps::finish(self, section_steps);
-        for p in &burned {
+        for mut p in burned {
             // `ShulkerBullet.hurtServer`: the hurt sound and crit burst, then
             // `destroy` (its entity_damage game event) as the bullet goes.
             let at = [p.position.x, p.position.y, p.position.z];
@@ -5207,7 +5207,15 @@ impl Game<'_> {
                     .send_particles(&options, at, [0.2, 0.2, 0.2], 0.0, 15);
                 self.lan_level_particles(&options, at, [0.2, 0.2, 0.2], 0.0, 15, None);
             }
-            self.shulker_bullet_destroyed(p);
+            self.shulker_bullet_destroyed(&p);
+            if p.take_lava_destroyed() {
+                // `Entity.lavaHurt` after the hurt took: the generic burn,
+                // pitched off the bullet's own random — one draw from a
+                // bullet nothing draws from again.
+                let pitch = 2.0 + p.entity_random().next_float() * 0.4;
+                self.audio
+                    .play("minecraft:entity.generic.burn", Some(at), 0.4, pitch);
+            }
         }
         for (p, hit) in hits {
             let Some((p, hit)) = self.broken_vehicle_retick(p, hit, &mut vehicle_winds) else {
