@@ -56,7 +56,17 @@ fn an_unbound_vex_save_writes_no_bound_or_life_key() {
         "minecraft:vex",
         Species::Vex,
     );
-    gone(&saved, &["BoundX", "BoundY", "BoundZ", "LifeTicks", "bound_pos", "life_ticks"]);
+    gone(
+        &saved,
+        &[
+            "BoundX",
+            "BoundY",
+            "BoundZ",
+            "LifeTicks",
+            "bound_pos",
+            "life_ticks",
+        ],
+    );
 }
 
 #[test]
@@ -136,7 +146,10 @@ fn an_angered_wolf_save_drops_the_legacy_anger_keys() {
     gone(&saved, &["AngerTime", "AngryAt"]);
     kept(&saved, &["anger_end_time", "angry_at"]);
     assert_eq!(number(saved.get("anger_end_time")), Some(3000));
-    assert_eq!(crate::save::uuid_from_tag(saved.get("angry_at")), Some(player));
+    assert_eq!(
+        crate::save::uuid_from_tag(saved.get("angry_at")),
+        Some(player)
+    );
 }
 
 #[test]
@@ -159,7 +172,15 @@ fn a_turtle_save_drops_its_legacy_home_and_egg_keys() {
     );
     gone(
         &saved,
-        &["HasEgg", "HomePosX", "HomePosY", "HomePosZ", "TravelPosX", "TravelPosY", "TravelPosZ"],
+        &[
+            "HasEgg",
+            "HomePosX",
+            "HomePosY",
+            "HomePosZ",
+            "TravelPosX",
+            "TravelPosY",
+            "TravelPosZ",
+        ],
     );
     kept(&saved, &["has_egg", "home_pos"]);
 }
