@@ -1908,13 +1908,22 @@ mod tests {
         // Set next_slot right before promotion so promoted slot IDs wrap across u32::MAX -> 0 -> 1.
         b.next_slot = u32::MAX;
         let initial = b.awake_tickers(|_| 1);
-        assert_eq!(initial[0], (p0, u32::MAX, 0));
-        assert_eq!(initial[1], (p1, 0, 1));
-        assert_eq!(initial[2], (p2, 1, 2));
+        assert_eq!(initial[0].0, p0);
+        assert_eq!(initial[0].1, u32::MAX);
+        assert_eq!(initial[1].0, p1);
+        assert_eq!(initial[1].1, 0);
+        assert_eq!(initial[2].0, p2);
+        assert_eq!(initial[2].1, 1);
+        // Orders come from the shared `ticker_seq`, so only their relative
+        // order (insertion order, never the wrapped slot ids) is pinned.
+        assert!(initial[0].2 < initial[1].2 && initial[1].2 < initial[2].2);
 
         b.sleep(p2);
         let before_wake = b.awake_tickers(|_| 1);
-        assert_eq!(before_wake.as_slice(), [(p0, u32::MAX, 0), (p1, 0, 1)]);
+        assert_eq!(
+            before_wake.as_slice(),
+            [(p0, u32::MAX, initial[0].2), (p1, 0, initial[1].2)]
+        );
         let prev_order = before_wake[0].2;
 
         // Waking p2 (slot 1 < prev slot u32::MAX) must still resume after p0 via insertion order.

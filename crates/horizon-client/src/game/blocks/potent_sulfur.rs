@@ -486,8 +486,10 @@ impl Game<'_> {
     }
 
     /// `PotentSulfurBlockEntity.LAUNCH_ENTITY_TICKER` on the client: the local
-    /// player in the column, unless spectating, flying or riding.
-    fn launch_local_player_ticker(&mut self, pos: Pos) {
+    /// player in the column, unless spectating, flying or riding. Run among
+    /// the moving pistons by `launch_geyser` when the push already ran there
+    /// this tick (stamped in `geyser_early_launches`); otherwise here.
+    pub(super) fn launch_local_player_ticker(&mut self, pos: Pos) {
         let Some(source) = self.potent_sulfur_source(pos) else {
             return;
         };
@@ -555,6 +557,13 @@ impl Game<'_> {
             return;
         };
         let time = self.world.game_time;
+        // The player's push already ran among the moving pistons this tick
+        // (`launch_geyser`, stamped): the plume and sound still tick here,
+        // the push does not run again after the piston pushes.
+        let launched_early = self
+            .geyser_early_launches
+            .iter()
+            .any(|&(t, at)| t.0 == pos && at == time);
         // PotentSulfurBlockEntity.setLevel.
         let eruption_tick = match self.world.block_entities.get_mut(&pos) {
             Some(BlockEntity::PotentSulfur(sulfur)) => {
@@ -593,7 +602,9 @@ impl Game<'_> {
                         self.audio.play_unshared(sound, Some(at), 1.0, 1.0);
                     }
                 }
-                self.launch_local_player_ticker(pos);
+                if !launched_early {
+                    self.launch_local_player_ticker(pos);
+                }
             }
         }
     }

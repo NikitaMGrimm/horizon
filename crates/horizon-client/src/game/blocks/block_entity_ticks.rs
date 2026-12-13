@@ -8,9 +8,10 @@ use super::Game;
 use crate::game::published_loops::{Attributed, LoopFlow, LoopMod};
 use horizon_client::{
     Result,
-    block_entities::{Pos, TickerRegistration, Ticking},
+    block_entities::{Pos, Ticking},
     block_entity_anim::Ticker,
     containers::{BlockEntity, FurnaceKind, HOPPER_SLOTS},
+    fast_hash::FxHashSet,
     furnace::{Cooked, FurnaceCooking},
 };
 use horizon_core::position::BlockPos;
@@ -307,16 +308,20 @@ impl Game<'_> {
     /// The geysers whose ticker pushes entities this tick
     /// (`PotentSulfurBlockEntity.LAUNCH_ENTITY_TICKER`: erupting or
     /// continuous), in ticker join order, each with when its ticker joined
-    /// the list (`BlockEntities::ticker_order`, taken when its slot was
-    /// requested). `tick_moving_pistons` runs them between the moving
-    /// pistons by that number, as `Level.tickBlockEntities` runs its one
-    /// list in join order: a geyser requested before a piston started
-    /// pushes before it, one requested after it pushes after it.
+    /// the list (taken when its slot was requested, carried by
+    /// `awake_block_entity_tickers`). `tick_moving_pistons` runs them
+    /// between the moving pistons by that number, as
+    /// `Level.tickBlockEntities` runs its one list in join order: a geyser
+    /// requested before a piston started pushes before it, one requested
+    /// after it pushes after it.
     ///
     /// With no potent sulfur block entity there is nothing to promote or
-    /// scan: the common tick pays one empty-set look.
+    /// scan: the common tick pays one empty-set look. Otherwise the awake
+    /// ticker list is walked once, taking each geyser's join number from
+    /// the list itself: a sleeping geyser is absent from it, and
+    /// `launch_geyser` would skip it asleep anyway.
     pub(super) fn geyser_launchers(&mut self) -> Vec<((Pos, u32), u64)> {
-        let pots: Vec<Pos> = self
+        let pots: FxHashSet<Pos> = self
             .world
             .block_entities
             .listed(horizon_client::block_entities::Listed::PotentSulfur)
@@ -329,20 +334,13 @@ impl Game<'_> {
         // Promotion is the start of `Level.tickBlockEntities`, here at the
         // start of its moving-piston part: pending slots join with the join
         // number of their request, freed ones leave.
-        let _ = self.world.awake_block_entity_tickers();
-        let mut launchers = Vec::new();
-        for pos in pots {
-            if !self.launches(pos) {
-                continue;
-            }
-            let TickerRegistration::Live(slot) = self.world.block_entities.ticker_registration(&pos)
-            else {
-                continue;
-            };
-            if let Some(joined) = self.world.block_entities.ticker_order((pos, slot)) {
-                launchers.push(((pos, slot), joined));
-            }
-        }
+        let awake = self.world.awake_block_entity_tickers();
+        let mut launchers: Vec<((Pos, u32), u64)> = awake
+            .iter()
+            .copied()
+            .filter(|(pos, _, _)| pots.contains(pos) && self.launches(*pos))
+            .map(|(pos, slot, order)| ((pos, slot), order))
+            .collect();
         launchers.sort_by_key(|&(_, joined)| joined);
         launchers
     }
@@ -351,7 +349,11 @@ impl Game<'_> {
     /// pass removed it (`TickingBlockEntity.isRemoved`), put it to sleep, or
     /// it stands where block entities do not tick. A push that ran is
     /// recorded, so the geyser's own block entity tick later in the pass
-    /// does not launch it again.
+    /// does not launch it again. The local player's push is the client half
+    /// of the same ticker: where `tick_block_entities` runs it (the client
+    /// role, as in a singleplayer window simulating its world), it runs
+    /// here under the same stamp, between the pistons, instead of after
+    /// every piston push in `client_tick_potent_sulfur`.
     pub(super) fn launch_geyser(&mut self, slot: (Pos, u32)) {
         let pos = slot.0;
         if self.world.block_entities.is_asleep(&pos)
@@ -364,6 +366,9 @@ impl Game<'_> {
         }
         self.geyser_early_launches.push((slot, self.world.game_time));
         self.launch_potent_sulfur(pos);
+        if self.options.execution_role.is_client() {
+            self.launch_local_player_ticker(pos);
+        }
     }
 
     /// The published loop `block_entities.tick` (`published_loops.rs`): with no
