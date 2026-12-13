@@ -1385,6 +1385,61 @@ mod tests {
         });
     }
 
+    /// Vanilla compares the window id with the current menu before
+    /// `stillValid`: a window-0 click sent behind a table that validation
+    /// closes (its block is gone) still changes nothing, even though window 0
+    /// is the current menu by the time the click would run.
+    #[test]
+    #[ignore = "daily"]
+    fn an_inventory_click_behind_a_broken_table_changes_nothing() {
+        use horizon_client::chunk::Chunk;
+        use horizon_client::items::ItemStack;
+        use horizon_protocol::packets::play::{ContainerClick, Serverbound};
+        use std::sync::Arc;
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let registry = &game.pack.assets.registry;
+            let (table, air) = (
+                registry.default_state("minecraft:crafting_table").unwrap(),
+                registry.default_state("minecraft:air").unwrap(),
+            );
+            game.world.set(1, 64, 1, table).unwrap();
+            let stone = ItemStack::new("minecraft:stone", 8);
+            game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+                guest.inventory[0] = Some(stone.clone());
+            });
+            game.lan_open_crafting(12, [1, 64, 1]);
+            assert!(game.guest_menu_still_valid(12), "the table is in reach");
+            game.world.set(1, 64, 1, air).unwrap();
+            // A pickup of the first hotbar slot (inventory menu slot 36).
+            game.lan_guest_packet(
+                12,
+                Serverbound::ContainerClick(ContainerClick {
+                    container: 0,
+                    state: 0,
+                    slot: 36,
+                    button: 0,
+                    input: 0,
+                    changed: Vec::new(),
+                    carried: None,
+                }),
+            );
+            let host = game.lan.as_ref().unwrap();
+            assert!(
+                host.menus
+                    .get(&12)
+                    .is_none_or(|m| m.crafting.table.is_none()),
+                "validation closed the broken table"
+            );
+            let guest = &host.hub.guests[0];
+            assert_eq!(guest.inventory[0], Some(stone));
+            assert_eq!(guest.carried, None);
+            assert!(guest.craft_grid.iter().all(Option::is_none));
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn block_menu_handle_and_use_each_count_the_guest_once() {
