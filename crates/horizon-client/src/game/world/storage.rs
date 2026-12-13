@@ -3,14 +3,14 @@
 //! player's `PlayerEnderChestContainer`, saved as `EnderItems`).
 use super::Game;
 use horizon_client::{
-    containers::{BlockEntity, ChestHalf, is_chest_block},
+    containers::{BlockEntity, ChestHalf, is_chest_block, is_shulker_block},
     items::ItemStack,
     text::Text,
 };
 use horizon_core::random::RandomSource;
 
 pub(super) fn is_shulker_box(name: &str) -> bool {
-    name.ends_with("shulker_box")
+    is_shulker_block(name)
 }
 /// The custom statistic a container block's `useWithoutItem` awards when it
 /// opens: `ChestBlock.getOpenChestStat` is `Stats.OPEN_CHEST` for every chest
