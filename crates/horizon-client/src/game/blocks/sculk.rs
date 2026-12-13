@@ -147,6 +147,12 @@ pub(super) struct SculkState {
     /// read from: see `listener_slots`.
     listeners: Vec<u32>,
     listeners_of: Option<ListStamp>,
+    /// Whether `steps`, `damaged`, `mounts` and `vehicle_steps` were primed
+    /// for the current stretch with a listener present (see
+    /// `sculk_prime_entity_trackers`). An idle tick drops them all, so the
+    /// first active tick primes instead of replaying what happened while
+    /// nothing could hear it.
+    trackers_primed: bool,
 }
 
 /// How far from a warden's or an allay's feet an event may be heard: their
@@ -227,6 +233,11 @@ impl SculkState {
         std::mem::swap(&mut self.index, &mut other.index);
         std::mem::swap(&mut self.known, &mut other.known);
         std::mem::swap(&mut self.vehicle_steps, &mut other.vehicle_steps);
+        // `steps`/`damaged`/`mounts` stay with this state across levels, so
+        // neither level's priming may be trusted after a swap: the next
+        // active tick in either primes from its own entities.
+        self.trackers_primed = false;
+        other.trackers_primed = false;
     }
 }
 /// An insertion-ordered set of block positions (`Level.blockEntityTickers`
@@ -1220,10 +1231,205 @@ impl Game<'_> {
         self.sculk.tracker.tick();
         self.tick_darkness_blend();
         laps.lap("sculk_wardens");
+        // Idle fast path (#14221): with no sculk block listener loaded, no
+        // warden or allay to hear a vibration and no mod subscribed to
+        // game events, the step/entity-event passes over every mob can
+        // only track counters nobody observes. The tracker and darkness
+        // above still tick (they are the player's own state, and a saved
+        // warning must decay on schedule). Becoming active again primes
+        // the trackers from the entities' own movement counters, so
+        // nothing from the idle stretch replays.
+        if self.sculk_no_listeners() {
+            self.sculk_idle_entity_tick();
+            laps.lap("sculk_step_on");
+            laps.lap("sculk_entity_events");
+            return;
+        }
+        if !self.sculk.trackers_primed {
+            self.sculk_prime_entity_trackers();
+            self.sculk.trackers_primed = true;
+        }
         self.sculk_step_on();
         laps.lap("sculk_step_on");
         self.tick_entity_events();
         laps.lap("sculk_entity_events");
+    }
+    /// Whether nothing in this level can hear a game event this tick: no
+    /// sculk sensor, shrieker or catalyst in the index, no warden or allay
+    /// among the mobs, and no mod subscribed to `VanillaGameEvent` (which
+    /// hears every event before the vanilla listeners). A remote copy
+    /// keeps its tracking, as its events are not posted from here.
+    fn sculk_no_listeners(&mut self) -> bool {
+        if self.remote.is_some()
+            || !self.sculk.index.set.is_empty()
+            || mod_api::__private::listened(mod_api::HookId::VanillaGameEvent)
+        {
+            return false;
+        }
+        !self
+            .mobs
+            .iter()
+            .any(|m| matches!(m.species(), Species::Warden | Species::Allay))
+    }
+    /// The idle tick: redstone ore still lights under whoever stands on it
+    /// (vanilla `stepOn` needs no listener), the player's health baseline
+    /// follows, and every tracker is dropped so the maps cannot grow unbounded
+    /// and nothing stale (steps crossed, hits taken, mounts changed) replays
+    /// when a listener arrives.
+    fn sculk_idle_entity_tick(&mut self) {
+        let player = self.player.as_ref().map(|p| {
+            (
+                [p.position.x, p.position.y, p.position.z],
+                p.ground.on_ground,
+                p.health.health(),
+            )
+        });
+        if let Some((at, on_ground, health)) = player {
+            if on_ground && !self.spectator() {
+                let crouch = self.keys.held(Action::Sneak);
+                self.step_on_redstone_ore(at, crouch, true);
+            }
+            self.sculk.last_health = Some(health);
+        }
+        self.sculk.steps.clear();
+        self.sculk.damaged.clear();
+        self.sculk.mounts.clear();
+        self.sculk.vehicle_steps.clear();
+        self.sculk.falling_items.clear();
+        self.sculk.trackers_primed = false;
+        let ticking = self.entity_ticking_area();
+        for i in 0..self.mobs.len() {
+            let (id, at, on_ground, alive) = {
+                let m = &self.mobs[i];
+                (
+                    m.id,
+                    [m.position.x, m.position.y, m.position.z],
+                    m.on_ground,
+                    m.alive(),
+                )
+            };
+            if alive
+                && on_ground
+                && (ticking(at[0].floor() as i32, at[2].floor() as i32)
+                    || self.creatures.ticked.contains(&id))
+            {
+                self.step_on_redstone_ore(at, false, false);
+            }
+        }
+        for i in 0..self.dropped.len() {
+            let (at, on_ground) = {
+                let d = &self.dropped[i];
+                (
+                    [d.position.x, d.position.y, d.position.z],
+                    d.on_ground,
+                )
+            };
+            if on_ground && ticking(at[0].floor() as i32, at[2].floor() as i32) {
+                self.step_on_redstone_ore(at, false, false);
+            }
+        }
+    }
+    /// Prime the trackers for the first tick with a listener, from the
+    /// counters the entities keep themselves: a mob's and the player's
+    /// `moveDist`/`nextStep` (already advanced by their own movement
+    /// emission while idle), the hits each mob already took, and the
+    /// rides already in place. Vehicles keep no counters of their own, so
+    /// theirs start at where they stand. Nothing is posted.
+    fn sculk_prime_entity_trackers(&mut self) {
+        self.sculk.steps.clear();
+        self.sculk.damaged.clear();
+        self.sculk.mounts.clear();
+        self.sculk.vehicle_steps.clear();
+        self.sculk.falling_items.clear();
+        let player = self.player.as_ref().map(|p| {
+            (
+                [p.position.x, p.position.y, p.position.z],
+                p.ground.on_ground,
+                p.health.health(),
+                p.steps.movement,
+                p.steps.next_step,
+            )
+        });
+        if let Some((at, on_ground, health, move_dist, next_step)) = player {
+            let in_water = self.in_water_at(at);
+            self.sculk.last_health = Some(health);
+            self.sculk.steps.insert(
+                Who::Player,
+                Steps {
+                    move_dist,
+                    next_step,
+                    last: at,
+                    on_ground,
+                    in_water,
+                },
+            );
+            if let Some(vehicle) = self.riding
+                && let Some(at) = self.vehicle_position(vehicle)
+            {
+                self.sculk.mounts.insert(Who::Player, (vehicle, at));
+            }
+        }
+        for i in 0..self.mobs.len() {
+            let (id, at, on_ground, in_water, move_dist, next_step, damaged, mount, alive) = {
+                let m = &self.mobs[i];
+                (
+                    m.id,
+                    [m.position.x, m.position.y, m.position.z],
+                    m.on_ground,
+                    m.fluids.in_water,
+                    m.ai.steps.move_dist,
+                    m.ai.steps.next_step,
+                    m.combat.damage_count(),
+                    m.extra.mount,
+                    m.alive(),
+                )
+            };
+            if !alive {
+                continue;
+            }
+            self.sculk.steps.insert(
+                Who::Mob(id),
+                Steps {
+                    move_dist,
+                    next_step,
+                    last: at,
+                    on_ground,
+                    in_water,
+                },
+            );
+            self.sculk.damaged.insert(id, damaged);
+            if let Some(vehicle) = mount
+                && let Some(at) = self.vehicle_position(vehicle)
+            {
+                self.sculk.mounts.insert(Who::Mob(id), (vehicle, at));
+            }
+        }
+        for i in 0..self.carts.len() {
+            let c = &self.carts[i];
+            self.sculk.vehicle_steps.insert(
+                c.id,
+                Steps {
+                    move_dist: 0.0,
+                    next_step: 1.0,
+                    last: [c.position.x, c.position.y, c.position.z],
+                    on_ground: c.on_ground,
+                    in_water: c.in_water,
+                },
+            );
+        }
+        for i in 0..self.boats.len() {
+            let b = &self.boats[i];
+            self.sculk.vehicle_steps.insert(
+                b.id,
+                Steps {
+                    move_dist: 0.0,
+                    next_step: 1.0,
+                    last: [b.position.x, b.position.y, b.position.z],
+                    on_ground: b.on_ground,
+                    in_water: b.in_liquid(),
+                },
+            );
+        }
     }
     /// The block entity phase for sculk: vibration tickers and catalysts, in
     /// the order the block entities were added (`Level.tickBlockEntities`).
@@ -3365,6 +3571,148 @@ mod tests {
                 .unwrap();
             assert_eq!(info.event, "minecraft:step");
             assert_eq!(info.source, Some(Who::Player.into()));
+        });
+    }
+
+    /// #14221: with no sculk listener anywhere, the entity tick drops
+    /// every tracker (nothing grows, nothing replays) while the warden
+    /// tracker still ticks; placing a sensor primes the trackers from the
+    /// entities' own counters, so the next step lands exactly where
+    /// vanilla's `moveDist`/`nextStep` put it, and standing on the sensor
+    /// is heard at once.
+    #[test]
+    #[ignore = "daily"]
+    fn idle_sculk_tick_drops_trackers_and_a_placed_sensor_primes_steps() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use horizon_client::{chunk::Chunk, mobs::Mob, motion::PlayerMotion};
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.sculk_prepare();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let mut player = PlayerMotion::new(game.motion, Vec3::new(1.5, 65.0, 1.5)).unwrap();
+            player.ground.on_ground = true;
+            game.player = Some(player);
+            let pig_kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mut pig = Mob::new(1, pig_kind, Vec3::new(2.5, 65.0, 2.5), 0.0);
+            pig.on_ground = true;
+            // The pig's own movement emission advanced its counters while
+            // it walked (as its tick does), just short of a step.
+            pig.ai.steps.move_dist = 0.9;
+            pig.ai.steps.next_step = 1.0;
+            game.mobs.push(pig);
+            // Stale tracker entries from an earlier stretch with a listener.
+            game.sculk.steps.insert(
+                Who::Mob(1),
+                Steps {
+                    move_dist: 41.0,
+                    next_step: 42.0,
+                    last: [0.0, 0.0, 0.0],
+                    on_ground: false,
+                    in_water: false,
+                },
+            );
+            game.sculk.damaged.insert(1, 7);
+            game.sculk.mounts.insert(Who::Mob(1), (99, [0.0, 0.0, 0.0]));
+            game.sculk.falling_items.insert(1234);
+            game.sculk.tracker.cooldown_ticks = 3;
+            assert!(game.sculk.index.set.is_empty());
+
+            for _ in 0..2 {
+                game.tick_sculk_entities();
+            }
+            assert!(game.sculk.steps.is_empty(), "no steps tracked while idle");
+            assert!(game.sculk.damaged.is_empty(), "no hits tracked while idle");
+            assert!(game.sculk.mounts.is_empty(), "no mounts tracked while idle");
+            assert!(
+                game.sculk.falling_items.is_empty(),
+                "no falling items tracked while idle"
+            );
+            assert!(!game.sculk.trackers_primed);
+            assert_eq!(
+                game.sculk.tracker.cooldown_ticks, 1,
+                "the warden tracker itself still ticks down while idle"
+            );
+
+            let registry = game.pack.assets.registry;
+            let sensor = registry.default_state("minecraft:sculk_sensor").unwrap();
+            game.world.set(1, 64, 1, sensor).unwrap();
+            game.world.set(2, 64, 2, sensor).unwrap();
+            game.sculk_sync_index();
+            game.tick_sculk_entities();
+            assert!(game.sculk.trackers_primed, "activation primes the trackers");
+            let pig_steps = game.sculk.steps[&Who::Mob(1)];
+            assert_eq!(pig_steps.move_dist, 0.9, "primed from the pig's own counter");
+            assert_eq!(pig_steps.next_step, 1.0);
+            assert_eq!(pig_steps.last, [2.5, 65.0, 2.5]);
+            assert_eq!(
+                game.sculk.damaged[&1], 0,
+                "hits already taken are baselined, not replayed"
+            );
+            let (info, _) = game
+                .sculk_entity((1, 64, 1))
+                .unwrap()
+                .vibration
+                .selector
+                .current
+                .expect("standing on the new sensor is heard at once");
+            assert_eq!(info.event, "minecraft:step");
+            assert_eq!(info.source, Some(Who::Player.into()));
+
+            // The pig walks the rest of the metre its own counter had due:
+            // the step it earns on its sensor arrives on this tick, and
+            // only the primed phase makes it due already.
+            game.mobs.update(0, |m| m.position.x += 0.2);
+            game.tick_sculk_entities();
+            let pig_steps = game.sculk.steps[&Who::Mob(1)];
+            assert!(
+                pig_steps.move_dist > 1.0,
+                "walked past the primed threshold: {pig_steps:?}"
+            );
+            assert_eq!(pig_steps.next_step, 2.0, "the step was earned and posted");
+            let (info, _) = game
+                .sculk_entity((2, 64, 2))
+                .unwrap()
+                .vibration
+                .selector
+                .current
+                .expect("the pig's sensor heard it");
+            assert_eq!(info.event, "minecraft:step");
+            assert_eq!(info.source, Some(Who::Mob(1).into()));
+        });
+    }
+
+    /// Redstone ore lit by standing on it needs no sculk listener: a mob
+    /// on ore lights it on an otherwise idle tick, as on an active one.
+    #[test]
+    #[ignore = "daily"]
+    fn idle_sculk_tick_still_lights_redstone_ore_under_a_mob() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+
+        with_game(|game| {
+            step_on_world(game);
+            let registry = game.pack.assets.registry;
+            let ore = registry.default_state("minecraft:redstone_ore").unwrap();
+            game.world.set(2, 64, 2, ore).unwrap();
+            let pig_kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mut pig = Mob::new(1, pig_kind, Vec3::new(2.5, 65.0, 2.5), 0.0);
+            pig.on_ground = true;
+            game.mobs.push(pig);
+            assert!(game.sculk.index.set.is_empty(), "no sculk listener anywhere");
+            assert_eq!(game.state_property(game.world.block(2, 64, 2), "lit"), Some("false"));
+
+            game.tick_sculk_entities();
+            assert_eq!(
+                game.state_property(game.world.block(2, 64, 2), "lit"),
+                Some("true"),
+                "the ore under the pig lit while idle"
+            );
         });
     }
 
