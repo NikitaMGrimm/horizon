@@ -140,9 +140,9 @@ pub mod synced_floats;
 pub mod tag_layers;
 pub mod teleport_consume;
 #[cfg(test)]
-pub(crate) mod test_prepared;
-#[cfg(test)]
 mod test_log;
+#[cfg(test)]
+pub(crate) mod test_prepared;
 pub mod tick_data;
 pub mod use_remainder;
 pub mod view_direction;
