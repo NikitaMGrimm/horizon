@@ -154,15 +154,47 @@ pub fn consent() -> Consent {
     Consent::load(&home())
 }
 
+/// Whether `dir` is a plain folder: present, a directory, and no link or reparse point
+/// (`reject_link` also catches Windows junctions, which `is_symlink` misses).
+fn plain(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|m| m.is_dir() && crate::data_location::reject_link(dir, &m).is_ok())
+}
+
+/// [`plain`] when present: a missing folder is fine, a linked or non-directory one is not.
+fn present_plain(dir: &Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) => m.is_dir() && crate::data_location::reject_link(dir, &m).is_ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+/// Whether `profile`'s telemetry folders are plain folders to touch: both
+/// `<profile>/telemetry` and its `outbox`, when present, must be plain directories. A linked
+/// one could make a gather or a clear delete files outside the profile (or in the main
+/// outbox), so such a profile is skipped entirely.
+fn outbox_plain(profile: &Path) -> bool {
+    present_plain(&horizon_telemetry::dir(profile)) && present_plain(&outbox::dir(profile))
+}
+
+/// Removes `path` only when it is a plain file: a linked waiting item is left where it is
+/// rather than deleted through the link.
+fn remove_plain_file(path: &Path) {
+    let plain_file = std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && crate::data_location::reject_link(path, &m).is_ok());
+    if plain_file {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// The game's separate profile folders under `main`, sorted: imported packs
 /// (`ports/<slug>/home`), registry packs (`horizon-packs/<id>/home`) and launcher instances
 /// (`instances/<slug>/`, whose folder is itself the game home). A game played from one of
 /// these writes its telemetry outbox there, not in `main`'s. Missing, unreadable and linked
-/// folders are skipped, as is `main` itself.
+/// folders are skipped, as is `main` itself, as is any profile whose telemetry folders are
+/// linked.
 fn profile_homes(main: &Path) -> Vec<PathBuf> {
-    fn plain(dir: &Path) -> bool {
-        std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-    }
     fn children(main: &Path, sub: &str) -> Vec<PathBuf> {
         let dir = main.join(sub);
         if !plain(&dir) {
@@ -183,7 +215,7 @@ fn profile_homes(main: &Path) -> Vec<PathBuf> {
         .chain(children(main, "horizon-packs"))
         .map(|work| work.join("home"))
         .chain(children(main, "instances"))
-        .filter(|home| plain(home) && home != main)
+        .filter(|home| plain(home) && home != main && outbox_plain(home))
         .collect();
     homes.sort();
     homes.dedup();
@@ -205,7 +237,7 @@ fn gather_profile_outboxes(main: &Path) {
                 || !consent.allows(item.kind())
                 || matches!(outbox::push(main, &item), Ok(true))
             {
-                let _ = std::fs::remove_file(&path);
+                remove_plain_file(&path);
             }
         }
     }
@@ -217,7 +249,7 @@ fn retain_allowed_in_profiles(main: &Path, consent: &Consent) {
     for profile in profile_homes(main) {
         for (path, item) in outbox::pending(&profile) {
             if !consent.allows(item.kind()) {
-                let _ = std::fs::remove_file(&path);
+                remove_plain_file(&path);
             }
         }
     }
@@ -1067,5 +1099,67 @@ mod tests {
             "nothing is left waiting anywhere"
         );
         std::fs::remove_dir_all(&main).unwrap();
+    }
+
+    /// A profile whose `telemetry` folder, or the `outbox` in it, is a link is skipped
+    /// entirely: following it could count, gather or delete files outside the profile.
+    #[cfg(unix)]
+    #[test]
+    fn profiles_with_linked_telemetry_folders_are_skipped_and_their_targets_untouched() {
+        use std::os::unix::fs::symlink;
+
+        let main = temp_home("profile-linked");
+        answer_all(&main);
+        let outside = temp_home("profile-linked-outside");
+        // Two outside outboxes, each holding one waiting item and one other file.
+        let mut targets = Vec::new();
+        for name in ["linked-telemetry", "linked-outbox"] {
+            let outbox = outside.join(name).join("outbox");
+            std::fs::create_dir_all(&outbox).unwrap();
+            std::fs::write(
+                outbox.join("000001-crash-x.json"),
+                serde_json::to_vec(&crash()).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(outbox.join("keep.txt"), b"keep").unwrap();
+            targets.push(outbox);
+        }
+        // ports/<slug>/home with its whole telemetry folder linked outside.
+        let linked_telemetry = main.join("ports/linked-telemetry/home");
+        std::fs::create_dir_all(&linked_telemetry).unwrap();
+        symlink(
+            outside.join("linked-telemetry"),
+            linked_telemetry.join("telemetry"),
+        )
+        .unwrap();
+        // ports/<slug>/home with only its outbox linked outside.
+        let linked_outbox = main.join("ports/linked-outbox/home");
+        std::fs::create_dir_all(linked_outbox.join("telemetry")).unwrap();
+        symlink(
+            outside.join("linked-outbox/outbox"),
+            linked_outbox.join("telemetry/outbox"),
+        )
+        .unwrap();
+
+        assert_eq!(waiting_in(&main), 0, "linked profiles are not counted");
+        gather_profile_outboxes(&main);
+        assert!(outbox::pending(&main).is_empty(), "nothing was gathered");
+        let said =
+            delete_my_data_in(&main, Some("https://example.org".into()), |_, _, _| Ok(())).unwrap();
+        assert!(said.contains("deleted everything"), "{said}");
+        for outbox in &targets {
+            assert!(
+                outbox.join("000001-crash-x.json").is_file(),
+                "the outside item is untouched: {}",
+                outbox.display()
+            );
+            assert_eq!(
+                std::fs::read(outbox.join("keep.txt")).unwrap(),
+                b"keep",
+                "nothing outside the profile was deleted"
+            );
+        }
+        std::fs::remove_dir_all(&main).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
     }
 }
