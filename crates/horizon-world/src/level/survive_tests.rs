@@ -4,6 +4,7 @@ use super::tests::{TestLevel, fixture};
 use super::*;
 
 #[test]
+#[ignore = "daily"]
 fn a_soils_answer_comes_before_the_plants_may_place_on() {
     use std::cell::RefCell;
 
@@ -69,7 +70,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
             }
         }
     }
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (dandelion, stone, grass, cobblestone) = (
@@ -167,8 +168,9 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn declared_growing_plant_pairs_survive_and_pop_in_both_directions() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let root = std::env::var_os("HORIZON_RESOURCES")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {

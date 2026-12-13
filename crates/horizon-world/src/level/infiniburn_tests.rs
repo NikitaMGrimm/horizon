@@ -69,7 +69,7 @@ fn custom_and_missing_dimension_infiniburn() {
 #[test]
 #[ignore = "daily"]
 fn refreshed_and_builtin_dimension_infiniburn() {
-    let f = fixture().expect("prepared resources");
+    let f = fixture();
     let mut w = World::new(f);
     let mut custom = DimensionFacts::overworld().clone();
     custom.infiniburn = "#mymod:eternal_flame".into();

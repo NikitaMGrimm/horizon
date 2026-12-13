@@ -566,8 +566,9 @@ mod level_get_height_tests {
     /// it the answer is the sea level + 1, for every heightmap type.
     /// Needs the prepared resources, like the other level tests.
     #[test]
+    #[ignore = "daily"]
     fn height_outside_the_world_edge_is_sea_level_plus_one() {
-        let Some(f) = fixture() else { return };
+        let f = fixture();
         let root = std::env::var_os("HORIZON_RESOURCES")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
