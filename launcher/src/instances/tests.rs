@@ -1183,3 +1183,77 @@ fn a_server_folder_through_a_link_to_an_instance_is_refused() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_missing_segment_before_dotdot_does_not_hide_a_link_to_an_instance() {
+    let root = scratch("server-folder-dotdot-link");
+    let (game, data) = (root.join("horizon"), root.join("launcher"));
+    player_home(&game);
+    let alpha = game.join("instances/alpha");
+    put(&alpha.join("options.txt"), "fov:90\n");
+    let before = files(&alpha);
+    let safe = root.join("safe");
+    fs::create_dir_all(&safe).unwrap();
+    std::os::unix::fs::symlink(&alpha, safe.join("alias")).unwrap();
+    // `missing` does not exist, so resolving stops at `safe`; folding `..` lexically would
+    // land on the link without following it, and creating `missing` later would reach the
+    // instance through it. The resolved path must follow the link and be refused.
+    let via = safe.join("missing/../alias");
+    let refused = refuse_server_path_in(&via, &game, &data).unwrap_err();
+    assert!(refused.contains("alpha"), "{refused}");
+    assert_eq!(resolved_path(&via), resolved_path(&alpha));
+    assert_eq!(
+        files(&alpha),
+        before,
+        "nothing was written into the instance"
+    );
+    assert!(!safe.join("missing").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_server_program_or_resources_inside_an_instance_is_refused() {
+    let root = scratch("server-paths");
+    let (game, data) = (root.join("horizon"), root.join("launcher"));
+    player_home(&game);
+    let alpha = game.join("instances/alpha");
+    fs::create_dir_all(&alpha).unwrap();
+    let folder = root.join("servers/mine");
+    let program = alpha.join("versions/nightly/horizon-client");
+    let refused = refuse_server_paths_in(&[&folder, &program], &game, &data).unwrap_err();
+    assert!(refused.contains("alpha"), "{refused}");
+    let resources = game.join("horizon-packs/cozy/home/resources");
+    let refused = refuse_server_paths_in(&[&folder, &resources], &game, &data).unwrap_err();
+    assert!(refused.contains("Cozy"), "{refused}");
+    assert!(refuse_server_paths_in(&[&folder], &game, &data).is_ok());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn component_prefix_matching_is_componentwise_and_folds_case_only_on_windows() {
+    assert!(is_within(Path::new("/a/b/c"), Path::new("/a/b")));
+    assert!(is_within(Path::new("/a/b"), Path::new("/a/b")));
+    assert!(!is_within(Path::new("/a/bc"), Path::new("/a/b")));
+    assert!(!is_within(Path::new("/a"), Path::new("/a/b")));
+    #[cfg(windows)]
+    {
+        assert!(is_within(Path::new(r"C:\A\B\c"), Path::new(r"C:\a\b")));
+        assert_eq!(
+            structural_instance(Path::new("INSTANCES/Future/mine")).as_deref(),
+            Some("Future")
+        );
+        assert_eq!(
+            structural_instance(Path::new("Ports/Pack/HOME")).as_deref(),
+            Some("Pack")
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(!is_within(Path::new("/A/B/c"), Path::new("/a/b")));
+        assert_eq!(
+            structural_instance(Path::new("INSTANCES/Future/mine")),
+            None
+        );
+    }
+}

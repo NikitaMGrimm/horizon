@@ -9371,6 +9371,19 @@ pub fn {f}("
         let refused = agree_eula_in(&game, &game, &data).unwrap_err();
         assert!(refused.contains("Horizon"), "{refused}");
         assert!(!game.join("eula.txt").exists());
+        #[cfg(unix)]
+        {
+            // `missing/../alias`: making `missing` would traverse `..` onto the link and
+            // write into alpha. Refused before anything is created.
+            let safe = root.join("safe");
+            fs::create_dir_all(&safe).unwrap();
+            std::os::unix::fs::symlink(&alpha, safe.join("alias")).unwrap();
+            let via = safe.join("missing/../alias");
+            let refused = agree_eula_in(&via, &game, &data).unwrap_err();
+            assert!(refused.contains("alpha"), "{refused}");
+            assert!(!safe.join("missing").exists());
+            assert!(!alpha.join("eula.txt").exists());
+        }
         // An ordinary server folder outside the instances still agrees and writes.
         let server = root.join("servers/mine");
         agree_eula_in(&server, &game, &data).unwrap();
