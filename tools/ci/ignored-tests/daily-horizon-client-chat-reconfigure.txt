@@ -1,0 +1,6 @@
+# ClientPacketListener.nextChatIndex starting at 0 again after a reconfiguration or a second login
+# (a proxy's server restart), using prepared vanilla resources.
+horizon-client game::remote::chat::tests::a_second_login_without_a_reconfiguration_counts_chat_from_zero_again lib daily resources
+horizon-client game::remote::chat::tests::an_out_of_order_chat_index_within_one_session_still_disconnects lib daily resources
+horizon-client game::remote::chat::tests::chat_after_a_reconfiguration_and_login_counts_from_zero_again lib daily resources
+horizon-client game::remote::chat::tests::reset_chat_clears_the_history_but_not_the_chat_index lib daily resources

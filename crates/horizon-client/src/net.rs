@@ -155,6 +155,10 @@ pub enum Event {
     Reconfiguring,
     /// The server sent us back to configuration and finished it again.
     Reconfigured(u64, Arc<Dynamic>),
+    /// `ClientboundResetChatPacket` in configuration: the stored chat state is
+    /// dropped, so the next play listener starts with an empty chat
+    /// (`ClientConfigurationPacketListenerImpl.handleResetChat`).
+    ResetChat,
     /// ClientboundResourcePackPushPacket, in configuration or in play.
     PackPush(cfg::ResourcePackPush),
     /// ClientboundResourcePackPopPacket: one pack, or every pack.
@@ -224,6 +228,7 @@ impl Event {
             Self::QuietCommands
             | Self::CustomBooks
             | Self::Reconfiguring
+            | Self::ResetChat
             | Self::ClearDialog
             | Self::PackPop(_) => 0,
             Self::FarTerrain(crate::lod_net::Offer {
@@ -2173,6 +2178,9 @@ fn configure(
             cfg::Clientbound::UpdateTags(t) => registries.add_tags(&t),
             cfg::Clientbound::CodeOfConduct(c) => {
                 let _ = send.send(Event::CodeOfConduct(c.text));
+            }
+            cfg::Clientbound::ResetChat(_) => {
+                let _ = send.send(Event::ResetChat);
             }
             // The game answers: it may prompt the player first.
             cfg::Clientbound::ResourcePackPush(p) => {

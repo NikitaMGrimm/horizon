@@ -345,10 +345,30 @@ impl Game<'_> {
                         r.tab_players.clear();
                         r.listed.clear();
                         r.signatures = Default::default();
+                        // The next ClientPacketListener starts its nextChatIndex
+                        // at 0: a proxy's next server (or the same one restarted)
+                        // counts its chat from 0 again, and its new PlayerInfos
+                        // carry no chat session or message validator from the
+                        // last server (a later INITIALIZE_CHAT installs the new
+                        // server's).
+                        r.next_chat_index = 0;
+                        r.chat_sessions.clear();
+                        r.chat_validators.clear();
                         r.custom_completions.clear();
                     }
                     self.ui.registries.custom_completions.clear();
                     self.set_registries(registries);
+                }
+                Event::ResetChat => {
+                    // handleResetChat: chatState = null, so the next
+                    // ClientPacketListener restores no chat history. The chat
+                    // counters on the listener (nextChatIndex, lastSeenMessages,
+                    // messageSignatureCache) are untouched here: the new listener
+                    // and its handleLogin start those again.
+                    self.ui.chat.clear();
+                    if let Some(r) = self.remote.as_mut() {
+                        r.chat.clear();
+                    }
                 }
                 // handleTransfer: "Cannot transfer to server from
                 // singleplayer" (no ServerData), so the world just closes.

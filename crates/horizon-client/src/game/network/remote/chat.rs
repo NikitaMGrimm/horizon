@@ -247,6 +247,17 @@ mod tests {
     use super::*;
     use crate::game::native_entity_refs::tests::with_client_game;
 
+    /// `chat_friends_only` is process-global (and a landed account fetch
+    /// applies to it in `poll_remote`): tests that set or assert it must not
+    /// run concurrently, or one test's restore races another's assertion.
+    static CHAT_FRIENDS_ONLY_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_friends_only_test() -> std::sync::MutexGuard<'static, ()> {
+        CHAT_FRIENDS_ONLY_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn queued(sender: u128) -> QueuedChat {
         QueuedChat {
             line: horizon_client::text::Text::literal("hello"),
@@ -267,6 +278,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn blocked_and_friend_restricted_senders_do_not_show() {
+        let _friends_only_test = lock_friends_only_test();
         with_client_game(|game| {
             // The fixture's own profile is unset; give the local player a
             // known id on the level (no connection, so `social_players`
@@ -360,6 +372,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn account_fetch_landing_while_options_open_restricts_queued_stranger_chat() {
+        let _friends_only_test = lock_friends_only_test();
         with_client_game(|game| {
             let (client, _server) = horizon_protocol::connection::Pipe::pair();
             game.connect_local(client, "OptionsFetch").unwrap();
@@ -456,6 +469,219 @@ mod tests {
                 "stranger chat fetched-restricted while Options open: {shown:?}"
             );
             horizon_client::social::set_chat_friends_only(was_only);
+        });
+    }
+
+    const CHAT_SENDER: u128 = 0x52_45_43_4f_4e_46;
+
+    /// A local connection with a listed stranger whose chat shows at once;
+    /// returns the sender and the friends-only flag to restore.
+    fn list_chat_sender(game: &mut Game<'_>) -> (u128, bool) {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "ChatIndex").unwrap();
+        game.settings.chat_delay = 0.0;
+        game.settings.file.set(
+            "onlyShowSecureChat",
+            horizon_client::options_file::V::Bool(false),
+        );
+        let was_only = horizon_client::social::chat_friends_only();
+        horizon_client::social::set_chat_friends_only(false);
+        list_sender(game);
+        (CHAT_SENDER, was_only)
+    }
+
+    fn list_sender(game: &mut Game<'_>) {
+        game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+            actions: 1,
+            entries: vec![play::PlayerInfo {
+                uuid: CHAT_SENDER,
+                name: Some("Alex".into()),
+                ..Default::default()
+            }],
+        }))
+        .unwrap();
+    }
+
+    fn player_chat_packet(global_index: i32, content: &str) -> C {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        C::PlayerChat(play::PlayerChat {
+            global_index,
+            sender: CHAT_SENDER,
+            index: global_index,
+            signature: None,
+            content: content.into(),
+            timestamp: now_ms,
+            salt: 0,
+            last_seen: Vec::new(),
+            unsigned_content: None,
+            filter: (0, Vec::new()),
+            chat_type: play::ChatTypeBound {
+                chat_type: play::ChatTypeHolder::Registry(0),
+                name: Tag::String("Alex".into()),
+                target: None,
+            },
+        })
+    }
+
+    fn login_packet() -> C {
+        C::Login(play::Login {
+            player_id: 7,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".into()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 8,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            limited_crafting: false,
+            spawn: play::SpawnInfo {
+                dimension_type: 0,
+                dimension: "minecraft:overworld".into(),
+                seed: 1,
+                game_type: 0,
+                previous_game_type: None,
+                debug: false,
+                flat: false,
+                last_death: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            online_mode: false,
+            enforces_secure_chat: false,
+        })
+    }
+
+    fn queue_event(game: &mut Game<'_>, event: Event) {
+        game.remote
+            .as_mut()
+            .unwrap()
+            .backlog
+            .push_back((Received::Event(event, None), Instant::now()));
+    }
+
+    fn chat_shows(game: &Game<'_>, words: &str) -> bool {
+        game.remote
+            .as_ref()
+            .is_some_and(|r| r.chat.iter().any(|(line, _)| line.contains(words)))
+    }
+
+    fn send_chat(game: &mut Game<'_>, global_index: i32, content: &str) {
+        queue_event(
+            game,
+            Event::Packet(Box::new(player_chat_packet(global_index, content))),
+        );
+        game.poll_remote().unwrap();
+    }
+
+    /// A proxy holds the client through its server's restart with
+    /// StartConfiguration; the restarted server counts its chat packets from
+    /// global index 0 again. Vanilla's next ClientPacketListener (and its
+    /// handleLogin) starts nextChatIndex at 0, so that chat shows instead of
+    /// "Detected a missed or reordered chat message from the server".
+    #[test]
+    #[ignore = "daily"]
+    fn chat_after_a_reconfiguration_and_login_counts_from_zero_again() {
+        let _friends_only_test = lock_friends_only_test();
+        with_client_game(|game| {
+            let (sender, was_only) = list_chat_sender(game);
+            assert_eq!(sender, CHAT_SENDER);
+            send_chat(game, 0, "before one");
+            send_chat(game, 1, "before two");
+            assert!(chat_shows(game, "before two"), "the first server's chat shows");
+
+            // The restarted server's configuration and login, then its first chat.
+            let registries = game.remote.as_ref().unwrap().registries.clone();
+            queue_event(game, Event::Reconfigured(1, registries));
+            game.poll_remote().unwrap();
+            game.handle_packet(login_packet()).unwrap();
+            list_sender(game);
+            send_chat(game, 0, "after restart");
+            send_chat(game, 1, "after restart two");
+            horizon_client::social::set_chat_friends_only(was_only);
+            assert!(game.remote.is_some(), "still connected");
+            assert!(
+                chat_shows(game, "after restart two"),
+                "the restarted server's chat from index 0 shows"
+            );
+        });
+    }
+
+    /// A legacy proxy may send a second Login with no reconfiguration between:
+    /// handleLogin still restarts nextChatIndex at 0.
+    #[test]
+    #[ignore = "daily"]
+    fn a_second_login_without_a_reconfiguration_counts_chat_from_zero_again() {
+        let _friends_only_test = lock_friends_only_test();
+        with_client_game(|game| {
+            let (_sender, was_only) = list_chat_sender(game);
+            send_chat(game, 0, "before one");
+            send_chat(game, 1, "before two");
+            assert!(chat_shows(game, "before two"), "the first login's chat shows");
+
+            game.handle_packet(login_packet()).unwrap();
+            send_chat(game, 0, "after second login");
+            horizon_client::social::set_chat_friends_only(was_only);
+            assert!(game.remote.is_some(), "still connected");
+            assert!(
+                chat_shows(game, "after second login"),
+                "chat from index 0 after a second login shows"
+            );
+        });
+    }
+
+    /// ResetChat only drops the stored chat history (handleResetChat:
+    /// chatState = null); it does not restart the incoming chat count, which
+    /// the next listener's handleLogin does.
+    #[test]
+    #[ignore = "daily"]
+    fn reset_chat_clears_the_history_but_not_the_chat_index() {
+        let _friends_only_test = lock_friends_only_test();
+        with_client_game(|game| {
+            let (_sender, was_only) = list_chat_sender(game);
+            send_chat(game, 0, "before reset");
+            assert!(chat_shows(game, "before reset"), "the line shows first");
+
+            queue_event(game, Event::ResetChat);
+            game.poll_remote().unwrap();
+            assert!(
+                !chat_shows(game, "before reset"),
+                "ResetChat drops the stored history"
+            );
+
+            send_chat(game, 1, "after reset");
+            horizon_client::social::set_chat_friends_only(was_only);
+            assert!(game.remote.is_some(), "still connected");
+            assert!(
+                chat_shows(game, "after reset"),
+                "the count continues where it was across ResetChat"
+            );
+        });
+    }
+
+    /// Within one play session an out-of-order index still disconnects, as
+    /// handlePlayerChat does (multiplayer.disconnect.bad_chat_index).
+    #[test]
+    #[ignore = "daily"]
+    fn an_out_of_order_chat_index_within_one_session_still_disconnects() {
+        let _friends_only_test = lock_friends_only_test();
+        with_client_game(|game| {
+            let (_sender, was_only) = list_chat_sender(game);
+            send_chat(game, 0, "in order");
+            assert!(chat_shows(game, "in order"), "the in-order line shows");
+            assert!(game.remote.is_some(), "connected after the in-order line");
+
+            queue_event(
+                game,
+                Event::Packet(Box::new(player_chat_packet(2, "skipped one"))),
+            );
+            game.poll_remote().ok();
+            horizon_client::social::set_chat_friends_only(was_only);
+            assert!(
+                game.remote.is_none(),
+                "an out-of-order index disconnects the client"
+            );
         });
     }
 }

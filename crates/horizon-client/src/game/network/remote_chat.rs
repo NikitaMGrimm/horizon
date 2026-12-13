@@ -174,10 +174,14 @@ fn random_uuid() -> u128 {
 
 impl Game<'_> {
     /// handleLogin: a new session state and signature cache, and prepareKeyPair.
+    /// Vanilla also restarts the incoming chat count here (`nextChatIndex = 0`,
+    /// with `lastSeenMessages` and `messageSignatureCache` fresh), so a second
+    /// Login without a reconfiguration counts the new server's chat from 0 too.
     pub(super) fn remote_chat_login(&mut self) {
         if let Some(r) = self.remote.as_mut() {
             r.secure_chat = SecureChat::default();
             r.signatures = Default::default();
+            r.next_chat_index = 0;
         }
         // Only when the server says it is in online mode (handleLogin).
         if self.remote.as_ref().is_some_and(|r| r.online_mode) {

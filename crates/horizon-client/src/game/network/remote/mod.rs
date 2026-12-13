@@ -718,7 +718,7 @@ pub(super) struct Remote {
     /// `ChatListener.previousMessageTime`: when a message last showed, if one has.
     chat_previous: Option<Instant>,
     /// `ClientPacketListener.nextChatIndex`: the global index the next chat packet must carry.
-    next_chat_index: i32,
+    pub(super) next_chat_index: i32,
     /// `serverEnforcesSecureChat`, from the login packet.
     enforces_secure_chat: bool,
     services_keys: Arc<std::sync::Mutex<ServicesKeys>>,
