@@ -309,32 +309,45 @@ fn hash(name: &str) -> u32 {
         .wrapping_add(java_string_hash(path.encode_utf16())) as u32;
     raw ^ (raw >> 16)
 }
+fn bucket_counts(hashes: &[u32], capacity: usize) -> Vec<u32> {
+    let mut counts = vec![0; capacity];
+    for &hash in hashes {
+        counts[hash as usize & (capacity - 1)] += 1;
+    }
+    counts
+}
 fn java_bucket_order<'a>(
     names: impl IntoIterator<Item = &'a str>,
     initial: usize,
 ) -> Result<Vec<&'a str>, TagBuildError> {
     let names: Vec<_> = names.into_iter().collect();
+    let hashes: Vec<u32> = names.iter().map(|name| hash(name)).collect();
     let mut capacity = initial;
-    for count in 1..=names.len() {
-        let bucket = hash(names[count - 1]) as usize & (capacity - 1);
-        let collisions = names[..count]
-            .iter()
-            .filter(|name| hash(name) as usize & (capacity - 1) == bucket)
-            .count();
-        if collisions >= 9 {
+    // Bucket occupancy of the prefix processed so far at the current
+    // capacity, rebuilt only when a doubling changes the capacity. This
+    // keeps the simulation of HashMap's resizing and treeify threshold
+    // linear instead of rescanning the prefix for every entry.
+    let mut counts = vec![0; capacity];
+    for (index, &entry_hash) in hashes.iter().enumerate() {
+        let count = index + 1;
+        let bucket = entry_hash as usize & (capacity - 1);
+        counts[bucket] += 1;
+        if counts[bucket] >= 9 {
             if capacity < 64 {
                 capacity *= 2;
+                counts = bucket_counts(&hashes[..count], capacity);
             } else {
                 return Err(TagBuildError::HashTreeBucket);
             }
         }
         if count > capacity * 3 / 4 {
             capacity *= 2;
+            counts = bucket_counts(&hashes[..count], capacity);
         }
     }
-    let mut ordered = names;
-    ordered.sort_by_key(|name| hash(name) as usize & (capacity - 1));
-    Ok(ordered)
+    let mut ordered: Vec<_> = names.into_iter().zip(hashes).collect();
+    ordered.sort_by_key(|&(_, entry_hash)| entry_hash as usize & (capacity - 1));
+    Ok(ordered.into_iter().map(|(name, _)| name).collect())
 }
 
 #[cfg(test)]
