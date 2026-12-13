@@ -2,57 +2,90 @@
 //! Saved NBT upgrades use Horizon's vanilla datafix implementation; values stored here are pinned.
 use super::*;
 use crate::Error;
+use horizon_core::fast_hash::FxHashMap;
 use horizon_world::datafix::{self, dynamic as d, schema::Ty};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 const CACHE_ENTRIES: usize = 1024;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_ENTRY_BYTES: usize = 256 * 1024;
+/// Fixed per-entry accounting slack for the key, the stored stack's own
+/// headers and the map node: the variable part is the stored stack estimate
+/// plus the serialized tag, so the FIFO byte budget bounds both.
+const CACHE_ENTRY_OVERHEAD: usize = 64;
+/// Lookup key: the item plus a deterministic 128-bit signature of the
+/// normalized stack (see [`Cache::key`]). Fixed-size and `Copy`, so a lookup
+/// builds no heap buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StackKey {
+    item: i32,
+    lo: u64,
+    hi: u64,
+}
 #[derive(Debug)]
 struct Original {
     tag: Option<Tag>,
+    /// The normalized stack this entry answers for, kept so a hit verifies
+    /// exact equality instead of trusting the signature alone.
+    stack: Stack,
+    stack_bytes: usize,
     bytes: usize,
 }
 /// Original NBT for unchanged stacks. Two old encodings that normalize to the same value are
 /// ambiguous: neither original is reused. Every session owns its cache; nothing is persisted.
 #[derive(Debug, Default)]
 pub(crate) struct Cache {
-    entries: HashMap<Vec<u8>, Original>,
-    order: VecDeque<Vec<u8>>,
+    entries: FxHashMap<StackKey, Original>,
+    order: VecDeque<StackKey>,
     bytes: usize,
 }
 impl Cache {
-    fn key(stack: &Stack) -> Option<Vec<u8>> {
+    /// The signature of `stack` normalized as the old serialized key was:
+    /// top-level `count` and `wire` excluded, `added`/`removed` combined
+    /// order-independently (duplicates still counted), read from the stored
+    /// pinned ids under [`ids::unrenumbered`] so renumbering on this thread
+    /// cannot change the key. Walks references only: no clone, no sort, no
+    /// serialized buffer, and the result is computed once per call.
+    fn key(stack: &Stack) -> Option<StackKey> {
         if stack.item < 0 {
             return None;
         }
         let _pinned = ids::unrenumbered();
-        let mut value = stack.clone();
-        value.count = 1;
-        value.wire = WirePatch::default();
-        value.added.sort_by_key(|(kind, _)| *kind);
-        value.removed.sort_unstable();
-        let mut w = Writer::new();
-        Slot::write(&Some(value), &mut w);
-        (w.data.len() <= CACHE_ENTRY_BYTES).then_some(w.data)
+        let mut hasher = SigHasher::new();
+        hasher.add(0x4c45_4741_4359_4b45);
+        hash_stack(stack, false, &mut hasher);
+        let (lo, hi) = hasher.finish();
+        Some(StackKey {
+            item: stack.item,
+            lo,
+            hi,
+        })
     }
     fn remember(&mut self, stack: &Stack, tag: Tag) {
         let Some(key) = Self::key(stack) else {
             return;
         };
         if let Some(original) = self.entries.get_mut(&key) {
+            // Same signature, different stack: a collision. Leave the stored
+            // entry untouched rather than poisoning or overwriting it; the
+            // other stack simply never hits.
+            if !normalized_equal(&original.stack, stack) {
+                return;
+            }
             if original.tag.as_ref().is_some_and(|old| *old != tag) {
                 self.bytes -= original.bytes;
                 original.tag = None;
-                original.bytes = key.len() * 2;
+                original.bytes = original.stack_bytes + CACHE_ENTRY_OVERHEAD;
                 self.bytes += original.bytes;
             }
             return;
         }
+        let Some(stack_bytes) = stack_bytes_checked(stack) else {
+            return;
+        };
         let mut w = Writer::new();
         w.nbt(&tag);
-        // Count both copies of the FIFO key, conservatively, in the serialized byte budget.
-        let bytes = key.len() * 2 + w.data.len();
+        let bytes = stack_bytes + w.data.len() + CACHE_ENTRY_OVERHEAD;
         if bytes > CACHE_ENTRY_BYTES {
             return;
         }
@@ -65,18 +98,684 @@ impl Cache {
             }
         }
         self.bytes += bytes;
-        self.order.push_back(key.clone());
+        self.order.push_back(key);
+        // The one clone on this path, made only for a stack actually stored:
+        // drops the wire patch so later hits verify against the normalized
+        // value without retaining read-side bytes.
+        let mut stored = stack.clone();
+        stored.count = 1;
+        clear_wire(&mut stored);
         self.entries.insert(
             key,
             Original {
                 tag: Some(tag),
+                stack: stored,
+                stack_bytes,
                 bytes,
             },
         );
     }
     fn original(&self, stack: &Stack) -> Option<Tag> {
-        self.entries.get(&Self::key(stack)?)?.tag.clone()
+        let entry = self.entries.get(&Self::key(stack)?)?;
+        // The signature only selects a candidate: a hit additionally requires
+        // exact normalized equality, so a signature collision (however
+        // produced) misses instead of returning a foreign tag. On a miss the
+        // signature computed above is simply dropped, never recomputed.
+        if !normalized_equal(&entry.stack, stack) {
+            return None;
+        }
+        entry.tag.clone()
     }
+}
+
+/// Two independently seeded Fx-style accumulators hashed together, giving a
+/// deterministic 128-bit signature. Not cryptographic; the exact-equality
+/// check on a hit is the safety anchor, this only keeps candidates apart.
+#[derive(Clone, Copy)]
+struct SigHasher {
+    lo: u64,
+    hi: u64,
+}
+impl SigHasher {
+    fn new() -> Self {
+        Self {
+            lo: 0,
+            hi: 0x9e37_79b9_7f4a_7c15,
+        }
+    }
+    fn add(&mut self, word: u64) {
+        self.lo = self
+            .lo
+            .wrapping_add(word)
+            .wrapping_mul(0xf135_7aea_2e62_a9c5);
+        self.hi = self
+            .hi
+            .wrapping_add(word.rotate_left(23) ^ 0xa5a5_a5a5_a5a5_a5a5)
+            .wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.add(bytes.len() as u64);
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.add(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+    fn text(&mut self, value: &str) {
+        self.bytes(value.as_bytes());
+    }
+    fn finish(&self) -> (u64, u64) {
+        (self.lo.rotate_left(26), self.hi.rotate_left(29))
+    }
+}
+fn entry_signature(kind: i32, component: &Component) -> (u64, u64) {
+    let mut hasher = SigHasher::new();
+    hasher.add(0xa11c_e000_0000_0001);
+    hasher.add(u64::from(kind as u32));
+    hash_component(component, &mut hasher);
+    hasher.finish()
+}
+fn removed_signature(kind: i32) -> (u64, u64) {
+    let mut hasher = SigHasher::new();
+    hasher.add(0xa11c_e000_0000_0002);
+    hasher.add(u64::from(kind as u32));
+    hasher.finish()
+}
+/// Order-independent sums over the added/removed entries: reordering changes
+/// nothing, but a duplicated entry is hashed twice and does not cancel out.
+fn stack_sums(stack: &Stack) -> ((u64, u64), (u64, u64)) {
+    let mut added = (0u64, 0u64);
+    for (kind, component) in &stack.added {
+        let (lo, hi) = entry_signature(*kind, component);
+        added.0 = added.0.wrapping_add(lo);
+        added.1 = added.1.wrapping_add(hi);
+    }
+    let mut removed = (0u64, 0u64);
+    for kind in &stack.removed {
+        let (lo, hi) = removed_signature(*kind);
+        removed.0 = removed.0.wrapping_add(lo);
+        removed.1 = removed.1.wrapping_add(hi);
+    }
+    (added, removed)
+}
+fn hash_stack(stack: &Stack, include_count: bool, hasher: &mut SigHasher) {
+    hasher.add(u64::from(stack.item as u32));
+    if include_count {
+        hasher.add(u64::from(stack.count as u32));
+    }
+    hasher.add(stack.added.len() as u64);
+    hasher.add(stack.removed.len() as u64);
+    let (added, removed) = stack_sums(stack);
+    hasher.add(added.0);
+    hasher.add(added.1);
+    hasher.add(removed.0);
+    hasher.add(removed.1);
+}
+fn hash_tag(tag: &Tag, hasher: &mut SigHasher) {
+    hasher.add(u64::from(tag.id()));
+    match tag {
+        Tag::End => {}
+        Tag::Byte(value) => hasher.add(u64::from(*value as u32)),
+        Tag::Short(value) => hasher.add(u64::from(*value as u32)),
+        Tag::Int(value) => hasher.add(u64::from(*value as u32)),
+        Tag::Long(value) => hasher.add(*value as u64),
+        Tag::Float(bits) => hasher.add(u64::from(*bits)),
+        Tag::Double(bits) => hasher.add(*bits),
+        Tag::ByteArray(bytes) => hasher.bytes(bytes),
+        Tag::String(value) => {
+            hasher.add(value.0.len() as u64);
+            for unit in &value.0 {
+                hasher.add(u64::from(*unit));
+            }
+        }
+        Tag::List(values) => {
+            hasher.add(values.len() as u64);
+            for value in values {
+                hash_tag(value, hasher);
+            }
+        }
+        Tag::Compound(entries) => {
+            hasher.add(entries.len() as u64);
+            for (name, value) in entries {
+                hasher.add(name.0.len() as u64);
+                for unit in &name.0 {
+                    hasher.add(u64::from(*unit));
+                }
+                hash_tag(value, hasher);
+            }
+        }
+        Tag::IntArray(values) => {
+            hasher.add(values.len() as u64);
+            for value in values {
+                hasher.add(u64::from(*value as u32));
+            }
+        }
+        Tag::LongArray(values) => {
+            hasher.add(values.len() as u64);
+            for value in values {
+                hasher.add(*value as u64);
+            }
+        }
+    }
+}
+fn hash_explosion(value: &FireworkExplosion, hasher: &mut SigHasher) {
+    hasher.add(u64::from(value.shape as u32));
+    hasher.add(value.colors.len() as u64);
+    for color in &value.colors {
+        hasher.add(u64::from(*color as u32));
+    }
+    hasher.add(value.fade.len() as u64);
+    for color in &value.fade {
+        hasher.add(u64::from(*color as u32));
+    }
+    hasher.add(u64::from(u8::from(value.trail)));
+    hasher.add(u64::from(u8::from(value.twinkle)));
+}
+fn hash_optional_text(value: &Option<String>, hasher: &mut SigHasher) {
+    hasher.add(u64::from(u8::from(value.is_some())));
+    if let Some(value) = value {
+        hasher.text(value);
+    }
+}
+fn hash_component(component: &Component, hasher: &mut SigHasher) {
+    match component {
+        Component::Int(value) => {
+            hasher.add(1);
+            hasher.add(u64::from(*value as u32));
+        }
+        Component::Unit => hasher.add(2),
+        Component::Bool(value) => {
+            hasher.add(3);
+            hasher.add(u64::from(u8::from(*value)));
+        }
+        Component::Text(tag) => {
+            hasher.add(4);
+            hash_tag(tag, hasher);
+        }
+        Component::Nbt(tag) => {
+            hasher.add(5);
+            hash_tag(tag, hasher);
+        }
+        Component::Ident(value) => {
+            hasher.add(6);
+            hasher.text(value);
+        }
+        Component::Lore(lines) => {
+            hasher.add(7);
+            hasher.add(lines.len() as u64);
+            for line in lines {
+                hash_tag(line, hasher);
+            }
+        }
+        Component::Enchantments(list) => {
+            hasher.add(8);
+            hasher.add(list.len() as u64);
+            for (id, level) in list {
+                hasher.add(u64::from(*id as u32));
+                hasher.add(u64::from(*level as u32));
+            }
+        }
+        Component::AttackRange(values) => {
+            hasher.add(9);
+            for value in values {
+                hasher.add(u64::from(value.to_bits()));
+            }
+        }
+        Component::Potion {
+            potion,
+            color,
+            rest,
+        } => {
+            hasher.add(10);
+            hasher.add(u64::from(u8::from(potion.is_some())));
+            if let Some(id) = potion {
+                hasher.add(u64::from(*id as u32));
+            }
+            hasher.add(u64::from(u8::from(color.is_some())));
+            if let Some(value) = color {
+                hasher.add(u64::from(*value as u32));
+            }
+            hasher.bytes(rest);
+        }
+        Component::Profile(profile) => {
+            hasher.add(11);
+            hash_optional_text(&profile.name, hasher);
+            hasher.add(u64::from(u8::from(profile.id.is_some())));
+            if let Some(id) = profile.id {
+                hasher.add(id as u64);
+                hasher.add((id >> 64) as u64);
+            }
+            hasher.add(profile.properties.len() as u64);
+            for (name, value, signature) in &profile.properties {
+                hasher.text(name);
+                hasher.text(value);
+                hash_optional_text(signature, hasher);
+            }
+            hash_optional_text(&profile.skin.body, hasher);
+            hash_optional_text(&profile.skin.cape, hasher);
+            hash_optional_text(&profile.skin.elytra, hasher);
+            hasher.add(u64::from(u8::from(profile.skin.slim.is_some())));
+            if let Some(slim) = profile.skin.slim {
+                hasher.add(u64::from(u8::from(slim)));
+            }
+        }
+        Component::CustomModelData {
+            floats,
+            flags,
+            strings,
+            colors,
+        } => {
+            hasher.add(12);
+            hasher.add(floats.len() as u64);
+            for value in floats {
+                hasher.add(u64::from(value.to_bits()));
+            }
+            hasher.add(flags.len() as u64);
+            for value in flags {
+                hasher.add(u64::from(u8::from(*value)));
+            }
+            hasher.add(strings.len() as u64);
+            for value in strings {
+                hasher.text(value);
+            }
+            hasher.add(colors.len() as u64);
+            for value in colors {
+                hasher.add(u64::from(*value as u32));
+            }
+        }
+        Component::TooltipDisplay { hide, hidden } => {
+            hasher.add(13);
+            hasher.add(u64::from(u8::from(*hide)));
+            hasher.add(hidden.len() as u64);
+            for kind in hidden {
+                hasher.add(u64::from(*kind as u32));
+            }
+        }
+        Component::WritableBook { pages, filtered } => {
+            hasher.add(14);
+            hasher.add(pages.len() as u64);
+            for page in pages {
+                hasher.text(page);
+            }
+            hasher.add(filtered.len() as u64);
+            for page in filtered {
+                hash_optional_text(page, hasher);
+            }
+        }
+        Component::WrittenBook(book) => {
+            hasher.add(15);
+            hasher.text(&book.title);
+            hash_optional_text(&book.title_filtered, hasher);
+            hasher.text(&book.author);
+            hasher.add(u64::from(book.generation as u32));
+            hasher.add(u64::from(u8::from(book.resolved)));
+            hasher.add(book.pages.len() as u64);
+            for page in &book.pages {
+                hash_tag(page, hasher);
+            }
+            hasher.add(book.pages_filtered.len() as u64);
+            for page in &book.pages_filtered {
+                hasher.add(u64::from(u8::from(page.is_some())));
+                if let Some(page) = page {
+                    hash_tag(page, hasher);
+                }
+            }
+        }
+        Component::Stacks(stacks) => {
+            hasher.add(16);
+            hasher.add(stacks.len() as u64);
+            for stack in stacks {
+                hash_stack(stack, true, hasher);
+            }
+        }
+        Component::Fireworks { flight, explosions } => {
+            hasher.add(17);
+            hasher.add(u64::from(*flight as u32));
+            hasher.add(explosions.len() as u64);
+            for explosion in explosions {
+                hash_explosion(explosion, hasher);
+            }
+        }
+        Component::FireworkExplosion(value) => {
+            hasher.add(18);
+            hash_explosion(value, hasher);
+        }
+        Component::LodestoneTracker { target, tracked } => {
+            hasher.add(19);
+            hasher.add(u64::from(u8::from(target.is_some())));
+            if let Some((dimension, pos)) = target {
+                hasher.text(dimension);
+                for value in pos {
+                    hasher.add(u64::from(*value as u32));
+                }
+            }
+            hasher.add(u64::from(u8::from(*tracked)));
+        }
+        Component::Trim { material, pattern } => {
+            hasher.add(20);
+            hasher.add(u64::from(*material as u32));
+            hasher.add(u64::from(*pattern as u32));
+        }
+        Component::TrimDirect { material, pattern } => {
+            hasher.add(21);
+            match material {
+                TrimHolder::Id(id) => {
+                    hasher.add(0);
+                    hasher.add(u64::from(*id as u32));
+                }
+                TrimHolder::Direct(value) => {
+                    hasher.add(1);
+                    hasher.text(&value.palette_id);
+                    hash_tag(&value.description, hasher);
+                }
+            }
+            match pattern {
+                TrimHolder::Id(id) => {
+                    hasher.add(0);
+                    hasher.add(u64::from(*id as u32));
+                }
+                TrimHolder::Direct(value) => {
+                    hasher.add(1);
+                    hasher.text(&value.asset_id);
+                    hash_tag(&value.description, hasher);
+                    hasher.add(u64::from(u8::from(value.decal)));
+                }
+            }
+        }
+        Component::StewEffects(list) => {
+            hasher.add(22);
+            hasher.add(list.len() as u64);
+            for (id, duration) in list {
+                hasher.add(u64::from(*id as u32));
+                hasher.add(u64::from(*duration as u32));
+            }
+        }
+        Component::Instrument(id) => {
+            hasher.add(23);
+            hasher.add(u64::from(*id as u32));
+        }
+        Component::BannerPatterns(layers) => {
+            hasher.add(24);
+            hasher.add(layers.len() as u64);
+            for (pattern, color) in layers {
+                hasher.add(u64::from(*pattern as u32));
+                hasher.add(u64::from(*color as u32));
+            }
+        }
+        Component::PaintingVariant(id) => {
+            hasher.add(25);
+            hasher.add(u64::from(*id as u32));
+        }
+        Component::Raw(bytes) => {
+            hasher.add(26);
+            hasher.bytes(bytes);
+        }
+    }
+}
+/// Exact normalized equality: the same normalization the signature uses
+/// (top-level `count`/`wire` aside, `added`/`removed` as multisets), followed
+/// recursively into nested stacks, whose counts do take part as written.
+fn normalized_equal(a: &Stack, b: &Stack) -> bool {
+    stacks_equal(a, b, false)
+}
+fn stacks_equal(a: &Stack, b: &Stack, include_count: bool) -> bool {
+    a.item == b.item
+        && (!include_count || a.count == b.count)
+        && added_equal(&a.added, &b.added)
+        && removed_equal(&a.removed, &b.removed)
+}
+fn entry_equal(a: &(i32, Component), b: &(i32, Component)) -> bool {
+    a.0 == b.0 && components_equal(&a.1, &b.1)
+}
+fn added_equal(a: &[(i32, Component)], b: &[(i32, Component)]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.iter().zip(b).all(|(x, y)| entry_equal(x, y)) {
+        return true;
+    }
+    // Allocation-free multiset check: compare the multiplicity of each entry
+    // at its first occurrence in `a`. Component lists are short; the
+    // elementwise pass above already took the common same-order case.
+    for (index, entry) in a.iter().enumerate() {
+        if a[..index].iter().any(|other| entry_equal(other, entry)) {
+            continue;
+        }
+        let in_a = a.iter().filter(|other| entry_equal(other, entry)).count();
+        let in_b = b.iter().filter(|other| entry_equal(other, entry)).count();
+        if in_a != in_b {
+            return false;
+        }
+    }
+    true
+}
+fn removed_equal(a: &[i32], b: &[i32]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    for (index, kind) in a.iter().enumerate() {
+        if a[..index].contains(kind) {
+            continue;
+        }
+        if a.iter().filter(|other| *other == kind).count()
+            != b.iter().filter(|other| *other == kind).count()
+        {
+            return false;
+        }
+    }
+    true
+}
+fn components_equal(a: &Component, b: &Component) -> bool {
+    match (a, b) {
+        // Floats compare by bit pattern, as written, not by `==` (which
+        // equates -0.0 with 0.0 and distinguishes nothing between NaNs).
+        (Component::AttackRange(x), Component::AttackRange(y)) => {
+            x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
+        }
+        (
+            Component::CustomModelData {
+                floats: x,
+                flags: xf,
+                strings: xs,
+                colors: xc,
+            },
+            Component::CustomModelData {
+                floats: y,
+                flags: yf,
+                strings: ys,
+                colors: yc,
+            },
+        ) => {
+            xf == yf
+                && xs == ys
+                && xc == yc
+                && x.len() == y.len()
+                && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
+        }
+        (Component::Stacks(x), Component::Stacks(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| stacks_equal(p, q, true))
+        }
+        _ => a == b,
+    }
+}
+fn clear_wire(stack: &mut Stack) {
+    stack.wire = WirePatch::default();
+    for (_, component) in &mut stack.added {
+        if let Component::Stacks(stacks) = component {
+            for nested in stacks {
+                clear_wire(nested);
+            }
+        }
+    }
+}
+fn str_bytes(value: &str) -> usize {
+    value.len().saturating_add(8)
+}
+fn units_bytes(units: &[u16]) -> usize {
+    // Modified UTF-8 writes at most three bytes per UTF-16 unit.
+    units.len().saturating_mul(3).saturating_add(8)
+}
+fn tag_bytes(tag: &Tag) -> usize {
+    match tag {
+        Tag::End => 1,
+        Tag::Byte(_) => 2,
+        Tag::Short(_) => 3,
+        Tag::Int(_) | Tag::Float(_) => 5,
+        Tag::Long(_) | Tag::Double(_) => 9,
+        Tag::ByteArray(bytes) => bytes.len().saturating_add(16),
+        Tag::String(value) => units_bytes(&value.0),
+        Tag::List(values) => values.iter().fold(16usize, |total, value| {
+            total.saturating_add(tag_bytes(value))
+        }),
+        Tag::Compound(entries) => entries.iter().fold(16usize, |total, (name, value)| {
+            total
+                .saturating_add(units_bytes(&name.0))
+                .saturating_add(tag_bytes(value))
+        }),
+        Tag::IntArray(values) => values.len().saturating_mul(4).saturating_add(16),
+        Tag::LongArray(values) => values.len().saturating_mul(8).saturating_add(16),
+    }
+}
+fn explosion_bytes(value: &FireworkExplosion) -> usize {
+    value
+        .colors
+        .len()
+        .saturating_add(value.fade.len())
+        .saturating_mul(4)
+        .saturating_add(32)
+}
+fn component_bytes(component: &Component) -> usize {
+    match component {
+        Component::Int(_) | Component::Instrument(_) | Component::PaintingVariant(_) => 8,
+        Component::Unit => 1,
+        Component::Bool(_) => 2,
+        Component::Text(tag) | Component::Nbt(tag) => tag_bytes(tag),
+        Component::Ident(value) => str_bytes(value),
+        Component::Lore(lines) => lines
+            .iter()
+            .fold(16usize, |total, line| total.saturating_add(tag_bytes(line))),
+        Component::Enchantments(list) | Component::StewEffects(list) => {
+            list.len().saturating_mul(8).saturating_add(16)
+        }
+        Component::BannerPatterns(layers) => layers.len().saturating_mul(8).saturating_add(16),
+        Component::AttackRange(_) => 32,
+        Component::Potion { rest, .. } => rest.len().saturating_add(32),
+        Component::Profile(profile) => {
+            let mut total = 32usize;
+            for value in [
+                &profile.name,
+                &profile.skin.body,
+                &profile.skin.cape,
+                &profile.skin.elytra,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                total = total.saturating_add(str_bytes(value));
+            }
+            for (name, value, signature) in &profile.properties {
+                total = total
+                    .saturating_add(str_bytes(name))
+                    .saturating_add(str_bytes(value));
+                if let Some(signature) = signature {
+                    total = total.saturating_add(str_bytes(signature));
+                }
+            }
+            total
+        }
+        Component::CustomModelData {
+            floats,
+            flags,
+            strings,
+            colors,
+        } => floats
+            .len()
+            .saturating_mul(4)
+            .saturating_add(flags.len())
+            .saturating_add(colors.len().saturating_mul(4))
+            .saturating_add(strings.iter().fold(32usize, |total, value| {
+                total.saturating_add(str_bytes(value))
+            })),
+        Component::TooltipDisplay { hidden, .. } => {
+            hidden.len().saturating_mul(8).saturating_add(16)
+        }
+        Component::WritableBook { pages, filtered } => pages
+            .iter()
+            .chain(filtered.iter().flatten())
+            .fold(32usize, |total, page| total.saturating_add(str_bytes(page))),
+        Component::WrittenBook(book) => {
+            let mut total = str_bytes(&book.title)
+                .saturating_add(str_bytes(&book.author))
+                .saturating_add(32);
+            if let Some(title) = &book.title_filtered {
+                total = total.saturating_add(str_bytes(title));
+            }
+            for page in book
+                .pages
+                .iter()
+                .chain(book.pages_filtered.iter().flatten())
+            {
+                total = total.saturating_add(tag_bytes(page));
+            }
+            total
+        }
+        Component::Stacks(stacks) => stacks.iter().fold(16usize, |total, stack| {
+            total.saturating_add(stack_bytes(stack, true))
+        }),
+        Component::Fireworks { explosions, .. } => {
+            explosions.iter().fold(16usize, |total, value| {
+                total.saturating_add(explosion_bytes(value))
+            })
+        }
+        Component::FireworkExplosion(value) => explosion_bytes(value),
+        Component::LodestoneTracker { target, .. } => match target {
+            Some((dimension, _)) => str_bytes(dimension).saturating_add(32),
+            None => 8,
+        },
+        Component::Trim { .. } => 16,
+        Component::TrimDirect { material, pattern } => {
+            let material = match material {
+                TrimHolder::Id(_) => 8,
+                TrimHolder::Direct(value) => {
+                    str_bytes(&value.palette_id).saturating_add(tag_bytes(&value.description))
+                }
+            };
+            let pattern = match pattern {
+                TrimHolder::Id(_) => 8,
+                TrimHolder::Direct(value) => str_bytes(&value.asset_id)
+                    .saturating_add(tag_bytes(&value.description))
+                    .saturating_add(8),
+            };
+            material.saturating_add(pattern).saturating_add(16)
+        }
+        Component::Raw(bytes) => bytes.len().saturating_add(16),
+    }
+}
+fn stack_bytes(stack: &Stack, include_count: bool) -> usize {
+    let mut total = 32usize;
+    if include_count {
+        total = total.saturating_add(8);
+    }
+    for (_, component) in &stack.added {
+        total = total
+            .saturating_add(component_bytes(component))
+            .saturating_add(16);
+    }
+    total.saturating_add(stack.removed.len().saturating_mul(8))
+}
+/// Upper-bound size of the normalized stack, or `None` past the per-entry
+/// budget: the stored copy is only kept when this fits, mirroring the old
+/// serialized-key length gate without serializing.
+fn stack_bytes_checked(stack: &Stack) -> Option<usize> {
+    let bytes = stack_bytes(stack, false);
+    (bytes <= CACHE_ENTRY_BYTES).then_some(bytes)
 }
 
 const DYES: &[&str] = &[
