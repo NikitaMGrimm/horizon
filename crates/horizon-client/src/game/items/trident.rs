@@ -857,6 +857,10 @@ impl Game<'_> {
                                     from,
                                     attacker_species: None,
                                     direct: true,
+                                    // `SulfurCube.hurtServer`: a thrown
+                                    // trident on fire lights an explosive
+                                    // cube inside the hurt.
+                                    direct_on_fire: t.fire_ticks > 0,
                                 },
                                 aim,
                                 [t.velocity.x, t.velocity.z],
