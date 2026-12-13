@@ -232,10 +232,16 @@ impl Game<'_> {
         // A mod block's menu type, resolved here, where the open is known to
         // be a mod block's: a stock or vehicle menu passes `None` even when
         // its `menu` kind collides with a registered mod menu type, so its
-        // `stillValid` answer and data slots stay the stock ones.
+        // `stillValid` answer and data slots stay the stock ones. Only a
+        // type naming the very menu opened is stored: a content block on a
+        // stock container template (`block_menu_type` above, e.g. a shulker
+        // box) opens the stock wire menu while `mod_menu_at` names its
+        // custom type, and the stored type must not disagree with the
+        // screen sent to the client.
         let mod_type = match slots {
             Slots::Block(k) => self
                 .mod_menu_at(k)
+                .filter(|&id| id == menu)
                 .and_then(|m| horizon_client::containers::mod_menu_type(m)),
             _ => None,
         };

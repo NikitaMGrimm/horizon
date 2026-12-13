@@ -393,3 +393,54 @@ fn an_explicit_mod_type_settles_a_colliding_menu_kind() {
         "the entity's one data slot, padded to the type's two"
     );
 }
+
+/// The registered half of the collision above: with a mod menu type actually
+/// registered under the opened kind — visible to a by-kind lookup — an
+/// explicit `mod_type: None` still opens a stock menu. A hub that fell back
+/// to `mod_menu_type(menu_kind)` would store the registered type here and
+/// fail. The kind id is unique to this test, so registering it in the
+/// process-wide table cannot collide with another test's menu kind.
+#[test]
+fn an_explicit_none_ignores_the_registered_type_for_its_kind() {
+    use crate::containers::{BlockEntity, register_mod_menu_types};
+    use horizon_core::nbt::Tag;
+    const KIND: &str = "test:explicit_none_collision";
+    let registered = register_mod_menu_types([(KIND.into(), 9, 2, Vec::new(), None, None)]);
+    assert!(
+        registered || crate::containers::mod_menu_type(KIND).is_some(),
+        "the colliding type must be registered (here or by an earlier call in this process)"
+    );
+    assert!(
+        crate::containers::mod_menu_type(KIND).is_some(),
+        "a lookup by menu_kind would find the registered type"
+    );
+
+    let mut sync = SyncData::empty();
+    sync.builtin.registries.insert(
+        "minecraft:menu".to_string(),
+        horizon_protocol::registry::Ids::from_names(vec![KIND.to_string()]),
+    );
+    let (mut hub, _rx) = hub_with_sync(sync);
+    let pos = (0, 64, 0);
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    world
+        .block_entities
+        .insert(pos, BlockEntity::Chest(vec![None; 9]));
+    hub.open_container(
+        1,
+        KIND,
+        None,
+        Tag::String("test".into()),
+        pos,
+        Slots::Block(pos),
+        vec![None; 9],
+        None,
+    );
+    let menu = hub.guests[0].menu.as_ref().expect("the stock menu");
+    assert_eq!(&*menu.registry_id, KIND);
+    assert_eq!(
+        menu.mod_type, None,
+        "the explicit None, not the registered type for this kind"
+    );
+    assert!(!menu.asks_still_valid, "a stock menu never asks its parts");
+}
