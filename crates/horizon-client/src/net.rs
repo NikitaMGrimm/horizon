@@ -1328,7 +1328,7 @@ fn wait_out_rate_limit(
         let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
         if shown != Some(secs) {
             shown = Some(secs);
-            status(send, &template.replace("%s", &secs.to_string()));
+            status(send, &template.replacen("%s", &secs.to_string(), 1));
         }
     })
     .map_err(|()| aborted(lang))
@@ -1408,6 +1408,9 @@ fn login_once(
         let (mut c, host, port) =
             connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT)
                 .map_err(|e| connect_failed(&e, lang))?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(aborted(lang));
+        }
         // The tunnel's port takes only the client that sends its token first.
         if !token.is_empty() {
             c.writer

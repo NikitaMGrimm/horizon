@@ -176,7 +176,7 @@ impl JoinError {
 
     /// [`Self::from_response`] with the response's `Retry-After` header
     /// value, when there was one (only a 429 reads it).
-    pub fn from_response_with_retry_after(
+    fn from_response_with_retry_after(
         status: u16,
         body: &str,
         retry_after_header: Option<&str>,
@@ -231,10 +231,11 @@ fn now_unix_secs() -> i64 {
 
 /// A `Retry-After` header value: delta-seconds, or an HTTP-date
 /// (IMF-fixdate, RFC 850 or asctime) measured from `now_unix_secs`.
-/// The wait is clamped to [`MAX_RETRY_AFTER`]; a date already past is zero.
-/// Anything else (missing, negative, not a number or date) is None, and the
-/// caller falls back to its own back-off.
-pub fn parse_retry_after(value: &str, now_unix_secs: i64) -> Option<Duration> {
+/// The wait is clamped to [`MAX_RETRY_AFTER`]; a zero or already-past ask
+/// is None, like authlib's `MinecraftClient.parseRetryAfter`, so the caller
+/// falls back to its own back-off instead of retrying at once. Anything
+/// else unreadable is None for the same reason.
+fn parse_retry_after(value: &str, now_unix_secs: i64) -> Option<Duration> {
     let value = value.trim();
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
         // Saturating, so a header of a hundred digits clamps instead of failing.
@@ -242,13 +243,14 @@ pub fn parse_retry_after(value: &str, now_unix_secs: i64) -> Option<Duration> {
         for b in value.bytes() {
             secs = secs.saturating_mul(10).saturating_add(u64::from(b - b'0'));
         }
-        return Some(Duration::from_secs(secs).min(MAX_RETRY_AFTER));
+        return Some(Duration::from_secs(secs).min(MAX_RETRY_AFTER)).filter(|d| !d.is_zero());
     }
     let date = http_date_unix_secs(value)?;
-    Some(match date.checked_sub(now_unix_secs) {
-        Some(delta) if delta > 0 => Duration::from_secs(delta as u64).min(MAX_RETRY_AFTER),
-        _ => Duration::ZERO,
-    })
+    let delta = date.checked_sub(now_unix_secs)?;
+    if delta <= 0 {
+        return None;
+    }
+    Some(Duration::from_secs(delta as u64).min(MAX_RETRY_AFTER))
 }
 
 /// An HTTP-date in epoch seconds: RFC 7231's IMF-fixdate, the obsolete
@@ -946,7 +948,11 @@ mod tests {
         let now = 1_700_000_000;
         assert_eq!(parse_retry_after("30", now), Some(Duration::from_secs(30)));
         assert_eq!(parse_retry_after(" 5 ", now), Some(Duration::from_secs(5)));
-        assert_eq!(parse_retry_after("0", now), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after("0", now),
+            None,
+            "zero asks for no wait: the caller falls back to its back-off"
+        );
         assert_eq!(
             parse_retry_after("3600", now),
             Some(MAX_RETRY_AFTER),
@@ -982,8 +988,8 @@ mod tests {
         );
         assert_eq!(
             parse_retry_after("Tue, 14 Nov 2023 22:12:50 GMT", now),
-            Some(Duration::ZERO),
-            "a date already past asks for no wait"
+            None,
+            "a date already past asks for no wait: the caller falls back to its back-off"
         );
         assert_eq!(
             parse_retry_after("Wed, 15 Nov 2023 01:00:00 GMT", now),
