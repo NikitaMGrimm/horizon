@@ -820,6 +820,12 @@ impl Game<'_> {
     /// `FramerateLimitTracker.getFramerateLimit`: the Max Framerate option,
     /// throttled when minimised, idle, or in a menu without a world.
     pub(super) fn framerate_limit(&self) -> i32 {
+        self.framerate_limit_with_source().0
+    }
+
+    /// The effective limit and the stage that last lowered it, from the single
+    /// staged computation (so the `framerate_limit` mod hook fires once here).
+    pub(super) fn framerate_limit_with_source(&self) -> (i32, FramerateLimitSource) {
         let context = FrameContext {
             inactivity: if self.settings.inactivity_fps_limit == "minimized" {
                 InactivityFpsLimit::Minimized
@@ -842,29 +848,19 @@ impl Game<'_> {
             has_screen: self.title.is_some() || self.screen != super::Screen::Playing,
             has_overlay: false,
         };
-        let limit = framerate_limit(self.settings.max_fps as i32, context);
-        let limit = self
+        let vanilla = framerate_limit(self.settings.max_fps as i32, context);
+        let battery = self
             .settings
             .horizon
-            .battery_limit(limit, self.title.is_none(), self.focused);
-        let limit = if self.title.is_some() && super::graphics_tuning::running() {
-            limit.min(8)
-        } else {
-            limit
-        };
-        // A native mod may only lower it (`native_framerate_limit`).
-        let mut hooked = limit;
-        self.native_framerate_limit(
-            self.focused,
-            context.iconified,
-            self.title.is_none(),
-            &mut hooked,
-        );
-        if hooked >= 1 {
-            hooked.min(limit)
-        } else {
-            limit
-        }
+            .battery_limit(vanilla, self.title.is_none(), self.focused);
+        let title_tuning = self.title.is_some() && super::graphics_tuning::running();
+        let iconified = context.iconified;
+        let in_world = self.title.is_none();
+        let focused = self.focused;
+        staged_framerate_limit(vanilla, battery, title_tuning, &mut |hooked| {
+            // A native mod may only lower it (`native_framerate_limit`).
+            self.native_framerate_limit(focused, iconified, in_world, hooked);
+        })
     }
     /// `Minecraft.runTick`'s frame limiter: `FramerateLimiter.limitDisplayFPS`
     /// below 260 frames per second, sleeping then spin-waiting until the
@@ -884,6 +880,81 @@ impl Game<'_> {
             }
         }
     }
+}
+
+/// Which stage last lowered the effective frame rate limit. The debug overlay
+/// names only the non-vanilla stages: vanilla throttles (and the title-screen
+/// graphics-tuning cap, which stays plain like them) carry no suffix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FramerateLimitSource {
+    /// Vanilla's `FramerateLimitTracker`: the player's Max Framerate option, or
+    /// its minimised, idle and out-of-level-menu throttles.
+    Vanilla,
+    /// Horizon's Battery Mode cap.
+    Battery,
+    /// The title-screen graphics-tuning cap.
+    TitleTuning,
+    /// A native mod's `framerate_limit` hook.
+    Mod,
+}
+
+impl FramerateLimitSource {
+    /// The suffix after the limit in the F3 `T:` label: empty for the plain
+    /// vanilla-format cases, naming the stage only when it actually lowered
+    /// the cap.
+    pub(super) fn label_suffix(self) -> &'static str {
+        match self {
+            FramerateLimitSource::Vanilla | FramerateLimitSource::TitleTuning => "",
+            FramerateLimitSource::Battery => " (battery)",
+            FramerateLimitSource::Mod => " (mod)",
+        }
+    }
+}
+
+/// The `T:` value in the F3 fps line: `inf` for unlimited, otherwise the limit,
+/// suffixed only when a non-vanilla stage lowered it.
+pub(super) fn framerate_limit_label(limit: i32, source: FramerateLimitSource) -> String {
+    let value = if limit == 260 {
+        "inf".to_string()
+    } else {
+        limit.to_string()
+    };
+    format!("{value}{}", source.label_suffix())
+}
+
+/// Stages after vanilla's `FramerateLimitTracker`: Battery Mode, the
+/// title-screen graphics-tuning cap, then the `framerate_limit` mod hook
+/// (fired exactly once; it may only lower the limit, values below 1 ignored).
+/// Returns the effective limit and the stage that last lowered it.
+fn staged_framerate_limit(
+    vanilla: i32,
+    battery_capped: i32,
+    title_tuning: bool,
+    apply_mod: &mut impl FnMut(&mut i32),
+) -> (i32, FramerateLimitSource) {
+    let mut limit = vanilla;
+    let mut source = FramerateLimitSource::Vanilla;
+    if battery_capped < limit {
+        limit = battery_capped;
+        source = FramerateLimitSource::Battery;
+    }
+    if title_tuning {
+        let capped = limit.min(8);
+        if capped < limit {
+            limit = capped;
+            source = FramerateLimitSource::TitleTuning;
+        }
+    }
+    let mut hooked = limit;
+    apply_mod(&mut hooked);
+    if hooked >= 1 {
+        let lowered = hooked.min(limit);
+        if lowered < limit {
+            source = FramerateLimitSource::Mod;
+        }
+        limit = lowered;
+    }
+    (limit, source)
 }
 
 impl Game<'_> {
@@ -1132,5 +1203,86 @@ mod controller_context_tests {
             detected_controller_style(None, GlyphStyle::PlayStation),
             GlyphStyle::PlayStation
         );
+    }
+}
+
+#[cfg(test)]
+mod framerate_limit_source_tests {
+    use super::{FramerateLimitSource, framerate_limit_label, staged_framerate_limit};
+    use std::cell::Cell;
+
+    /// One staged computation with a counting stand-in for the mod hook:
+    /// `mod_sets` is the value the hook leaves in the limit, if it touches it.
+    /// Asserts the effective limit, its source, its `T:` label, and that the
+    /// hook ran exactly once.
+    fn expect(
+        vanilla: i32,
+        battery_capped: i32,
+        title_tuning: bool,
+        mod_sets: Option<i32>,
+        limit: i32,
+        source: FramerateLimitSource,
+        label: &str,
+    ) {
+        let calls = Cell::new(0);
+        let (got_limit, got_source) =
+            staged_framerate_limit(vanilla, battery_capped, title_tuning, &mut |hooked| {
+                calls.set(calls.get() + 1);
+                if let Some(value) = mod_sets {
+                    *hooked = value;
+                }
+            });
+        assert_eq!(calls.get(), 1, "the mod hook must fire exactly once per call");
+        assert_eq!((got_limit, got_source), (limit, source));
+        assert_eq!(framerate_limit_label(got_limit, got_source), label);
+    }
+
+    #[test]
+    fn unlimited_and_vanilla_throttles_stay_plain() {
+        use FramerateLimitSource::Vanilla;
+        // Unlimited: the player's 260 with nothing above it lowering it.
+        expect(260, 260, false, None, 260, Vanilla, "inf");
+        // Minimised / long-AFK throttle, and the out-of-level-menu throttle.
+        expect(10, 10, false, None, 10, Vanilla, "10");
+        expect(60, 60, false, None, 60, Vanilla, "60");
+        // A limit the player chose themselves.
+        expect(120, 120, false, None, 120, Vanilla, "120");
+    }
+
+    #[test]
+    fn battery_is_named_only_when_it_actually_lowers_the_limit() {
+        use FramerateLimitSource::{Battery, Vanilla};
+        // Battery Mode's in-world and unfocused caps over an unlimited setting.
+        expect(260, 60, false, None, 60, Battery, "60 (battery)");
+        expect(260, 30, false, None, 30, Battery, "30 (battery)");
+        // At or below the cap, Battery Mode lowered nothing: plain.
+        expect(30, 30, false, None, 30, Vanilla, "30");
+        expect(10, 10, false, None, 10, Vanilla, "10");
+        // A mod value the hook's contract ignores leaves the battery cap named.
+        expect(260, 60, false, Some(0), 60, Battery, "60 (battery)");
+    }
+
+    #[test]
+    fn a_mod_is_named_only_when_its_hook_actually_lowers_the_limit() {
+        use FramerateLimitSource::{Mod, Vanilla};
+        expect(260, 260, false, Some(45), 45, Mod, "45 (mod)");
+        // Below the battery cap, the mod is the stage that last lowered it.
+        expect(260, 60, false, Some(30), 30, Mod, "30 (mod)");
+        // Lower-only: raising, and values below 1, change and name nothing.
+        expect(60, 60, false, Some(200), 60, Vanilla, "60");
+        expect(260, 260, false, Some(0), 260, Vanilla, "inf");
+        expect(260, 260, false, Some(-5), 260, Vanilla, "inf");
+    }
+
+    #[test]
+    fn title_screen_tuning_stays_plain() {
+        use FramerateLimitSource::{Mod, TitleTuning, Vanilla};
+        expect(260, 260, true, None, 8, TitleTuning, "8");
+        // It is the last lowering stage over a battery cap, and stays plain.
+        expect(260, 60, true, None, 8, TitleTuning, "8");
+        // A mod lowering it further is still named.
+        expect(260, 60, true, Some(5), 5, Mod, "5 (mod)");
+        // Already under its cap, it lowered nothing.
+        expect(5, 5, true, None, 5, Vanilla, "5");
     }
 }
