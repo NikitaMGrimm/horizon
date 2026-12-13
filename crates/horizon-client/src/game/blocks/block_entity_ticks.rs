@@ -321,6 +321,13 @@ impl Game<'_> {
     /// the list itself: a sleeping geyser is absent from it, and
     /// `launch_geyser` would skip it asleep anyway.
     pub(super) fn geyser_launchers(&mut self) -> Vec<((Pos, u32), u64)> {
+        // A native mod build may install a `[[native.loop]]` slot on
+        // `block_entities.tick` that returns `LoopFlow::Skip` or `Stop` for
+        // `TickedKind::PotentSulfur`; keep geyser launches inside that loop so
+        // the published-loop contract is never bypassed.
+        if !self.mods.native.built().is_empty() {
+            return Vec::new();
+        }
         let pots: FxHashSet<Pos> = self
             .world
             .block_entities
@@ -361,6 +368,11 @@ impl Game<'_> {
             || !self.block_ticking_at(pos.0, pos.2)
             || !self.border.contains(f64::from(pos.0), f64::from(pos.2))
             || !self.launches(pos)
+            || (self.native_authoritative()
+                && crate::game::code_block_owners::suppressed(
+                    self.pack.assets.registry,
+                    self.world.block(pos.0, pos.1, pos.2),
+                ))
         {
             return;
         }
