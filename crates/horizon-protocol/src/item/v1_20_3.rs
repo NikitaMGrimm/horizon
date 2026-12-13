@@ -10,8 +10,9 @@ const CACHE_ENTRIES: usize = 1024;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_ENTRY_BYTES: usize = 256 * 1024;
 /// Fixed per-entry accounting slack for the key, the stored stack's own
-/// headers and the map node: the variable part is the stored stack estimate
-/// plus the serialized tag, so the FIFO byte budget bounds both.
+/// headers and the map node: the variable part is the exact
+/// [`crate::retained::OwnedHeap`] size of the stored stack plus the original
+/// tag, so the FIFO byte budget bounds retained heap, not serialized size.
 const CACHE_ENTRY_OVERHEAD: usize = 64;
 /// Lookup key: the item plus a deterministic 128-bit signature of the
 /// normalized stack (see [`Cache::key`]). Fixed-size and `Copy`, so a lookup
@@ -42,15 +43,15 @@ pub(crate) struct Cache {
 impl Cache {
     /// The signature of `stack` normalized as the old serialized key was:
     /// top-level `count` and `wire` excluded, `added`/`removed` combined
-    /// order-independently (duplicates still counted), read from the stored
-    /// pinned ids under [`ids::unrenumbered`] so renumbering on this thread
-    /// cannot change the key. Walks references only: no clone, no sort, no
-    /// serialized buffer, and the result is computed once per call.
+    /// order-independently (duplicates still counted). Hashing reads the
+    /// stack's stored fields directly and never calls `ids::*`, so id
+    /// renumbering on this thread cannot change the key and no pinning is
+    /// needed. Walks references only: no clone, no sort, no serialized
+    /// buffer, and the result is computed once per call.
     fn key(stack: &Stack) -> Option<StackKey> {
         if stack.item < 0 {
             return None;
         }
-        let _pinned = ids::unrenumbered();
         let mut hasher = SigHasher::new();
         hasher.add(0x4c45_4741_4359_4b45);
         hash_stack(stack, false, &mut hasher);
@@ -73,45 +74,59 @@ impl Cache {
                 return;
             }
             if original.tag.as_ref().is_some_and(|old| *old != tag) {
-                self.bytes -= original.bytes;
+                self.bytes = self.bytes.saturating_sub(original.bytes);
                 original.tag = None;
-                original.bytes = original.stack_bytes + CACHE_ENTRY_OVERHEAD;
-                self.bytes += original.bytes;
+                original.bytes = original.stack_bytes.saturating_add(CACHE_ENTRY_OVERHEAD);
+                self.bytes = self.bytes.saturating_add(original.bytes);
             }
             return;
         }
-        let Some(stack_bytes) = stack_bytes_checked(stack) else {
-            return;
-        };
-        let mut w = Writer::new();
-        w.nbt(&tag);
-        let bytes = stack_bytes + w.data.len() + CACHE_ENTRY_OVERHEAD;
-        if bytes > CACHE_ENTRY_BYTES {
+        // Exact heap accounting, mirroring the crate's retained-memory
+        // policy: serialized sizes undercount values like a long `Tag::List`
+        // (one byte on the wire per ~32-byte heap element). Pre-check the
+        // incoming stack so an oversized one is rejected without cloning it;
+        // the stored copy is then charged exactly after normalization
+        // (its heap is no larger: cloning keeps capacities and clearing the
+        // wire patch only drops storage).
+        if crate::retained::OwnedHeap::owned_heap_bytes(stack) > CACHE_ENTRY_BYTES {
             return;
         }
-        while self.entries.len() >= CACHE_ENTRIES || self.bytes + bytes > CACHE_BYTES {
+        let tag_bytes = crate::retained::OwnedHeap::owned_heap_bytes(&tag);
+        if tag_bytes > CACHE_ENTRY_BYTES {
+            return;
+        }
+        // The one clone on this path, made only for a stack that may be
+        // stored: drops the wire patch so later hits verify against the
+        // normalized value without retaining read-side bytes.
+        let mut stored = stack.clone();
+        stored.count = 1;
+        clear_wire(&mut stored);
+        let stack_bytes = crate::retained::OwnedHeap::owned_heap_bytes(&stored);
+        let entry_bytes = stack_bytes
+            .saturating_add(tag_bytes)
+            .saturating_add(CACHE_ENTRY_OVERHEAD);
+        if entry_bytes > CACHE_ENTRY_BYTES {
+            return;
+        }
+        while self.entries.len() >= CACHE_ENTRIES
+            || self.bytes.saturating_add(entry_bytes) > CACHE_BYTES
+        {
             let Some(old) = self.order.pop_front() else {
                 break;
             };
             if let Some(old) = self.entries.remove(&old) {
-                self.bytes -= old.bytes;
+                self.bytes = self.bytes.saturating_sub(old.bytes);
             }
         }
-        self.bytes += bytes;
+        self.bytes = self.bytes.saturating_add(entry_bytes);
         self.order.push_back(key);
-        // The one clone on this path, made only for a stack actually stored:
-        // drops the wire patch so later hits verify against the normalized
-        // value without retaining read-side bytes.
-        let mut stored = stack.clone();
-        stored.count = 1;
-        clear_wire(&mut stored);
         self.entries.insert(
             key,
             Original {
                 tag: Some(tag),
                 stack: stored,
                 stack_bytes,
-                bytes,
+                bytes: entry_bytes,
             },
         );
     }
@@ -573,36 +588,133 @@ fn removed_equal(a: &[i32], b: &[i32]) -> bool {
     true
 }
 fn components_equal(a: &Component, b: &Component) -> bool {
-    match (a, b) {
-        // Floats compare by bit pattern, as written, not by `==` (which
-        // equates -0.0 with 0.0 and distinguishes nothing between NaNs).
-        (Component::AttackRange(x), Component::AttackRange(y)) => {
-            x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
-        }
-        (
-            Component::CustomModelData {
-                floats: x,
-                flags: xf,
-                strings: xs,
-                colors: xc,
-            },
+    // Every variant is listed explicitly, with no wildcard fallback: matching
+    // on `a` alone means a new `Component` variant fails to compile here
+    // until it is handled (with bit-pattern comparison if it bears floats).
+    // Floats compare by bit pattern, as written, not by `==` (which equates
+    // -0.0 with 0.0 and distinguishes nothing between NaNs).
+    match a {
+        Component::Int(x) => matches!(b, Component::Int(y) if x == y),
+        Component::Unit => matches!(b, Component::Unit),
+        Component::Bool(x) => matches!(b, Component::Bool(y) if x == y),
+        Component::Text(x) => matches!(b, Component::Text(y) if x == y),
+        Component::Nbt(x) => matches!(b, Component::Nbt(y) if x == y),
+        Component::Ident(x) => matches!(b, Component::Ident(y) if x == y),
+        Component::Lore(x) => matches!(b, Component::Lore(y) if x == y),
+        Component::Enchantments(x) => matches!(b, Component::Enchantments(y) if x == y),
+        Component::AttackRange(x) => matches!(
+            b,
+            Component::AttackRange(y)
+            if x.iter().zip(y.iter()).all(|(p, q)| p.to_bits() == q.to_bits())
+        ),
+        Component::Potion {
+            potion: xp,
+            color: xc,
+            rest: xr,
+        } => matches!(
+            b,
+            Component::Potion {
+                potion: yp,
+                color: yc,
+                rest: yr,
+            } if xp == yp && xc == yc && xr == yr
+        ),
+        Component::Profile(x) => matches!(b, Component::Profile(y) if x == y),
+        Component::CustomModelData {
+            floats: x,
+            flags: xf,
+            strings: xs,
+            colors: xc,
+        } => matches!(
+            b,
             Component::CustomModelData {
                 floats: y,
                 flags: yf,
                 strings: ys,
                 colors: yc,
-            },
-        ) => {
-            xf == yf
+            } if xf == yf
                 && xs == ys
                 && xc == yc
                 && x.len() == y.len()
-                && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
+                && x.iter().zip(y.iter()).all(|(p, q)| p.to_bits() == q.to_bits())
+        ),
+        Component::TooltipDisplay {
+            hide: xh,
+            hidden: xd,
+        } => matches!(
+            b,
+            Component::TooltipDisplay {
+                hide: yh,
+                hidden: yd,
+            } if xh == yh && xd == yd
+        ),
+        Component::WritableBook {
+            pages: x,
+            filtered: xf,
+        } => matches!(
+            b,
+            Component::WritableBook {
+                pages: y,
+                filtered: yf,
+            } if x == y && xf == yf
+        ),
+        Component::WrittenBook(x) => matches!(b, Component::WrittenBook(y) if x == y),
+        Component::Stacks(x) => matches!(
+            b,
+            Component::Stacks(y)
+            if x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|(p, q)| stacks_equal(p, q, true))
+        ),
+        Component::Fireworks {
+            flight: xf,
+            explosions: xe,
+        } => matches!(
+            b,
+            Component::Fireworks {
+                flight: yf,
+                explosions: ye,
+            } if xf == yf && xe == ye
+        ),
+        Component::FireworkExplosion(x) => {
+            matches!(b, Component::FireworkExplosion(y) if x == y)
         }
-        (Component::Stacks(x), Component::Stacks(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| stacks_equal(p, q, true))
+        Component::LodestoneTracker {
+            target: xt,
+            tracked: xk,
+        } => matches!(
+            b,
+            Component::LodestoneTracker {
+                target: yt,
+                tracked: yk,
+            } if xt == yt && xk == yk
+        ),
+        Component::Trim {
+            material: xm,
+            pattern: xp,
+        } => matches!(
+            b,
+            Component::Trim {
+                material: ym,
+                pattern: yp,
+            } if xm == ym && xp == yp
+        ),
+        Component::TrimDirect {
+            material: xm,
+            pattern: xp,
+        } => matches!(
+            b,
+            Component::TrimDirect {
+                material: ym,
+                pattern: yp,
+            } if xm == ym && xp == yp
+        ),
+        Component::StewEffects(x) => matches!(b, Component::StewEffects(y) if x == y),
+        Component::Instrument(x) => matches!(b, Component::Instrument(y) if x == y),
+        Component::BannerPatterns(x) => matches!(b, Component::BannerPatterns(y) if x == y),
+        Component::PaintingVariant(x) => {
+            matches!(b, Component::PaintingVariant(y) if x == y)
         }
-        _ => a == b,
+        Component::Raw(x) => matches!(b, Component::Raw(y) if x == y),
     }
 }
 fn clear_wire(stack: &mut Stack) {
@@ -615,169 +727,6 @@ fn clear_wire(stack: &mut Stack) {
         }
     }
 }
-fn str_bytes(value: &str) -> usize {
-    value.len().saturating_add(8)
-}
-fn units_bytes(units: &[u16]) -> usize {
-    // Modified UTF-8 writes at most three bytes per UTF-16 unit.
-    units.len().saturating_mul(3).saturating_add(8)
-}
-fn tag_bytes(tag: &Tag) -> usize {
-    match tag {
-        Tag::End => 1,
-        Tag::Byte(_) => 2,
-        Tag::Short(_) => 3,
-        Tag::Int(_) | Tag::Float(_) => 5,
-        Tag::Long(_) | Tag::Double(_) => 9,
-        Tag::ByteArray(bytes) => bytes.len().saturating_add(16),
-        Tag::String(value) => units_bytes(&value.0),
-        Tag::List(values) => values.iter().fold(16usize, |total, value| {
-            total.saturating_add(tag_bytes(value))
-        }),
-        Tag::Compound(entries) => entries.iter().fold(16usize, |total, (name, value)| {
-            total
-                .saturating_add(units_bytes(&name.0))
-                .saturating_add(tag_bytes(value))
-        }),
-        Tag::IntArray(values) => values.len().saturating_mul(4).saturating_add(16),
-        Tag::LongArray(values) => values.len().saturating_mul(8).saturating_add(16),
-    }
-}
-fn explosion_bytes(value: &FireworkExplosion) -> usize {
-    value
-        .colors
-        .len()
-        .saturating_add(value.fade.len())
-        .saturating_mul(4)
-        .saturating_add(32)
-}
-fn component_bytes(component: &Component) -> usize {
-    match component {
-        Component::Int(_) | Component::Instrument(_) | Component::PaintingVariant(_) => 8,
-        Component::Unit => 1,
-        Component::Bool(_) => 2,
-        Component::Text(tag) | Component::Nbt(tag) => tag_bytes(tag),
-        Component::Ident(value) => str_bytes(value),
-        Component::Lore(lines) => lines
-            .iter()
-            .fold(16usize, |total, line| total.saturating_add(tag_bytes(line))),
-        Component::Enchantments(list) | Component::StewEffects(list) => {
-            list.len().saturating_mul(8).saturating_add(16)
-        }
-        Component::BannerPatterns(layers) => layers.len().saturating_mul(8).saturating_add(16),
-        Component::AttackRange(_) => 32,
-        Component::Potion { rest, .. } => rest.len().saturating_add(32),
-        Component::Profile(profile) => {
-            let mut total = 32usize;
-            for value in [
-                &profile.name,
-                &profile.skin.body,
-                &profile.skin.cape,
-                &profile.skin.elytra,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                total = total.saturating_add(str_bytes(value));
-            }
-            for (name, value, signature) in &profile.properties {
-                total = total
-                    .saturating_add(str_bytes(name))
-                    .saturating_add(str_bytes(value));
-                if let Some(signature) = signature {
-                    total = total.saturating_add(str_bytes(signature));
-                }
-            }
-            total
-        }
-        Component::CustomModelData {
-            floats,
-            flags,
-            strings,
-            colors,
-        } => floats
-            .len()
-            .saturating_mul(4)
-            .saturating_add(flags.len())
-            .saturating_add(colors.len().saturating_mul(4))
-            .saturating_add(strings.iter().fold(32usize, |total, value| {
-                total.saturating_add(str_bytes(value))
-            })),
-        Component::TooltipDisplay { hidden, .. } => {
-            hidden.len().saturating_mul(8).saturating_add(16)
-        }
-        Component::WritableBook { pages, filtered } => pages
-            .iter()
-            .chain(filtered.iter().flatten())
-            .fold(32usize, |total, page| total.saturating_add(str_bytes(page))),
-        Component::WrittenBook(book) => {
-            let mut total = str_bytes(&book.title)
-                .saturating_add(str_bytes(&book.author))
-                .saturating_add(32);
-            if let Some(title) = &book.title_filtered {
-                total = total.saturating_add(str_bytes(title));
-            }
-            for page in book
-                .pages
-                .iter()
-                .chain(book.pages_filtered.iter().flatten())
-            {
-                total = total.saturating_add(tag_bytes(page));
-            }
-            total
-        }
-        Component::Stacks(stacks) => stacks.iter().fold(16usize, |total, stack| {
-            total.saturating_add(stack_bytes(stack, true))
-        }),
-        Component::Fireworks { explosions, .. } => {
-            explosions.iter().fold(16usize, |total, value| {
-                total.saturating_add(explosion_bytes(value))
-            })
-        }
-        Component::FireworkExplosion(value) => explosion_bytes(value),
-        Component::LodestoneTracker { target, .. } => match target {
-            Some((dimension, _)) => str_bytes(dimension).saturating_add(32),
-            None => 8,
-        },
-        Component::Trim { .. } => 16,
-        Component::TrimDirect { material, pattern } => {
-            let material = match material {
-                TrimHolder::Id(_) => 8,
-                TrimHolder::Direct(value) => {
-                    str_bytes(&value.palette_id).saturating_add(tag_bytes(&value.description))
-                }
-            };
-            let pattern = match pattern {
-                TrimHolder::Id(_) => 8,
-                TrimHolder::Direct(value) => str_bytes(&value.asset_id)
-                    .saturating_add(tag_bytes(&value.description))
-                    .saturating_add(8),
-            };
-            material.saturating_add(pattern).saturating_add(16)
-        }
-        Component::Raw(bytes) => bytes.len().saturating_add(16),
-    }
-}
-fn stack_bytes(stack: &Stack, include_count: bool) -> usize {
-    let mut total = 32usize;
-    if include_count {
-        total = total.saturating_add(8);
-    }
-    for (_, component) in &stack.added {
-        total = total
-            .saturating_add(component_bytes(component))
-            .saturating_add(16);
-    }
-    total.saturating_add(stack.removed.len().saturating_mul(8))
-}
-/// Upper-bound size of the normalized stack, or `None` past the per-entry
-/// budget: the stored copy is only kept when this fits, mirroring the old
-/// serialized-key length gate without serializing.
-fn stack_bytes_checked(stack: &Stack) -> Option<usize> {
-    let bytes = stack_bytes(stack, false);
-    (bytes <= CACHE_ENTRY_BYTES).then_some(bytes)
-}
-
 const DYES: &[&str] = &[
     "white",
     "orange",

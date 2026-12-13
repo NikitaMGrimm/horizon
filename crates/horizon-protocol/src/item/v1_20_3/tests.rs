@@ -213,6 +213,24 @@ fn original_nbt_cache_rejects_oversized_stacks_and_keeps_nested_counts() {
 }
 
 #[test]
+fn original_nbt_cache_rejects_stacks_whose_heap_exceeds_the_entry_budget() {
+    // Serialized, 10,000 `Tag::Byte`s are ~10 KiB; in heap each `Tag` element
+    // costs ~32 bytes, so the exact `OwnedHeap` size exceeds the per-entry
+    // budget and the stack must not be retained even though its wire form
+    // looks small.
+    let mut cache = Cache::default();
+    let mut stack = Stack::new(1, 1);
+    stack.added.push((
+        component::CUSTOM_DATA,
+        Component::Nbt(Tag::List(vec![Tag::Byte(0); 10_000])),
+    ));
+    assert!(crate::retained::OwnedHeap::owned_heap_bytes(&stack) > CACHE_ENTRY_BYTES);
+    cache.remember(&stack, Tag::End);
+    assert!(cache.entries.is_empty());
+    assert_eq!(cache.original(&stack), None);
+}
+
+#[test]
 fn original_nbt_cache_key_is_renumbering_independent() {
     use crate::adapter::{ServerVersion, ids::Way};
     let tag = Tag::compound([("HorizonFixture", Tag::Int(42))]);
