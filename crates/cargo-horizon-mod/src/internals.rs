@@ -283,15 +283,17 @@ fn reclaim_orphaned_temporaries(path: &Path) {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
     let parent = parent.unwrap_or_else(|| Path::new("."));
+    let prefix = format!(".{target}.");
     let Ok(entries) = fs::read_dir(parent) else {
         return;
     };
     let own = std::process::id();
     for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
             continue;
         };
-        let Some(pid) = parse_temporary_owner(&name, &target) else {
+        let Some(pid) = parse_temporary_owner(name, &prefix) else {
             continue;
         };
         if pid == 0 || pid == own || process_is_running(pid) {
@@ -312,17 +314,15 @@ fn reclaim_orphaned_temporaries(path: &Path) {
 #[cfg(not(unix))]
 fn reclaim_orphaned_temporaries(_path: &Path) {}
 
-/// The owner PID of a temporary named `.{target}.{pid}.{number}.tmp`, strictly parsed:
-/// both numbers are canonical decimals, so leading zeros, signs, extra components and
-/// overflow never match a name a writer produced.
+/// The owner PID of a temporary named `{prefix}{pid}.{number}.tmp`, where `prefix` is
+/// `.{target}.`, strictly parsed: both numbers are canonical decimals, so leading
+/// zeros, signs, extra components and overflow never match a name a writer produced.
 #[cfg(unix)]
-fn parse_temporary_owner(file_name: &str, target: &str) -> Option<u32> {
-    if target.is_empty() {
+fn parse_temporary_owner(file_name: &str, prefix: &str) -> Option<u32> {
+    if prefix.is_empty() {
         return None;
     }
-    let remainder = file_name
-        .strip_prefix(&format!(".{target}."))?
-        .strip_suffix(".tmp")?;
+    let remainder = file_name.strip_prefix(prefix)?.strip_suffix(".tmp")?;
     let (pid, number) = remainder.split_once('.')?;
     let pid = parse_canonical_decimal::<u32>(pid)?;
     // A second dot would be an extra component, never part of the sequence number.
@@ -344,9 +344,10 @@ where
     text.parse().ok()
 }
 
-/// Whether process `pid` is running. One this user may not look at counts as running,
-/// as does a PID that cannot be asked about safely: `0`, negative or overflowing values
-/// are never passed to `kill`.
+/// Whether process `pid` is running. Only `ESRCH` counts as dead: one this user may
+/// not look at (`EPERM`), any other error, and a PID that cannot be asked about
+/// safely (`0`, negative or overflowing values, never passed to `kill`) all count
+/// as running.
 #[cfg(unix)]
 fn process_is_running(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -357,7 +358,7 @@ fn process_is_running(pid: u32) -> bool {
     }
     // SAFETY: signal 0 sends nothing, it only asks whether the process is there.
     let sent = unsafe { libc::kill(pid, 0) };
-    sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    sent == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 fn replace(text: &str, entries: &[ListedInternal]) -> Result<(String, String), String> {
@@ -681,32 +682,33 @@ mod tests {
         assert!(!dangling.exists());
     }
 
-    /// A PID that was a real process and is now dead: this test binary run with a filter
-    /// matching no test exits at once, so nothing is hardcoded.
+    /// A PID no process holds, found without starting any process: numbers at the
+    /// kernel PID ceiling are unused on a test runner, and the real
+    /// `process_is_running` check (`kill(pid, 0)` answering `ESRCH`) confirms it.
     #[cfg(unix)]
-    fn exited_child_pid() -> u32 {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "reclaim_no_such_test_exists"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        assert!(child.wait().unwrap().success());
-        assert!(!process_is_running(pid));
-        pid
+    fn dead_pid() -> u32 {
+        (1..=4_194_304)
+            .rev()
+            .find(|pid| *pid != std::process::id() && !process_is_running(*pid))
+            .expect("a dead PID at or below the kernel ceiling")
     }
 
     #[cfg(unix)]
     #[test]
     fn parse_temporary_owner_strictly_matches_this_targets_temporaries() {
+        let prefix = ".horizon-mod.toml.";
         assert_eq!(
-            parse_temporary_owner(".horizon-mod.toml.123.4.tmp", "horizon-mod.toml"),
+            parse_temporary_owner(".horizon-mod.toml.123.4.tmp", prefix),
             Some(123)
         );
         assert_eq!(
-            parse_temporary_owner(".horizon-mod.toml.0.0.tmp", "horizon-mod.toml"),
+            parse_temporary_owner(".horizon-mod.toml.0.0.tmp", prefix),
             Some(0)
+        );
+        // A target whose own name contains dots still parses by its exact prefix.
+        assert_eq!(
+            parse_temporary_owner(".libfoo.so.1.123.4.tmp", ".libfoo.so.1."),
+            Some(123)
         );
         for name in [
             ".other.toml.123.4.tmp",
@@ -716,18 +718,19 @@ mod tests {
             ".horizon-mod.toml.123.04.tmp",
             ".horizon-mod.toml.notapid.4.tmp",
             ".horizon-mod.toml.-1.4.tmp",
+            ".horizon-mod.toml.+1.4.tmp",
             ".horizon-mod.toml..4.tmp",
             ".horizon-mod.toml.123..tmp",
             ".horizon-mod.toml.99999999999999999999.4.tmp",
             ".horizon-mod.toml.123.4.tmp.bak",
             "horizon-mod.toml.123.4.tmp",
         ] {
-            assert_eq!(
-                parse_temporary_owner(name, "horizon-mod.toml"),
-                None,
-                "{name}"
-            );
+            assert_eq!(parse_temporary_owner(name, prefix), None, "{name}");
         }
+        assert_eq!(
+            parse_temporary_owner(".libfoo.so.2.123.4.tmp", ".libfoo.so.1."),
+            None
+        );
         assert_eq!(
             parse_temporary_owner(".horizon-mod.toml.123.4.tmp", ""),
             None
@@ -739,7 +742,9 @@ mod tests {
     fn atomic_write_reclaims_a_temporary_left_by_a_dead_writer() {
         let dir = Scratch::new("reclaim-dead");
         let path = dir.join("horizon-mod.toml");
-        let dead = exited_child_pid();
+        let dead = dead_pid();
+        assert!(process_is_running(std::process::id()));
+        assert!(!process_is_running(dead));
         let orphaned = dir.join(format!(".horizon-mod.toml.{dead}.42.tmp"));
         fs::write(&orphaned, "orphan").unwrap();
         atomic_write(&path, "written".into()).unwrap();
@@ -752,7 +757,7 @@ mod tests {
     fn atomic_write_reclaim_leaves_temporaries_that_must_stay() {
         let dir = Scratch::new("reclaim-keeps");
         let path = dir.join("horizon-mod.toml");
-        let dead = exited_child_pid();
+        let dead = dead_pid();
         let own = std::process::id();
 
         let live = dir.join(format!(".horizon-mod.toml.{own}.1.tmp"));
