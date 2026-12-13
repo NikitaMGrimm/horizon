@@ -7,6 +7,7 @@ use crate::{
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 const HISTORY: usize = 160;
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -44,6 +45,35 @@ impl<const N: usize> std::fmt::Write for StackStr<N> {
     }
 }
 
+/// When the last frame reached the screen, for timing the counters that describe
+/// presented frames. A redraw pass that draws nothing (the swapchain gave it no
+/// image) must not advance this clock, so the skipped passes fold into the next
+/// presented frame's interval instead of timing that frame from the last empty
+/// pass. Simulation keeps its own per-pass delta; this clock is only for the
+/// frame-time/FPS counters.
+#[derive(Clone, Copy, Debug)]
+pub struct PresentedClock {
+    last_presented: Instant,
+}
+impl PresentedClock {
+    pub fn new(start: Instant) -> Self {
+        Self {
+            last_presented: start,
+        }
+    }
+    /// Time since the last presented frame at `now`, without advancing the clock.
+    pub fn elapsed_at(&self, now: Instant) -> Duration {
+        now.duration_since(self.last_presented)
+    }
+    /// Time since the last presented frame, advancing the clock to `now`. Call
+    /// only for a pass that actually presented a frame.
+    pub fn presented(&mut self, now: Instant) -> Duration {
+        let elapsed = self.elapsed_at(now);
+        self.last_presented = now;
+        elapsed
+    }
+}
+
 #[derive(Default)]
 pub struct FrameGraph {
     /// Frame, CPU, GPU and wait milliseconds of recent frames, oldest first.
@@ -53,9 +83,13 @@ pub struct FrameGraph {
     pub dynamic_scale: Option<u32>,
 }
 impl FrameGraph {
-    /// One frame's times. `wait_ms`: the render thread blocked on the GPU or the display
-    /// (acquiring, presenting, the submit thread), in the frame but in neither the CPU's time
-    /// nor the GPU's.
+    /// One presented frame's times. `wait_ms`: the render thread blocked on the GPU or the
+    /// display (acquiring, presenting, the submit thread), in the frame but in neither the
+    /// CPU's time nor the GPU's. GPU timestamps arrive asynchronously, a frame or more
+    /// behind the frame that submits them, so a pass with no fresh sample (`gpu_ms: None`)
+    /// repeats the last known GPU time instead of reporting 0; `frame_ms` is the interval
+    /// since the last presented frame, so the held value is never paired with the tiny
+    /// interval of an empty pass.
     pub fn record(&mut self, frame_ms: f32, cpu_ms: f32, gpu_ms: Option<f32>, wait_ms: f32) {
         let gpu = gpu_ms.unwrap_or_else(|| self.frames.back().map_or(0.0, |f| f.2));
         if self.frames.len() == HISTORY {
@@ -208,5 +242,74 @@ impl FrameGraph {
                 rgba(255, 255, 255, 90),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn presented_frames_without_skips_time_from_the_last_presented_frame() {
+        let start = Instant::now();
+        let mut clock = PresentedClock::new(start);
+        assert_eq!(clock.presented(at(start, 16)), Duration::from_millis(16));
+        assert_eq!(clock.presented(at(start, 32)), Duration::from_millis(16));
+        assert_eq!(clock.presented(at(start, 80)), Duration::from_millis(48));
+    }
+
+    #[test]
+    fn skipped_passes_fold_into_the_next_presented_frame() {
+        let start = Instant::now();
+        let mut clock = PresentedClock::new(start);
+        assert_eq!(clock.presented(at(start, 16)), Duration::from_millis(16));
+        // Empty redraw passes peek at the interval but never advance the clock.
+        for ms in [20, 24, 40] {
+            assert_eq!(
+                clock.elapsed_at(at(start, ms)),
+                Duration::from_millis(ms - 16)
+            );
+        }
+        // The next shown frame is timed from the last shown one (32 ms), not
+        // from the 40 ms empty pass (8 ms, which would read as 125 fps).
+        let shown = clock.presented(at(start, 48));
+        assert_eq!(shown, Duration::from_millis(32));
+        assert!((1.0 / shown.as_secs_f32() - 31.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_per_pass_delta_still_covers_every_pass() {
+        // The simulation delta (`Game::previous`) advances on every pass, skipped
+        // or not; presented intervals partition the same wall time by shown frames.
+        let start = Instant::now();
+        let mut previous = start;
+        let mut clock = PresentedClock::new(start);
+        let mut sim_total = Duration::ZERO;
+        let mut presented_total = Duration::ZERO;
+        for (ms, shown) in [(16, true), (20, false), (24, false), (48, true), (64, true)] {
+            let now = at(start, ms);
+            sim_total += now.duration_since(previous);
+            previous = now;
+            if shown {
+                presented_total += clock.presented(now);
+            }
+        }
+        assert_eq!(sim_total, Duration::from_millis(64));
+        assert_eq!(presented_total, Duration::from_millis(64));
+    }
+
+    #[test]
+    fn a_frame_without_a_fresh_gpu_sample_keeps_the_last_gpu_time() {
+        let mut graph = FrameGraph::default();
+        graph.record(16.0, 5.0, None, 1.0);
+        assert_eq!(graph.frames[0].2, 0.0);
+        graph.record(16.0, 5.0, Some(3.6), 1.0);
+        graph.record(33.0, 8.0, None, 2.0);
+        // The held GPU time is paired with the presented frame's own interval.
+        assert_eq!(graph.frames[2], (33.0, 8.0, 3.6, 2.0));
     }
 }
