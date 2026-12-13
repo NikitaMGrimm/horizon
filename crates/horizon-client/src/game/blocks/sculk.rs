@@ -1262,14 +1262,13 @@ impl Game<'_> {
         laps.lap("sculk_entity_events");
     }
     /// Prime the entity trackers at tick start when a listener is present
-    /// (called from `tick_world` before any entity moves, and from `tick`
-    /// before the window player's own movement): baselines taken here are
-    /// start-of-tick state, so the end-of-tick scan still sees — and
-    /// posts — this tick's genuine steps, landings, splashes, mounts and
-    /// hits. Priming only in `tick_sculk_entities` (after movement) would
-    /// baseline those away on the very tick a sensor/warden/allay first
-    /// appears between ticks. A remote copy keeps its tracking, as its
-    /// events are not posted from here.
+    /// (called from `tick_world` before any entity moves): baselines taken
+    /// here are start-of-tick state, so the end-of-tick scan still sees —
+    /// and posts — this tick's genuine steps, landings, splashes, mounts
+    /// and hits. Priming only in `tick_sculk_entities` (after movement)
+    /// would baseline those away on the very tick a sensor/warden/allay
+    /// first appears between ticks. A remote copy keeps its tracking, as
+    /// its events are not posted from here.
     pub(super) fn sculk_prime_if_listening(&mut self) {
         if self.remote.is_none()
             && !self.sculk.trackers_primed
@@ -1358,14 +1357,18 @@ impl Game<'_> {
     /// counters the entities keep themselves: a mob's and the player's
     /// `moveDist`/`nextStep` (already advanced by their own movement
     /// emission while idle), the hits each mob already took, and the
-    /// rides already in place. Vehicles keep no counters of their own, so
-    /// theirs start at where they stand. Nothing is posted.
+    /// rides already in place. Vehicles keep no counters of their own,
+    /// and `vehicle_steps` swaps with the level (`swap_level` forces a
+    /// re-prime on every swap), so existing vehicle entries and
+    /// `falling_items` are kept and only missing vehicles start where
+    /// they stand — clearing them here would reset every cart and boat
+    /// to zero travel on multi-level servers each time levels alternate.
+    /// (After an idle stretch both are already empty: the idle tick
+    /// clears them.) Nothing is posted.
     fn sculk_prime_entity_trackers(&mut self) {
         self.sculk.steps.clear();
         self.sculk.damaged.clear();
         self.sculk.mounts.clear();
-        self.sculk.vehicle_steps.clear();
-        self.sculk.falling_items.clear();
         let player = self.player.as_ref().map(|p| {
             (
                 [p.position.x, p.position.y, p.position.z],
@@ -1431,29 +1434,23 @@ impl Game<'_> {
         }
         for i in 0..self.carts.len() {
             let c = &self.carts[i];
-            self.sculk.vehicle_steps.insert(
-                c.id,
-                Steps {
-                    move_dist: 0.0,
-                    next_step: 1.0,
-                    last: [c.position.x, c.position.y, c.position.z],
-                    on_ground: c.on_ground,
-                    in_water: c.in_water,
-                },
-            );
+            self.sculk.vehicle_steps.entry(c.id).or_insert(Steps {
+                move_dist: 0.0,
+                next_step: 1.0,
+                last: [c.position.x, c.position.y, c.position.z],
+                on_ground: c.on_ground,
+                in_water: c.in_water,
+            });
         }
         for i in 0..self.boats.len() {
             let b = &self.boats[i];
-            self.sculk.vehicle_steps.insert(
-                b.id,
-                Steps {
-                    move_dist: 0.0,
-                    next_step: 1.0,
-                    last: [b.position.x, b.position.y, b.position.z],
-                    on_ground: b.on_ground,
-                    in_water: b.in_liquid(),
-                },
-            );
+            self.sculk.vehicle_steps.entry(b.id).or_insert(Steps {
+                move_dist: 0.0,
+                next_step: 1.0,
+                last: [b.position.x, b.position.y, b.position.z],
+                on_ground: b.on_ground,
+                in_water: b.in_liquid(),
+            });
         }
     }
     /// The block entity phase for sculk: vibration tickers and catalysts, in
@@ -3508,6 +3505,80 @@ mod tests {
             assert_eq!(
                 heard,
                 Some(("minecraft:step", Some(EventSource::Entity(71))))
+            );
+        });
+    }
+
+    /// Multi-level servers swap sculk state between levels every tick
+    /// (`swap_level` unprimes both), so priming must not reset vehicle
+    /// steps: a cart rolling on rails keeps accumulating travel across
+    /// swaps and its steps still reach the sensor.
+    #[test]
+    #[ignore = "daily"]
+    fn a_minecart_keeps_its_sculk_steps_across_level_swaps() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use horizon_client::chunk::Chunk;
+        use horizon_gameplay::minecarts::{CartKind, Minecart};
+        use std::sync::Arc;
+
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.sculk_prepare();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let (stone, rail) = {
+                let registry = &game.pack.assets.registry;
+                (
+                    registry.default_state("minecraft:stone").unwrap(),
+                    registry.default_state("minecraft:rail").unwrap(),
+                )
+            };
+            for x in 0..8 {
+                game.world.set(x, 63, 1, stone).unwrap();
+                game.world.set(x, 64, 1, rail).unwrap();
+            }
+            let sensor = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:sculk_sensor")
+                .unwrap();
+            game.world.set(6, 64, 4, sensor).unwrap();
+            game.sculk_sync_index();
+            let mut cart = Minecart::new(71, CartKind::Rideable, Vec3::new(0.5, 64.0625, 1.5));
+            cart.on_rails = true;
+            game.carts.push(cart);
+            game.sculk.falling_items.insert(999);
+
+            // Another level's sculk state, ticked between this level's
+            // ticks: every swap unprimes, so each tick here re-primes.
+            let mut other = SculkState::default();
+            for tick in 0..10 {
+                game.sculk_prime_if_listening();
+                game.carts
+                    .update(0, |c| c.position = Vec3::new(0.5 + 0.4 * f64::from(tick), 64.0625, 1.5));
+                game.tick_entity_events();
+                game.sculk.swap_level(&mut other);
+                game.sculk_prime_if_listening();
+                game.sculk.swap_level(&mut other);
+            }
+            assert!(
+                game.sculk.falling_items.contains(&999),
+                "priming across swaps keeps falling items (only idle ticks clear them)"
+            );
+            let (info, _) = game
+                .sculk_entity((6, 64, 4))
+                .unwrap()
+                .vibration
+                .selector
+                .current
+                .expect("the sensor heard the rolling cart across level swaps");
+            assert_eq!(info.event, "minecraft:step");
+            assert_eq!(info.source, Some(EventSource::Entity(71)));
+            assert_eq!(
+                game.sculk.vehicle_steps[&71].next_step, 2.0,
+                "travel accumulated across swaps until the step was earned"
             );
         });
     }

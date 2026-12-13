@@ -4952,10 +4952,6 @@ impl Game<'_> {
         if !self.is_logical_server() {
             // Screen and other shared-host hooks can only stage payloads; publish them now.
             self.flush_shared_payloads();
-            // Prime sculk trackers before the window player moves (a
-            // listener present at tick start baselines pre-move, so this
-            // tick's steps and hits are still posted at tick end).
-            self.sculk_prime_if_listening();
             self.tick_client_lead()?;
             if self.remote.is_some() {
                 return self.with_residency_tick(Self::tick_remote);
