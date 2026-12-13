@@ -121,7 +121,8 @@ struct GrantMending;
 #[mod_api::__subscriptions]
 impl mod_api::Hooks for GrantMending {
     fn get_enchantment_level(&self, event: &mut mod_api::GetEnchantmentLevelEvent<'_>) {
-        if mod_api::__private::item_key_id(event.stack.item()) != Some("minecraft:diamond_pickaxe")
+        if mod_api::__private::item_key_id(event.stack.item()).as_deref()
+            != Some("minecraft:diamond_pickaxe")
         {
             return;
         }

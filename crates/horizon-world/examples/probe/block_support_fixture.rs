@@ -24,9 +24,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
     let tag = read("cached-support.nbt")?;
-    let support = CachedBlockSupportRegistry::from_nbt(&tag, &registry)?;
+    let support = CachedBlockSupportRegistry::from_nbt(&tag, registry.clone())?;
     assert_eq!(registry.len(), 35723);
     assert_eq!(support.cached_state_count(), 35524);
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
@@ -60,7 +60,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut bad = tag.clone();
     *bad.get_mut("Kind").unwrap() = Tag::String("collision".into());
-    assert!(CachedBlockSupportRegistry::from_nbt(&bad, &registry).is_err());
+    assert!(CachedBlockSupportRegistry::from_nbt(&bad, registry.clone()).is_err());
     assert!(
         support
             .is_face_sturdy(

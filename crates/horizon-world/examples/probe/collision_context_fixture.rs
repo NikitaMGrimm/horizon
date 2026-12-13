@@ -187,14 +187,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).expect("private fixture directory");
     let dir = Path::new(&arg);
     let registry = if dir.join("block-registry.nbt").exists() {
-        Some(BlockRegistry::from_nbt(
+        Some(std::sync::Arc::new(BlockRegistry::from_nbt(
             &nbt::read_named(
                 &fs::read(dir.join("block-registry.nbt"))?,
                 Limits::default(),
             )?
             .0
             .tag,
-        )?)
+        )?))
     } else {
         None
     };
@@ -208,7 +208,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(io::Error::other)?
             .0
             .tag;
-            CachedCollisionRegistry::from_nbt(&tag, registry).map(std::sync::Arc::new)
+            CachedCollisionRegistry::from_nbt(&tag, registry.clone()).map(std::sync::Arc::new)
         })
         .transpose()?;
     let collisions = cached

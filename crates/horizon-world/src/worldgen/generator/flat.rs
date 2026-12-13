@@ -136,7 +136,7 @@ impl OverworldGenerator {
         structures: bool,
         level_type: &Value,
     ) -> Result<Pipeline<XoroshiroRandom>, GeneratorError> {
-        let registry = data.registry;
+        let registry = &data.registry;
         let (level_min_y, level_height) =
             overrides::LevelHeight::of_type(level_type, &data.dimension_types)
                 .map_or((-64, 384), |h| (h.min_y, h.height));

@@ -1213,8 +1213,8 @@ mod tests {
         let Some(root) = fixture() else {
             return;
         };
-        let registry = super::super::load_registry(&root.0).unwrap();
-        let original = super::super::load_uncached(&registry, &root.0).unwrap();
+        let registry = std::sync::Arc::new(super::super::load_registry(&root.0).unwrap());
+        let original = super::super::load_uncached(registry.clone(), &root.0).unwrap();
         let captured = Snapshot::capture(&original);
         let restored = captured.restore(&registry).unwrap();
         assert_eq!(
@@ -1229,7 +1229,7 @@ mod tests {
         let Some(root) = fixture() else {
             return;
         };
-        let registry = super::super::load_registry(&root.0).unwrap();
+        let registry = std::sync::Arc::new(super::super::load_registry(&root.0).unwrap());
         let dir = root.0.join("game/.horizon-cache");
         let bindings = [
             ("minecraft:fire", "minecraft:fire"),
@@ -1262,7 +1262,7 @@ mod tests {
             .unwrap();
 
             assert!(load_from(&dir, &registry, &root.0).is_none());
-            let fresh = super::super::load_uncached(&registry, &root.0).unwrap();
+            let fresh = super::super::load_uncached(registry.clone(), &root.0).unwrap();
             write(&dir, &registry, &root.0, &fresh).unwrap();
             let cached = load_from(&dir, &registry, &root.0).expect("cache hit");
 
@@ -1340,11 +1340,11 @@ mod tests {
         };
         // The game's cache folder, apart from the resources.
         let dir = root.0.join("game/.horizon-cache");
-        let registry = super::super::load_registry(&root.0).unwrap();
+        let registry = std::sync::Arc::new(super::super::load_registry(&root.0).unwrap());
         // What `data::load` does once `set_dir` gave it a folder.
         let load_or_build = || {
             load_from(&dir, &registry, &root.0).unwrap_or_else(|| {
-                let built = super::super::load_uncached(&registry, &root.0).unwrap();
+                let built = super::super::load_uncached(registry.clone(), &root.0).unwrap();
                 write(&dir, &registry, &root.0, &built).unwrap();
                 built
             })

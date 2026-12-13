@@ -2800,8 +2800,8 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
         let data = super::super::MobData::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -2815,13 +2815,14 @@ mod tests {
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items = crate::items::Items::load(
             &root,
-            registry,
+            &registry,
             &facts,
             &horizon_world::loot::PackOverlay::NONE,
             &defaults,
         )
         .unwrap();
-        let collision = std::sync::Arc::new(crate::collisions::load(&root, registry).unwrap());
+        let collision =
+            std::sync::Arc::new(crate::collisions::load(&root, registry.clone()).unwrap());
         let suffocation =
             crate::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation).unwrap();
         let lid_openers = std::collections::HashMap::new();
@@ -2853,7 +2854,7 @@ mod tests {
                 professions: crate::mobs::villager::profession_table(),
                 loop_context: crate::test_resources::server_loop_context(),
                 world: &world,
-                registry,
+                registry: &registry,
                 facts: &facts,
                 fluid_tables: &motion.fluids,
                 attributes: &motion.attributes,
@@ -2947,8 +2948,8 @@ mod tests {
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources"),
         );
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
         let data = super::super::MobData::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -2962,13 +2963,14 @@ mod tests {
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items = crate::items::Items::load(
             &root,
-            registry,
+            &registry,
             &facts,
             &horizon_world::loot::PackOverlay::NONE,
             &defaults,
         )
         .unwrap();
-        let collision = std::sync::Arc::new(crate::collisions::load(&root, registry).unwrap());
+        let collision =
+            std::sync::Arc::new(crate::collisions::load(&root, registry.clone()).unwrap());
         let suffocation =
             crate::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation).unwrap();
         let lid_openers = std::collections::HashMap::new();
@@ -2992,7 +2994,7 @@ mod tests {
                 professions: crate::mobs::villager::profession_table(),
                 loop_context: crate::test_resources::server_loop_context(),
                 world: &world,
-                registry,
+                registry: &registry,
                 facts: &facts,
                 fluid_tables: &motion.fluids,
                 attributes: &motion.attributes,
@@ -3085,8 +3087,8 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
         let data = super::super::MobData::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -3100,13 +3102,14 @@ mod tests {
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items = crate::items::Items::load(
             &root,
-            registry,
+            &registry,
             &facts,
             &horizon_world::loot::PackOverlay::NONE,
             &defaults,
         )
         .unwrap();
-        let collision = std::sync::Arc::new(crate::collisions::load(&root, registry).unwrap());
+        let collision =
+            std::sync::Arc::new(crate::collisions::load(&root, registry.clone()).unwrap());
         let suffocation =
             crate::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation).unwrap();
         let lid_openers = std::collections::HashMap::new();
@@ -3132,7 +3135,7 @@ mod tests {
             professions: crate::mobs::villager::profession_table(),
             loop_context: crate::test_resources::server_loop_context(),
             world: &world,
-            registry,
+            registry: &registry,
             facts: &facts,
             fluid_tables: &motion.fluids,
             attributes: &motion.attributes,
@@ -3230,8 +3233,8 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
         let data = super::super::MobData::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
@@ -3245,13 +3248,14 @@ mod tests {
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items = crate::items::Items::load(
             &root,
-            registry,
+            &registry,
             &facts,
             &horizon_world::loot::PackOverlay::NONE,
             &defaults,
         )
         .unwrap();
-        let collision = std::sync::Arc::new(crate::collisions::load(&root, registry).unwrap());
+        let collision =
+            std::sync::Arc::new(crate::collisions::load(&root, registry.clone()).unwrap());
         let suffocation =
             crate::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation).unwrap();
         let lid_openers = std::collections::HashMap::new();
@@ -3285,7 +3289,7 @@ mod tests {
                 asks_is_ladder: false,
                 teams: Default::default(),
                 world: &world,
-                registry,
+                registry: &registry,
                 facts: &facts,
                 fluid_tables: &motion.fluids,
                 movement: &motion.blocks,
@@ -3343,7 +3347,7 @@ mod tests {
                     &w,
                     &mut DamageLevel::lent(
                         &world,
-                        registry,
+                        &registry,
                         &mut lent,
                         Some(&items),
                         None,

@@ -47,7 +47,7 @@ impl Game<'_> {
             }
         }
         self.hot_hoppers(128, RADIUS)?;
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let mut keys: Vec<(i32, i32)> = (-RADIUS..=RADIUS)
             .flat_map(|x| (-RADIUS..=RADIUS).map(move |z| (x, z)))
             .collect();
@@ -66,7 +66,7 @@ impl Game<'_> {
             for _ in 0..ROUNDS {
                 saved.clear();
                 for chunk in self.with_entities(&chunks) {
-                    let root = save::encode(&chunk, registry, world_biomes!(self));
+                    let root = save::encode(&chunk, &registry, world_biomes!(self));
                     let stored = nbt::write_named(&root, Limits::default())
                         .map_err(|error| error.to_string())
                         .and_then(|bytes| {
@@ -97,7 +97,7 @@ impl Game<'_> {
                                 .map_err(|error| error.to_string())
                         })
                         .and_then(|(root, _)| {
-                            save::decode(&root, registry, world_biomes!(self))
+                            save::decode(&root, &registry, world_biomes!(self))
                                 .ok_or_else(|| "a saved chunk did not load".to_owned())
                         });
                     match loaded {

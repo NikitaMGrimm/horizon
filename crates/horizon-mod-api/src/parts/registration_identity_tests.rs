@@ -79,11 +79,8 @@ mod block_tests {
         ] {
             assert_eq!(block_key(name), None);
         }
-        assert_eq!(block_id(air), Some("minecraft:air"));
-        let ordered: Vec<_> = block_keys()
-            .into_iter()
-            .filter_map(|key| block_id(key))
-            .collect();
+        assert_eq!(block_id(air).as_deref(), Some("minecraft:air"));
+        let ordered: Vec<_> = block_keys().into_iter().filter_map(block_id).collect();
         assert_eq!(
             ordered,
             [
@@ -164,7 +161,7 @@ mod key_order_tests {
         .unwrap();
         let ordered: Vec<_> = super::block_keys()
             .into_iter()
-            .filter_map(|key| mod_vocab::__private::parts_installation::block_id(key))
+            .filter_map(mod_vocab::__private::parts_installation::block_id)
             .collect();
         assert_eq!(
             ordered,
@@ -266,7 +263,7 @@ mod item_tests {
             ),
             Ok(apple)
         );
-        assert_eq!(item_id(apple), Some("minecraft:apple"));
+        assert_eq!(item_id(apple).as_deref(), Some("minecraft:apple"));
         assert!(mod_vocab::__private::parts_installation::validate_item_key(3).is_err());
     }
 }
@@ -311,7 +308,7 @@ mod fluid_mapping_tests {
             .enumerate()
         {
             let key = super::world_fluid_key(index).unwrap();
-            assert_eq!(super::fluid_id(key), Some(*expected));
+            assert_eq!(super::fluid_id(key).as_deref(), Some(*expected));
         }
         assert!(super::world_fluid_key(3).is_none());
     }

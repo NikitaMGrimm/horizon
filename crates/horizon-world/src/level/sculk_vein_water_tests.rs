@@ -10,7 +10,7 @@ use horizon_core::random::LegacyRandom;
 use std::{collections::HashMap, path::PathBuf, sync::OnceLock};
 
 struct Fixture {
-    registry: BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     behaviours: Behaviours,
 }
 
@@ -32,8 +32,8 @@ fn fixture() -> Option<&'static Fixture> {
                 );
                 return None;
             }
-            let registry = data::load_registry(&root).expect("registry");
-            let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
+            let registry = std::sync::Arc::new(data::load_registry(&root).expect("registry"));
+            let behaviours = Behaviours::load(registry.clone(), &root).expect("behaviours");
             Some(Fixture {
                 registry,
                 behaviours,

@@ -36,7 +36,7 @@ impl StructureState {
 pub(super) struct StructureState {
     pub(super) registry: StructureRegistry,
     pub(super) resources: Arc<StructureResources>,
-    pub(super) bindings: FeatureBlockBindings<'static>,
+    pub(super) bindings: FeatureBlockBindings,
     possible_sets: Vec<usize>,
     /// Structure indices of each decoration step, in registry order.
     pub(super) by_step: Vec<Vec<usize>>,
@@ -312,7 +312,7 @@ impl GeneratorData {
     }
     pub(in crate::worldgen) fn structure_block_bindings(
         &self,
-    ) -> Result<FeatureBlockBindings<'static>, super::DecodeError> {
+    ) -> Result<FeatureBlockBindings, super::DecodeError> {
         let mut bindings = self.feature_block_bindings()?;
         // Processors that test what a block is made of read canOcclude.
         if let Some(blocks) = self
@@ -627,7 +627,7 @@ impl StructureState {
     fn saved_pool_piece(
         piece: &horizon_core::nbt::Tag,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Option<Piece> {
         saved_piece_id(piece)?;
         PoolPiece::from_saved(&tag_json(piece), resources, bindings)
@@ -644,7 +644,7 @@ impl StructureState {
         piece: &horizon_core::nbt::Tag,
         def: &StructureDef,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Option<Piece> {
         if let Some(pool) = Self::saved_pool_piece(piece, resources, bindings) {
             return Some(pool);
@@ -668,7 +668,7 @@ impl StructureState {
         let types = super::structure::mod_types::mod_structure_types();
         types
             .get(&*id)?
-            .load_piece(resources.registry, map)
+            .load_piece(&resources.registry, map)
             .map(Piece::Legacy)
     }
     pub(super) fn set_saved_starts(&self, source: Arc<super::generator::SavedStructureStarts>) {
@@ -1187,7 +1187,7 @@ pub(super) fn read_saved_start(
     tag: &horizon_core::nbt::Tag,
     seed: i64,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
 ) -> Option<StructureStart> {
     use horizon_core::nbt::Tag;
     if !matches!(tag.get("id"), Some(Tag::String(id)) if id.to_string_lossy() == def.name) {
@@ -1393,15 +1393,15 @@ mod tests {
         )
         .unwrap();
         *tag.get_mut("DataVersion").unwrap() = Tag::Int(crate::DATA_VERSION);
-        let blocks: &'static _ = Box::leak(Box::new(BlockRegistry::from_nbt(&tag).unwrap()));
+        let blocks = std::sync::Arc::new(BlockRegistry::from_nbt(&tag).unwrap());
         let resources = StructureResources::new(
-            blocks,
+            blocks.clone(),
             crate::worldgen::structure::StateTransforms::default(),
             std::path::Path::new("unused"),
             BTreeMap::new(),
             &BTreeMap::new(),
         );
-        let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+        let bindings = FeatureBlockBindings::new(blocks.clone(), BTreeSet::new()).unwrap();
         let chunk = ChunkPos::new(-2, 3);
         let seed = 12345;
         let children = vec![
@@ -1635,15 +1635,15 @@ mod tests {
         )
         .unwrap();
         *tag.get_mut("DataVersion").unwrap() = Tag::Int(crate::DATA_VERSION);
-        let blocks: &'static _ = Box::leak(Box::new(BlockRegistry::from_nbt(&tag).unwrap()));
+        let blocks = std::sync::Arc::new(BlockRegistry::from_nbt(&tag).unwrap());
         let resources = StructureResources::new(
-            blocks,
+            blocks.clone(),
             StateTransforms::default(),
             std::path::Path::new("unused"),
             BTreeMap::new(),
             &BTreeMap::new(),
         );
-        let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+        let bindings = FeatureBlockBindings::new(blocks.clone(), BTreeSet::new()).unwrap();
         let (saved_chunk, empty_chunk) = (ChunkPos::new(-2, 3), ChunkPos::new(5, 5));
         let monument = Tag::compound([
             ("id", Tag::String("minecraft:monument".into())),
@@ -1704,7 +1704,7 @@ mod tests {
         };
         use horizon_core::{bounding_box::BoundingBox, density::TerrainAdjustment, nbt::Tag};
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
-        let registry = Box::leak(Box::new(
+        let registry = std::sync::Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
                 (
@@ -1728,10 +1728,10 @@ mod tests {
                 ),
             ]))
             .unwrap(),
-        ));
+        );
         let transforms = StateTransforms::from_json(r#"{"rotate":[[0,0,0],[1,1,1],[2,2,2]],"mirror":[[0,0],[1,1],[2,2]],"full_block":[false,false,false]}"#, 3).unwrap();
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             transforms,
             std::path::Path::new("unused"),
             BTreeMap::new(),
@@ -1838,7 +1838,7 @@ mod tests {
         };
         use horizon_core::{density::TerrainAdjustment, nbt::Tag};
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
-        let registry = Box::leak(Box::new(
+        let registry = std::sync::Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
                 (
@@ -1862,14 +1862,14 @@ mod tests {
                 ),
             ]))
             .unwrap(),
-        ));
+        );
         let transforms = StateTransforms::from_json(
             r#"{"rotate":[[0,0,0],[1,1,1],[2,2,2]],"mirror":[[0,0],[1,1],[2,2]],"full_block":[false,false,false]}"#,
             3,
         )
         .unwrap();
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             transforms,
             std::path::Path::new("unused"),
             BTreeMap::new(),
@@ -1987,7 +1987,7 @@ mod tests {
             "minecraft:gravel",
             "minecraft:suspicious_gravel",
         ];
-        let registry = Box::leak(Box::new(
+        let registry = std::sync::Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
                 (
@@ -2011,9 +2011,9 @@ mod tests {
                 ),
             ]))
             .unwrap(),
-        ));
+        );
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             StateTransforms::default(),
             std::path::Path::new("unused"),
             BTreeMap::new(),
@@ -2418,7 +2418,7 @@ mod tests {
         type CaseEntry<'a> = (ChunkPos, &'a [(usize, BoundingBox)]);
 
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
-        let blocks: &'static BlockRegistry = Box::leak(Box::new(
+        let blocks = std::sync::Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
                 (
@@ -2442,7 +2442,7 @@ mod tests {
                 ),
             ]))
             .unwrap(),
-        ));
+        );
         let make_state = || {
             let registry = StructureRegistry::new(
                 &BTreeMap::new(),
@@ -2453,13 +2453,13 @@ mod tests {
             )
             .unwrap();
             let resources = StructureResources::new(
-                blocks,
+                blocks.clone(),
                 StateTransforms::default(),
                 std::path::Path::new("unused"),
                 BTreeMap::new(),
                 &BTreeMap::new(),
             );
-            let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+            let bindings = FeatureBlockBindings::new(blocks.clone(), BTreeSet::new()).unwrap();
             let rings = Arc::new(OnceLock::new());
             rings.set(Rings::new()).unwrap();
             StructureState {

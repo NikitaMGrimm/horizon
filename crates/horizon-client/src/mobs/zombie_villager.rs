@@ -360,8 +360,8 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
         let data = super::super::MobData::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -375,13 +375,14 @@ mod tests {
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items = crate::items::Items::load(
             &root,
-            registry,
+            &registry,
             &facts,
             &horizon_world::loot::PackOverlay::NONE,
             &defaults,
         )
         .unwrap();
-        let collision = std::sync::Arc::new(crate::collisions::load(&root, registry).unwrap());
+        let collision =
+            std::sync::Arc::new(crate::collisions::load(&root, registry.clone()).unwrap());
         let suffocation =
             crate::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation).unwrap();
         let air = registry.default_state("minecraft:air").unwrap();
@@ -395,7 +396,7 @@ mod tests {
             professions: crate::mobs::villager::profession_table(),
             loop_context: crate::test_resources::server_loop_context(),
             world: &world,
-            registry,
+            registry: &registry,
             facts: &facts,
             fluid_tables: &motion.fluids,
             attributes: &motion.attributes,

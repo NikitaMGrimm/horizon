@@ -39,10 +39,10 @@ fn shape(v: &Value) -> Result<VoxelShape, Box<dyn std::error::Error>> {
     }
     Ok(result)
 }
-struct World<'a, 'r> {
-    shapes: &'a InteractionShapes<'r>,
+struct World<'a> {
+    shapes: &'a InteractionShapes,
 }
-impl RayWorld for World<'_, '_> {
+impl RayWorld for World<'_> {
     type Error = io::Error;
     type Block = BlockStateId;
     type Fluid = ();
@@ -85,30 +85,30 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .0
             .tag)
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
     let data = read("interaction-shapes.nbt")?;
-    let shapes = InteractionShapes::from_nbt(&data, &registry)?;
+    let shapes = InteractionShapes::from_nbt(&data, registry.clone())?;
     assert!(shapes.shape(BlockStateId(registry.len() as u32)).is_err());
     let mut bad = data.clone();
     *bad.get_mut("kind").unwrap() = Tag::String("collision".into());
-    assert!(InteractionShapes::from_nbt(&bad, &registry).is_err());
+    assert!(InteractionShapes::from_nbt(&bad, registry.clone()).is_err());
     let mut bad = data.clone();
     if let Some(Tag::IntArray(ids)) = bad.get_mut("cached_shapes") {
         ids[0] = -1;
     }
-    assert!(InteractionShapes::from_nbt(&bad, &registry).is_err());
+    assert!(InteractionShapes::from_nbt(&bad, registry.clone()).is_err());
     let mut bad = data.clone();
     if let Some(Tag::List(shapes)) = bad.get_mut("shapes")
         && let Tag::Compound(first) = &mut shapes[0]
     {
         first.remove(&"canonical".into());
     }
-    assert!(InteractionShapes::from_nbt(&bad, &registry).is_err());
+    assert!(InteractionShapes::from_nbt(&bad, registry.clone()).is_err());
     let mut bad = data.clone();
     if let Some(Tag::List(states)) = bad.get_mut("states") {
         states.swap(0, 1);
     }
-    assert!(InteractionShapes::from_nbt(&bad, &registry).is_err());
+    assert!(InteractionShapes::from_nbt(&bad, registry.clone()).is_err());
     let mut identities = Vec::<VoxelShape>::new();
     for state in 0..registry.len() {
         let s = shapes.shape(BlockStateId(state as u32))?;

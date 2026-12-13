@@ -43,8 +43,9 @@ impl FakeRegistries {
         let ids: Vec<_> = ids.into_iter().collect();
         crate::content::registry_keys::resolve_fluids(&ids, &[])
     }
-    pub(super) fn resolved_item_id(key: crate::ItemKey) -> Option<&'static str> {
-        crate::parts::installed()?.resolved_items.get()?.id(key.0)
+    pub(super) fn resolved_item_id(key: crate::ItemKey) -> Option<String> {
+        let installed = crate::parts::installed()?;
+        installed.resolved_items.get()?.id(key.0).map(str::to_owned)
     }
 
     /// Gives item `item` the default `component` `value`, as its item report would.
@@ -96,7 +97,7 @@ impl FakeRegistries {
     /// The slots `stack` holds, when its item has any.
     pub(super) fn container_slots(&self, stack: &ItemStack) -> Option<Vec<Option<ItemStack>>> {
         self.containers
-            .get(Self::resolved_item_id(stack.item())?)
+            .get(&Self::resolved_item_id(stack.item())?)
             .map(|&slots| vec![None; slots])
     }
     /// The sound a bucket plays filling with `fluid` (`pickup`) or emptying it, if given.

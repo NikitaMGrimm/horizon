@@ -4,7 +4,7 @@ use crate::{
     registry::{BlockRegistry, BlockStateId},
 };
 use horizon_core::position::BlockPos;
-use std::{collections::BTreeSet, fmt, io};
+use std::{collections::BTreeSet, fmt, io, sync::Arc};
 /// Packed per-`BlockStateId` climbing facts (1 byte/state so the whole table fits in L1 cache):
 /// - bit 0: `#minecraft:climbable`
 /// - bit 1: `#minecraft:can_glide_through`
@@ -85,17 +85,17 @@ fn horizontal_facing(value: Option<&str>) -> Option<u8> {
         _ => None,
     }
 }
-pub struct ClimbingRegistry<'r> {
-    registry: &'r BlockRegistry,
+pub struct ClimbingRegistry {
+    registry: Arc<BlockRegistry>,
     states: Vec<ClimbingState>,
 }
-impl<'r> ClimbingRegistry<'r> {
+impl ClimbingRegistry {
     /// `trapdoors` holds `TrapDoorBlock` block names (or tag entries standing in for them); any
     /// entry without a valid `facing` and `open` property is skipped rather than treated as an
     /// error. Rebuild this immutable snapshot when `#minecraft:climbable` or
     /// `#minecraft:can_glide_through` reloads.
     pub fn new(
-        registry: &'r BlockRegistry,
+        registry: Arc<BlockRegistry>,
         trapdoors: &BTreeSet<String>,
         climbable: &BTreeSet<String>,
         glide_through: &BTreeSet<String>,
@@ -133,8 +133,8 @@ impl<'r> ClimbingRegistry<'r> {
         }
         Ok(Self { registry, states })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
     #[inline]
     pub fn get(&self, id: BlockStateId) -> Option<ClimbingState> {
@@ -194,7 +194,7 @@ impl<E: std::error::Error + 'static> std::error::Error for ClimbingError<E> {}
 /// positive result overwrites it, using the position captured before state reads.
 pub fn on_climbable<W: ClimbingWorld>(
     world: &mut W,
-    registry: &ClimbingRegistry<'_>,
+    registry: &ClimbingRegistry,
 ) -> Result<bool, ClimbingError<W::Error>> {
     use ClimbingError::{Data, World};
     if world.is_spectator().map_err(World)? {
@@ -310,12 +310,12 @@ mod tests {
         }
     }
 
-    fn climbs(registry: &ClimbingRegistry<'_>, inside: BlockStateId, below: BlockStateId) -> bool {
+    fn climbs(registry: &ClimbingRegistry, inside: BlockStateId, below: BlockStateId) -> bool {
         climbs_with(registry, inside, below, None)
     }
 
     fn climbs_with(
-        registry: &ClimbingRegistry<'_>,
+        registry: &ClimbingRegistry,
         inside: BlockStateId,
         below: BlockStateId,
         ladder: Option<(BlockStateId, bool)>,
@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn tagged_blocks_without_trapdoor_properties_do_not_fail_the_binding() {
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         let tagged = names(&[
             "minecraft:oak_trapdoor",
             "mod:bridge",
@@ -344,7 +344,7 @@ mod tests {
             "mod:odd",
         ]);
         let empty = BTreeSet::new();
-        let climbing = ClimbingRegistry::new(&registry, &tagged, &empty, &empty)
+        let climbing = ClimbingRegistry::new(registry.clone(), &tagged, &empty, &empty)
             .expect("a tag member that is not a trapdoor must not stop the start");
 
         // The real trapdoor still climbs, and only open over a ladder facing the same way.
@@ -359,23 +359,23 @@ mod tests {
 
     #[test]
     fn a_missing_open_property_and_a_missing_facing_each_count_as_not_a_trapdoor() {
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         let empty = BTreeSet::new();
         // Alone, so each case is tested without the other: `mod:bridge` has `facing` but no
         // `open`; `mod:odd` has `open` but no `facing`; `mod:pier` has neither.
         for name in ["mod:bridge", "mod:odd", "mod:pier"] {
             let tagged = names(&[name]);
-            assert!(ClimbingRegistry::new(&registry, &tagged, &empty, &empty).is_ok());
+            assert!(ClimbingRegistry::new(registry.clone(), &tagged, &empty, &empty).is_ok());
         }
     }
 
     #[test]
     fn a_blocks_ladder_answer_replaces_the_tag() {
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         // Only the mod's pier is tagged `climbable` here; the ladder and the air are not.
         let climbable = names(&["mod:pier"]);
         let empty = BTreeSet::new();
-        let climbing = ClimbingRegistry::new(&registry, &empty, &climbable, &empty).unwrap();
+        let climbing = ClimbingRegistry::new(registry.clone(), &empty, &climbable, &empty).unwrap();
 
         // Default: the tag decides, as before (the block asked is the one the entity stands in).
         assert!(climbs(&climbing, PIER_NO_PROPERTIES, AIR));
@@ -425,11 +425,12 @@ mod tests {
 
     #[test]
     fn a_denied_ladder_answer_leaves_the_trapdoor_over_a_ladder() {
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         let trapdoors = names(&["minecraft:oak_trapdoor"]);
         let climbable = names(&["minecraft:oak_trapdoor"]);
         let empty = BTreeSet::new();
-        let climbing = ClimbingRegistry::new(&registry, &trapdoors, &climbable, &empty).unwrap();
+        let climbing =
+            ClimbingRegistry::new(registry.clone(), &trapdoors, &climbable, &empty).unwrap();
         // Vanilla's `else if` falls to the trapdoor rule when the block is not a ladder: an open
         // trapdoor over a matching ladder still climbs when its own answer is no.
         assert!(climbs_with(
@@ -448,10 +449,10 @@ mod tests {
 
     #[test]
     fn a_part_on_the_block_below_decides_the_trapdoor_ladder() {
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         let trapdoors = names(&["minecraft:oak_trapdoor"]);
         let empty = BTreeSet::new();
-        let climbing = ClimbingRegistry::new(&registry, &trapdoors, &empty, &empty).unwrap();
+        let climbing = ClimbingRegistry::new(registry.clone(), &trapdoors, &empty, &empty).unwrap();
         let world = |inside, below, answer| World {
             inside,
             below,

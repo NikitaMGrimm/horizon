@@ -63,7 +63,7 @@ impl CarvingBlocks {
 /// dirt below subsequent carved cells is restored through `top_material`.
 /// Earlier writes, aquifer state and fluid postprocessing survive later errors.
 pub fn apply_carving_mask<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     mask: &CarvingMask,
     rule: MaterialRule,
     inputs: TopMaterialInputs<'_, R, S>,
@@ -85,7 +85,7 @@ pub fn apply_carving_mask_shared<
     S: MaterialSurfaceQueries,
     B: TerrainBlockStates,
 >(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     mask: &CarvingMask,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
@@ -318,8 +318,8 @@ mod tests {
     }
 
     fn assert_chunks_equal(
-        a: &TerrainChunk<'_, SimpleStates>,
-        b: &TerrainChunk<'_, SimpleStates>,
+        a: &TerrainChunk<SimpleStates>,
+        b: &TerrainChunk<SimpleStates>,
         min_y: i32,
         max_y_excl: i32,
         label: &str,
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn invalid_noise_threshold_fails_before_carving_writes_any_block() {
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let air = registry.default_state("minecraft:air").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let lava = registry.default_state("minecraft:lava").unwrap();
@@ -373,7 +373,7 @@ mod tests {
             ChunkPos::new(0, 0),
             0,
             32,
-            &registry,
+            registry.clone(),
             SimpleStates { air, water, lava },
         )
         .unwrap();
@@ -406,7 +406,7 @@ mod tests {
                 ChunkPos::new(0, 0),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn shared_compiled_rule_without_exposed_dirt_matches_eager_and_never_defers_bind_error() {
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let air = registry.default_state("minecraft:air").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let lava = registry.default_state("minecraft:lava").unwrap();
@@ -486,7 +486,7 @@ mod tests {
                 ChunkPos::new(0, 0),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -525,7 +525,7 @@ mod tests {
                 ChunkPos::new(2, 3),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn lazy_shared_top_material_worker_matches_eager_and_point_evaluation() {
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let air = registry.default_state("minecraft:air").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let lava = registry.default_state("minecraft:lava").unwrap();
@@ -717,7 +717,7 @@ mod tests {
                 ChunkPos::new(0, 0),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -756,7 +756,7 @@ mod tests {
                 ChunkPos::new(1, -1),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -868,7 +868,7 @@ mod tests {
 
     #[test]
     fn shared_carving_reuse_across_shuffled_chunks_matches_fresh_workers() {
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let air = registry.default_state("minecraft:air").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let lava = registry.default_state("minecraft:lava").unwrap();
@@ -925,9 +925,14 @@ mod tests {
         ];
         let build_case = |idx: usize| {
             let (pos, expose_dirt, surface_block) = specs[idx];
-            let mut chunk =
-                TerrainChunk::new(pos, 0, 32, &registry, SimpleStates { air, water, lava })
-                    .unwrap();
+            let mut chunk = TerrainChunk::new(
+                pos,
+                0,
+                32,
+                registry.clone(),
+                SimpleStates { air, water, lava },
+            )
+            .unwrap();
             let mut mask = CarvingMask::new(0, 31).unwrap();
             let ox = pos.x * 16;
             let oz = pos.z * 16;
@@ -1027,7 +1032,7 @@ mod tests {
 
     #[test]
     fn warm_cache_eager_density_origin_error_leaves_chunk_untouched() {
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let air = registry.default_state("minecraft:air").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let lava = registry.default_state("minecraft:lava").unwrap();
@@ -1047,9 +1052,14 @@ mod tests {
         let oz = pos.z * 16;
         let columns = [(2, 3, 18), (7, 11, 8), (13, 5, 22)];
         let build_stone_chunk = || {
-            let mut chunk =
-                TerrainChunk::new(pos, 0, 32, &registry, SimpleStates { air, water, lava })
-                    .unwrap();
+            let mut chunk = TerrainChunk::new(
+                pos,
+                0,
+                32,
+                registry.clone(),
+                SimpleStates { air, water, lava },
+            )
+            .unwrap();
             for (lx, lz, top_y) in columns {
                 chunk
                     .set_block_worldgen(ox + lx, top_y, oz + lz, stone)

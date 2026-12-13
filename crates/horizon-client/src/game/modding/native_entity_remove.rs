@@ -149,11 +149,11 @@ impl Game<'_> {
         };
         if !self.mobs[i].extra.effects.is_empty() {
             let m = &self.mobs[i];
-            let names: Vec<&'static str> = m
+            let names: Vec<String> = m
                 .extra
                 .effects
                 .iter()
-                .map(|e| e.id.trim_start_matches("minecraft:"))
+                .map(|e| e.id.trim_start_matches("minecraft:").to_owned())
                 .collect();
             let (bounds, mut random) = (m.bounds(), m.random.clone());
             self.effects_on_death(&names, bounds, false, Some(id), Some(&mut random));

@@ -347,7 +347,7 @@ fn queries(inputs: &Mutex<Inputs>, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 struct RuleData {
-    blocks: BlockRegistry,
+    blocks: std::sync::Arc<BlockRegistry>,
     integers: BTreeSet<(String, String)>,
     densities: BTreeMap<String, String>,
     definitions: BTreeMap<String, String>,
@@ -377,7 +377,7 @@ impl RuleData {
         if let Some(query) = query {
             definitions.insert("horizon:query".to_owned(), query.to_owned());
         }
-        let blocks = BlockStateJsonCodec::new(&self.blocks, self.integers.clone())?;
+        let blocks = BlockStateJsonCodec::new(self.blocks.clone(), self.integers.clone())?;
         let densities = DensityRegistry::from_json(noises, &self.densities)?;
         Ok(MaterialRuleLibrary::from_json(
             &definitions,
@@ -683,11 +683,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         let facts: Value =
             serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
         Some(RuleData {
-            blocks: BlockRegistry::from_nbt(&Tag::compound([
+            blocks: std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(DATA_VERSION)),
                 ("states", metadata_tag(&facts["states"])),
                 ("defaults", metadata_tag(&facts["defaults"])),
-            ]))?,
+            ]))?),
             integers: facts["integers"]
                 .as_array()
                 .unwrap()

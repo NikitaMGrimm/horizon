@@ -201,7 +201,7 @@ fn packing_matches_the_structural_tag_encoder_after_loading_duplicate_slots_and_
 }
 
 /// The pre-optimization `get`, kept to compare against in the benchmark.
-fn baseline_get(section: &BlockSection<'_>, index: usize) -> io::Result<BlockStateId> {
+fn baseline_get(section: &BlockSection, index: usize) -> io::Result<BlockStateId> {
     if index >= 4096 {
         return Err(invalid("section index out of bounds"));
     }
@@ -213,7 +213,7 @@ fn baseline_get(section: &BlockSection<'_>, index: usize) -> io::Result<BlockSta
 }
 /// The pre-optimization `set`, kept to compare against in the benchmark.
 fn baseline_set(
-    section: &mut BlockSection<'_>,
+    section: &mut BlockSection,
     index: usize,
     state: BlockStateId,
 ) -> io::Result<BlockStateId> {
@@ -288,7 +288,7 @@ fn baseline_set(
 /// `main`'s `fill_run`, unchanged except that it writes through `set`
 /// (checked against `baseline_set` above) instead of that file's own copy.
 fn reference_fill_run(
-    section: &mut BlockSection<'_>,
+    section: &mut BlockSection,
     x: i32,
     y_start: i32,
     z: i32,
@@ -348,7 +348,7 @@ fn reference_fill_run(
 }
 
 /// Palette order, counts, free slots, width and every packed word.
-fn assert_fields(section: &BlockSection<'_>, reference: &BlockSection<'_>, what: &str) {
+fn assert_fields(section: &BlockSection, reference: &BlockSection, what: &str) {
     assert_eq!(section.palette, reference.palette, "{what}: palette");
     assert_eq!(section.counts, reference.counts, "{what}: counts");
     assert_eq!(section.free, reference.free, "{what}: free slots");
@@ -361,7 +361,7 @@ fn assert_fields(section: &BlockSection<'_>, reference: &BlockSection<'_>, what:
 }
 
 /// Every block, as `get` reads it.
-fn assert_blocks(section: &BlockSection<'_>, reference: &BlockSection<'_>, what: &str) {
+fn assert_blocks(section: &BlockSection, reference: &BlockSection, what: &str) {
     for index in 0..4096 {
         assert_eq!(
             section.state(index),
@@ -377,7 +377,7 @@ fn assert_blocks(section: &BlockSection<'_>, reference: &BlockSection<'_>, what:
 /// sections, single blocks and every length in between.
 #[test]
 fn fill_run_and_set_match_reference_across_palette_widths() {
-    let registry = benchmark_registry(4100);
+    let registry = std::sync::Arc::new(benchmark_registry(4100));
     let air = BlockStateId(0);
     for &(distinct, seed) in &[
         (1u64, 11u64),
@@ -400,8 +400,8 @@ fn fill_run_and_set_match_reference_across_palette_widths() {
         (400, 28),
         (4096, 29),
     ] {
-        let mut section = BlockSection::uniform(air, &registry).unwrap();
-        let mut reference = BlockSection::uniform(air, &registry).unwrap();
+        let mut section = BlockSection::uniform(air, registry.clone()).unwrap();
+        let mut reference = BlockSection::uniform(air, registry.clone()).unwrap();
         let mut rng = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut next = || {
             rng ^= rng << 13;
@@ -480,9 +480,9 @@ fn benchmark_registry(states: usize) -> BlockRegistry {
 /// section (no storage) through every palette width.
 #[test]
 fn fill_states_matches_state() {
-    let registry = benchmark_registry(64);
+    let registry = std::sync::Arc::new(benchmark_registry(64));
     for &(distinct, seed) in &[(1u64, 1u64), (2, 2), (16, 3), (17, 4), (64, 6)] {
-        let mut section = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+        let mut section = BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
         let mut rng = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut out = [0u32; 4096];
         for round in 0..4 {
@@ -506,10 +506,10 @@ fn fill_states_matches_state() {
 /// every field, across growth, collapse and reclaimed palette slots.
 #[test]
 fn set_matches_baseline_under_random_edits() {
-    let registry = benchmark_registry(64);
+    let registry = std::sync::Arc::new(benchmark_registry(64));
     for &(distinct, seed) in &[(1u64, 1u64), (2, 2), (16, 3), (17, 4), (24, 5), (64, 6)] {
-        let mut base = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
-        let mut fast = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+        let mut base = BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
+        let mut fast = BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
         let mut rng = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut next = || {
             rng ^= rng << 13;
@@ -554,8 +554,8 @@ fn set_matches_baseline_under_random_edits() {
 /// that slot off the free list and would silently overwrite it.
 #[test]
 fn lookups_do_not_revive_freed_palette_slots() {
-    let registry = benchmark_registry(8);
-    let mut section = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+    let registry = std::sync::Arc::new(benchmark_registry(8));
+    let mut section = BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
     for (index, state) in [(3, 3), (0, 1), (0, 0), (1, 1), (2, 2)] {
         section.set(index, BlockStateId(state)).unwrap();
     }
@@ -573,7 +573,7 @@ fn benchmark_section_get_set() {
     use std::{hint::black_box, time::Instant};
     const OPS: usize = 50_000;
     const ROUNDS: u32 = 51;
-    let registry = benchmark_registry(32);
+    let registry = std::sync::Arc::new(benchmark_registry(32));
     let mut rng = 0x1234_5678_9abc_def1u64;
     let mut next = || {
         rng ^= rng << 13;
@@ -584,7 +584,7 @@ fn benchmark_section_get_set() {
     let ops: Vec<(usize, u32)> = (0..OPS)
         .map(|_| ((next() % 4096) as usize, (next() % 24) as u32))
         .collect();
-    let make = || BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+    let make = || BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
 
     let mut base = make();
     let mut fast = make();
@@ -716,7 +716,7 @@ fn baseline_paletted_compact(container: &mut PalettedContainer) -> io::Result<()
     Ok(())
 }
 
-fn baseline_section_compact(section: &mut BlockSection<'_>) -> io::Result<()> {
+fn baseline_section_compact(section: &mut BlockSection) -> io::Result<()> {
     let values: Vec<_> = (0..4096).map(|i| section.get(i).unwrap()).collect();
     section.palette.clear();
     section.last = None;
@@ -748,7 +748,7 @@ fn baseline_section_compact(section: &mut BlockSection<'_>) -> io::Result<()> {
 
 #[test]
 fn paletted_and_section_compact_match_baseline() {
-    let registry = benchmark_registry(64);
+    let registry = std::sync::Arc::new(benchmark_registry(64));
     let make_tag = |i: u32| registry.state(BlockStateId(i)).unwrap().to_nbt();
 
     // Mixed container with dead slots + extra field.
@@ -792,8 +792,8 @@ fn paletted_and_section_compact_match_baseline() {
     assert_eq!(loaded_fast.to_nbt(), loaded_base.to_nbt());
 
     // BlockSection::compact matches baseline palette, counts, free, and storage.
-    let mut sec_base = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
-    let mut sec_fast = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+    let mut sec_base = BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
+    let mut sec_fast = BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
     for i in 0..4096 {
         let s = BlockStateId(((i * 7) % 24) as u32);
         sec_base.set(i, s).unwrap();

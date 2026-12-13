@@ -13,7 +13,7 @@ pub(crate) fn a_connection_is_answered_only_by_the_blocks_own_part_with_its_kind
         for (state, expected) in [(3, answer), (2, !answer)] {
             let mut connected = !answer;
             dispatch_connects_to(
-                &Level,
+                &Level::default(),
                 crate::__private::ConnectsToCall {
                     dimension: LevelDimension::Overworld,
                     pos: BlockPos::new(0, 64, 0),

@@ -125,7 +125,7 @@ pub(super) struct TravelMarks {
     /// `enteredNetherPosition`.
     pub(super) nether: Option<[f64; 3]>,
     /// The (effect, amplifier) pairs `EffectsChangedTrigger` last saw.
-    pub(super) effects: Vec<(&'static str, i32)>,
+    pub(super) effects: Vec<(String, i32)>,
     /// `PlayerEffects::changes` as the last tick saw it.
     pub(super) effect_changes: u32,
     /// `nether` and `blast` were read from the player's saved compound
@@ -896,8 +896,8 @@ impl Game<'_> {
                 .list
                 .iter()
                 .map(|e| {
-                    let id = horizon_client::brewing::namespaced(e.id);
-                    (id.to_owned(), e.amplifier, e.duration)
+                    let id = horizon_client::brewing::namespaced_string(&e.id);
+                    (id, e.amplifier, e.duration)
                 })
                 .collect(),
             gamemode: Some(self.mode.name().to_owned()),
@@ -989,7 +989,8 @@ impl Game<'_> {
         let nbt = self.adv.tree.tests_nbt().then(|| {
             let uuid = self.persist.uuids.get(&m.id).copied().unwrap_or_default();
             let raw = self.persist.raw.get(&m.id);
-            let registry = Some(self.pack.assets.registry);
+            let registry: Option<&horizon_world::registry::BlockRegistry> =
+                Some(&self.pack.assets.registry);
             let mut tag = horizon_client::entity_nbt::mob_to_nbt(m, uuid, raw, registry, |other| {
                 self.persist.uuid_of(other)
             });
@@ -1025,9 +1026,10 @@ impl Game<'_> {
                 .effects
                 .iter()
                 .map(|effect| {
-                    let (id, duration, amplifier) = (effect.id, effect.duration, effect.amplifier);
-                    let id = horizon_client::brewing::namespaced(id);
-                    (id.to_owned(), amplifier, duration)
+                    let (id, duration, amplifier) =
+                        (effect.id.clone(), effect.duration, effect.amplifier);
+                    let id = horizon_client::brewing::namespaced_string(&id);
+                    (id, amplifier, duration)
                 })
                 .collect(),
             components: horizon_client::mobs::finalize::variant_component(m)
@@ -1473,8 +1475,7 @@ impl Game<'_> {
                     // restrict it to the rewarded player.
                     let target = self.acting_player_uuid();
                     if let Some(id) = self.drop_stack_from_eyes(rest, false)
-                        && let Some(item) =
-                            self.dropped.iter_mut().rev().find(|d| d.id == id)
+                        && let Some(item) = self.dropped.iter_mut().rev().find(|d| d.id == id)
                     {
                         item.pickup_delay = 0;
                         item.target = Some(target);
@@ -1898,12 +1899,12 @@ impl Game<'_> {
         }
     }
     /// The (effect, amplifier) pairs `marks.effects` compares.
-    fn effects_seen(&self) -> Vec<(&'static str, i32)> {
+    fn effects_seen(&self) -> Vec<(String, i32)> {
         self.potions
             .effects
             .list
             .iter()
-            .map(|e| (e.id, e.amplifier))
+            .map(|e| (e.id.clone(), e.amplifier))
             .collect()
     }
     /// `EffectsChangedTrigger` for a change the caller knows the source of;
@@ -3116,8 +3117,7 @@ mod tests {
     fn reward_loot_remainder_drops_targeted_at_the_eyes_with_view_motion() {
         super::super::native_entity_refs::tests::with_game(|game| {
             let at = Vec3::new(8.5, 64.0, 8.5);
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+            game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
             game.yaw = 90.0;
             game.pitch = 0.0;
             for slot in &mut game.inventory {
@@ -3127,12 +3127,8 @@ mod tests {
             let uuid = game.acting_player_uuid();
             let eye = game.eye_position().unwrap();
             let mut random = game.player.as_ref().unwrap().random.clone();
-            let velocity = horizon_client::entities::drop_motion(
-                &mut random,
-                game.yaw,
-                game.pitch,
-                false,
-            );
+            let velocity =
+                horizon_client::entities::drop_motion(&mut random, game.yaw, game.pitch, false);
             let before = game.dropped.len();
             let advancement = adv::Advancement {
                 id: "test:reward_loot".to_owned(),

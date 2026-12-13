@@ -80,7 +80,7 @@ impl SavedOldWorld {
         self.save
             .tables
             .get_or_init(|| Arc::new(crate::save::SaveTables::new(&self.assets)));
-        self.save.load(x, z, self.assets.registry, &self.biomes)
+        self.save.load(x, z, &self.assets.registry, &self.biomes)
     }
     fn client_to_generator_biome(&self, id: u16) -> BiomeId {
         let name = &self.biomes.get(id).name;

@@ -278,7 +278,7 @@ impl Game<'_> {
             let list: Vec<_> = effects
                 .iter()
                 .filter(|e| e.visible)
-                .filter_map(|e| effect_particle(e.id, e.ambient))
+                .filter_map(|e| effect_particle(&e.id, e.ambient))
                 .collect();
             let ambient = effects.iter().filter(|e| e.visible).all(|e| e.ambient);
             let invisible = self.own_invisible();
@@ -311,7 +311,7 @@ impl Game<'_> {
                     .effects
                     .iter()
                     .filter(|e| !m.extra.hidden_effects.contains(&e.id))
-                    .filter_map(|e| effect_particle(e.id, m.extra.ambient_effects.contains(&e.id)))
+                    .filter_map(|e| effect_particle(&e.id, m.extra.ambient_effects.contains(&e.id)))
                     .collect();
                 swirl(
                     &mut self.particles,

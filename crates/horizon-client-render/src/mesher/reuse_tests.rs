@@ -156,7 +156,7 @@ fn a_shader_pack_lights_the_faces_itself() {
                 .join("../../.local/horizon-client/26.3")
         });
     let assets = Assets::load(&root).unwrap();
-    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry.clone()).unwrap();
     let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
     ))
@@ -166,7 +166,7 @@ fn a_shader_pack_lights_the_faces_itself() {
             root.to_path_buf(),
         ))
         .unwrap();
-    let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+    let visibility = crate::models::load_visibility(&root, assets.registry.clone()).unwrap();
     let tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None).unwrap();
     let stone = assets.registry.default_state("minecraft:stone").unwrap().0;
     let mut chunk = Chunk::empty(0, 0);
@@ -222,7 +222,7 @@ fn a_shader_pack_lights_every_nether_face_like_an_up_face() {
                 .join("../../.local/horizon-client/26.3")
         });
     let assets = Assets::load(&root).unwrap();
-    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry.clone()).unwrap();
     let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
     ))
@@ -232,7 +232,7 @@ fn a_shader_pack_lights_every_nether_face_like_an_up_face() {
             root.to_path_buf(),
         ))
         .unwrap();
-    let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+    let visibility = crate::models::load_visibility(&root, assets.registry.clone()).unwrap();
     let tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None).unwrap();
     let state = |name| assets.registry.default_state(name).unwrap().0;
     let mut chunk = Chunk::empty(0, 0);
@@ -285,7 +285,7 @@ fn separate_ao_passes_ao_in_alpha_without_darkening_rgb() {
                 .join("../../.local/horizon-client/26.3")
         });
     let assets = Assets::load(&root).unwrap();
-    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry.clone()).unwrap();
     let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
     ))
@@ -295,7 +295,7 @@ fn separate_ao_passes_ao_in_alpha_without_darkening_rgb() {
             root.to_path_buf(),
         ))
         .unwrap();
-    let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+    let visibility = crate::models::load_visibility(&root, assets.registry.clone()).unwrap();
     let tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None).unwrap();
     let stone = assets.registry.default_state("minecraft:stone").unwrap().0;
     let mut chunk = Chunk::empty(0, 0);
@@ -345,7 +345,7 @@ fn reused_mesh_matches_fresh_geometry_across_sections_and_resource_reload() {
                 .join("../../.local/horizon-client/26.3")
         });
     let assets = Assets::load(&root).unwrap();
-    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry.clone()).unwrap();
     let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
     ))
@@ -388,7 +388,7 @@ fn reused_mesh_matches_fresh_geometry_across_sections_and_resource_reload() {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+        let visibility = crate::models::load_visibility(&root, assets.registry.clone()).unwrap();
         let tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None).unwrap();
         let mut mesher = Mesher {
             nether_shading: false,
@@ -526,7 +526,7 @@ fn a_shader_pack_s_still_water_top_starts_at_its_south_west_corner() {
                 .join("../../.local/horizon-client/26.3")
         });
     let assets = Assets::load(&root).unwrap();
-    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry.clone()).unwrap();
     let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
     ))
@@ -536,7 +536,7 @@ fn a_shader_pack_s_still_water_top_starts_at_its_south_west_corner() {
             root.to_path_buf(),
         ))
         .unwrap();
-    let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+    let visibility = crate::models::load_visibility(&root, assets.registry.clone()).unwrap();
     let tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None).unwrap();
     let state = |name| assets.registry.default_state(name).unwrap().0;
     let mut chunk = Chunk::empty(0, 0);

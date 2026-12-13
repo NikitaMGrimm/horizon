@@ -1968,7 +1968,7 @@ pub(in crate::game) fn collect_poi_extensions(
     let Some(metadata) = mod_api::__private::block_definitions() else {
         return (Vec::new(), Vec::new());
     };
-    let mut extensions = mod_api::PoiTypeExtensionRegistry::new(metadata);
+    let mut extensions = mod_api::PoiTypeExtensionRegistry::new(&*metadata);
     Game::native_extend_poi_types(&RegistrationContext::new(), &mut extensions);
     let mut additions = Vec::new();
     let mut refusals = Vec::new();
@@ -1984,7 +1984,7 @@ pub(in crate::game) fn collect_poi_extensions(
             }
         };
         // The predicate was built on this metadata, so its block is known.
-        let Ok(name) = mod_api::BlockMetadata::name(metadata, block) else {
+        let Ok(name) = mod_api::BlockMetadata::name(&*metadata, block) else {
             continue;
         };
         for index in 0..registry.len() {
@@ -2042,8 +2042,8 @@ pub(in crate::game) fn collect_cauldron_fluid_contents(
             (Some(block), None) => Err(format!("{block} was given an unknown fluid")),
             (Some(block), Some(fluid)) => CauldronContent::resolve(
                 registry,
-                block,
-                fluid,
+                &block,
+                &fluid,
                 registration.total,
                 registration.level.as_deref(),
             ),
@@ -2683,7 +2683,7 @@ mod tests {
         let modifications = mod_api::__private::entity_attribute_modifications();
         assert_eq!(modifications.len(), 1);
         let added = Arc::new(
-            super::super::resource_load::with_mod_attribute_additions(&catalog, modifications)
+            super::super::resource_load::with_mod_attribute_additions(&catalog, &modifications)
                 .unwrap(),
         );
         let mut types: std::collections::HashMap<_, _> = living_mod_types()
@@ -2693,7 +2693,7 @@ mod tests {
         super::super::resource_load::take_modified_attribute_rows(
             &mut types,
             &added,
-            modifications,
+            &modifications,
         );
 
         let zombie = Mob::new(

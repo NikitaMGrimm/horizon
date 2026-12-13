@@ -494,7 +494,7 @@ impl Game<'_> {
             .controllers_at(pos)
             .filter_map(TicketController::from_slot)
         {
-            push(controller.id(), forced_level);
+            push(&controller.id(), forced_level);
         }
         direct.sort_unstable_by(|a, b| (&a.kind, a.level).cmp(&(&b.kind, b.level)));
         Some(direct)
@@ -514,7 +514,7 @@ impl Game<'_> {
         if name.is_empty() {
             return Some(Vec::new());
         }
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let min_section = loaded.min_y() >> 4;
         Some(
             loaded
@@ -1902,7 +1902,7 @@ mod tests {
         game.world
             .chunks
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let y = game.world.bottom_y() + 1;
         for x in 0..16 {
@@ -2304,7 +2304,7 @@ mod tests {
     }
     thread_local! {
         /// What each validation was shown: its controller, then the block positions.
-        static SEEN: std::cell::RefCell<Vec<(&'static str, Vec<[i32; 3]>)>> =
+        static SEEN: std::cell::RefCell<Vec<(String, Vec<[i32; 3]>)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
@@ -2371,7 +2371,11 @@ mod tests {
             assert!(game.streaming.mod_tickets().holds((51, 51)));
             drop(guard);
             let _other = in_mod("other");
-            assert_eq!(game.chunk_request_ticket_state(held), None, "not the owner's");
+            assert_eq!(
+                game.chunk_request_ticket_state(held),
+                None,
+                "not the owner's"
+            );
             assert!(!game.chunk_request_ticket_release(held));
             drop(_other);
             let _guard = in_mod("machines");
@@ -2539,7 +2543,7 @@ mod tests {
         with_machines(|game| {
             game.install_live_features();
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let dry = registry.default_state("minecraft:farmland").unwrap();
             let wheat = registry.default_state("minecraft:wheat").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
@@ -2718,7 +2722,7 @@ mod tests {
 
         with_machines(|game| {
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let dry = registry.default_state("minecraft:farmland").unwrap();
             game.world
                 .chunks
@@ -2741,7 +2745,7 @@ mod tests {
             game.save
                 .save(
                     &[game.world.chunks.get(&(0, 0)).unwrap().clone()],
-                    registry,
+                    &registry,
                     game.res.biomes(),
                 )
                 .unwrap();
@@ -2749,7 +2753,7 @@ mod tests {
             let shape = game.world.shape;
             game.native_levels_closing();
             let save = SaveDir::new(root, shape);
-            let chunk = save.load(0, 0, registry, game.res.biomes()).unwrap();
+            let chunk = save.load(0, 0, &registry, game.res.biomes()).unwrap();
             game.world = World::new(registry.default_state("minecraft:air").unwrap(), 0);
             game.world.chunks.insert((0, 0), Arc::new(chunk));
             game.save = Arc::new(save);
@@ -3122,9 +3126,9 @@ mod tests {
             // A validation is shown one controller's tickets, whichever mod hears it.
             let seen = SEEN.take();
             let quarry_seen = vec![[1, 64, 1], [9, 64, 9]];
-            assert!(seen.contains(&("machines:quarry", quarry_seen.clone())));
-            assert!(seen.contains(&("machines:drill", vec![[1, 64, 1]])));
-            assert!(seen.contains(&("other:vault", vec![[1, 64, 1]])));
+            assert!(seen.contains(&("machines:quarry".to_owned(), quarry_seen.clone())));
+            assert!(seen.contains(&("machines:drill".to_owned(), vec![[1, 64, 1]])));
+            assert!(seen.contains(&("other:vault".to_owned(), vec![[1, 64, 1]])));
             assert!(
                 seen.iter().all(|(id, _)| *id != "machines:plain"),
                 "never asked"
@@ -3392,7 +3396,7 @@ mod environment_read_tests {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level("minecraft:overworld").unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let slab = registry.default_state("minecraft:oak_slab").unwrap();
             let fence = registry.default_state("minecraft:oak_fence").unwrap();
@@ -3598,7 +3602,7 @@ mod environment_read_tests {
                 TerrainResources {
                     data: Some(&game.pack.data_changes),
                     dir: &directory,
-                    registry: game.pack.assets.registry,
+                    registry: game.pack.assets.registry.clone(),
                     biomes: world_biomes!(game),
                     item_data: &game.res.core.item_data,
                 },
@@ -3707,7 +3711,7 @@ mod environment_read_tests {
                 TerrainResources {
                     data: Some(&game.pack.data_changes),
                     dir: &directory,
-                    registry: game.pack.assets.registry,
+                    registry: game.pack.assets.registry.clone(),
                     biomes: world_biomes!(game),
                     item_data: &game.res.core.item_data,
                 },
@@ -3805,7 +3809,7 @@ mod environment_read_tests {
                 TerrainResources {
                     data: Some(&game.pack.data_changes),
                     dir: &directory,
-                    registry: game.pack.assets.registry,
+                    registry: game.pack.assets.registry.clone(),
                     biomes: world_biomes!(game),
                     item_data: &game.res.core.item_data,
                 },
@@ -3987,7 +3991,7 @@ mod environment_read_tests {
                                 TerrainResources {
                                     data: Some(&game.pack.data_changes),
                                     dir: &directory,
-                                    registry: game.pack.assets.registry,
+                                    registry: game.pack.assets.registry.clone(),
                                     biomes: world_biomes!(game),
                                     item_data: &game.res.core.item_data,
                                 },

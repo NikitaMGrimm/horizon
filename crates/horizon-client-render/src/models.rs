@@ -9,6 +9,7 @@ use horizon_core::position::BlockPos;
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 
 /// The standalone models native mods asked for (`native_standalone_models`).
 static STANDALONE: std::sync::OnceLock<StandaloneModels> = std::sync::OnceLock::new();
@@ -253,7 +254,7 @@ pub fn instance(face: &catalog::BakedFace, position: BlockPos) -> ModelInstance 
 
 pub fn load_visibility(
     root: &Path,
-    registry: &BlockRegistry,
+    registry: Arc<BlockRegistry>,
 ) -> Result<horizon_world::block_render::FaceVisibility> {
     use horizon_world::{
         block_render::{FaceVisibility, RenderDefinition, SkipRendering},

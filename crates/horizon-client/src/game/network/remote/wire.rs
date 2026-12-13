@@ -125,10 +125,10 @@ impl Game<'_> {
                 m.extra.ambient_effects.retain(|x| *x != id);
                 m.extra.hidden_effects.retain(|x| *x != id);
                 if e.ambient {
-                    m.extra.ambient_effects.push(id);
+                    m.extra.ambient_effects.push(id.to_owned());
                 }
                 if !e.visible {
-                    m.extra.hidden_effects.push(id);
+                    m.extra.hidden_effects.push(id.to_owned());
                 }
             }
             return;

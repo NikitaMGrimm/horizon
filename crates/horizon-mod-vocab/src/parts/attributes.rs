@@ -26,8 +26,10 @@ pub struct AttributeDeclaration {
 }
 
 /// The attribute types mods declared.
-pub fn attribute_declarations() -> &'static [AttributeDeclaration] {
-    installed().map_or(&[], |installed| &installed.attributes)
+pub fn attribute_declarations() -> InstalledRef<[AttributeDeclaration]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.attributes)
+    })
 }
 
 /// A mod's ask to widen an existing attribute's bounds, as the game reads it
@@ -47,8 +49,10 @@ pub struct AttributeBoundsWidening {
 }
 
 /// The attribute bounds mods asked to widen.
-pub fn attribute_bounds_widenings() -> &'static [AttributeBoundsWidening] {
-    installed().map_or(&[], |installed| &installed.attribute_widenings)
+pub fn attribute_bounds_widenings() -> InstalledRef<[AttributeBoundsWidening]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.attribute_widenings)
+    })
 }
 
 /// Registration of new attribute types ([`Registrar::declare_attribute`](AttributesRegistrar::declare_attribute))

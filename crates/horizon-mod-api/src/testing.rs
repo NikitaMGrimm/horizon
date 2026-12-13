@@ -70,7 +70,13 @@ mod tests {
         with_mods(make("first", "first:jumps").into(), || {
             crate::__private::part_tests::install_parts_fixture(&make("first", "first:jumps"))
                 .unwrap();
-            assert_eq!(custom_stat_declarations(), ["first:jumps"]);
+            assert_eq!(
+                custom_stat_declarations()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["first:jumps"]
+            );
 
             // A nested session that replaces parts via rebuild_parts restores the outer snapshot.
             with_mods(std::sync::Arc::from([]), || {
@@ -83,9 +89,21 @@ mod tests {
                     Ok(())
                 });
                 assert_eq!(res, Ok(()));
-                assert_eq!(custom_stat_declarations(), ["inner:hops"]);
+                assert_eq!(
+                    custom_stat_declarations()
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    ["inner:hops"]
+                );
             });
-            assert_eq!(custom_stat_declarations(), ["first:jumps"]);
+            assert_eq!(
+                custom_stat_declarations()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["first:jumps"]
+            );
         });
         assert!(custom_stat_declarations().is_empty());
 
@@ -97,7 +115,13 @@ mod tests {
                     "panic_mod:falls",
                 ))
                 .unwrap();
-                assert_eq!(custom_stat_declarations(), ["panic_mod:falls"]);
+                assert_eq!(
+                    custom_stat_declarations()
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    ["panic_mod:falls"]
+                );
                 panic!("simulated test failure");
             });
         });
@@ -107,7 +131,13 @@ mod tests {
         with_mods(make("after", "after:ok").into(), || {
             crate::__private::part_tests::install_parts_fixture(&make("after", "after:ok"))
                 .unwrap();
-            assert_eq!(custom_stat_declarations(), ["after:ok"]);
+            assert_eq!(
+                custom_stat_declarations()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["after:ok"]
+            );
         });
         assert!(custom_stat_declarations().is_empty());
     }

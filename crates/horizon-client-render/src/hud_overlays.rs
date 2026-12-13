@@ -113,7 +113,7 @@ pub struct EffectIcon {
 
 impl From<&crate::effects::EffectInstance> for EffectIcon {
     fn from(effect: &crate::effects::EffectInstance) -> Self {
-        let def = horizon_client_core::potions::effect(effect.id);
+        let def = horizon_client_core::potions::effect(&effect.id);
         Self {
             id: effect.id.to_owned(),
             beneficial: def

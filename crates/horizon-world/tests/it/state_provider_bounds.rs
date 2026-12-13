@@ -12,23 +12,25 @@ use {
 #[test]
 #[ignore = "daily"]
 fn bound_recursive_providers_and_registry_lists_before_sampling() {
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        (
-            "states",
-            Tag::List(vec![Tag::compound([(
-                "id",
-                Tag::String("minecraft:stone".into()),
-            )])]),
-        ),
-        (
-            "defaults",
-            Tag::compound([("minecraft:stone", Tag::Int(0))]),
-        ),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![Tag::compound([(
+                    "id",
+                    Tag::String("minecraft:stone".into()),
+                )])]),
+            ),
+            (
+                "defaults",
+                Tag::compound([("minecraft:stone", Tag::Int(0))]),
+            ),
+        ]))
+        .unwrap(),
+    );
     let bindings =
-        StateProviderBindings::new(&registry, BTreeSet::new(), &BTreeMap::new()).unwrap();
+        StateProviderBindings::new(registry.clone(), BTreeSet::new(), &BTreeMap::new()).unwrap();
     let mut source = r#"{"id":"stone"}"#.to_owned();
     for _ in 0..140 {
         source = format!(r#"{{"type":"rotated","state":{source}}}"#);
@@ -48,14 +50,14 @@ fn bound_recursive_providers_and_registry_lists_before_sampling() {
     assert!(BlockStateProvider::from_json(&oversized.to_string(), &bindings).is_err());
     // Content mods' blocks join shared tags: the cap is 2^20 blocks.
     let tags = BTreeMap::from([("horizon:large".into(), vec!["stone".into(); 8193])]);
-    assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_ok());
+    assert!(StateProviderBindings::new(registry.clone(), BTreeSet::new(), &tags).is_ok());
     let tags = BTreeMap::from([(
         "horizon:oversized".into(),
         vec!["stone".into(); (1 << 20) + 1],
     )]);
-    assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_err());
+    assert!(StateProviderBindings::new(registry.clone(), BTreeSet::new(), &tags).is_err());
     let tags = BTreeMap::from([("tag".into(), vec![]), ("minecraft:tag".into(), vec![])]);
-    assert!(StateProviderBindings::new(&registry, BTreeSet::new(), &tags).is_err());
+    assert!(StateProviderBindings::new(registry.clone(), BTreeSet::new(), &tags).is_err());
     let definitions = BTreeMap::from([
         (
             "horizon:cycle".into(),

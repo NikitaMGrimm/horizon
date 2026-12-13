@@ -1787,11 +1787,11 @@ const VIEW_DISTANCE: f64 = 64.0;
 impl BlockEntityRenderer {
     pub fn load(
         root: &ResourceRoot,
-        registry: &BlockRegistry,
+        registry: std::sync::Arc<BlockRegistry>,
         defaults: &horizon_world::item_defaults::ItemDefaults,
     ) -> Result<Self> {
-        let visibility = load_visibility(root.prepared(), registry)?;
-        Self::load_with_visibility(root, registry, visibility, defaults)
+        let visibility = load_visibility(root.prepared(), registry.clone())?;
+        Self::load_with_visibility(root, &registry, visibility, defaults)
     }
     /// [`BlockEntityRenderer::load`] over the face visibility the meshes use
     /// (`MeshTables::visibility`): a clone shares its shapes and their faces.
@@ -5332,11 +5332,11 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = assets.registry.clone();
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let renderer = BlockEntityRenderer::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-            registry,
+            registry.clone(),
             &defaults,
         )
         .unwrap();

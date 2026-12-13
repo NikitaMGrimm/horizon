@@ -64,7 +64,7 @@ impl Game<'_> {
         let entry = self.template_entry(&id)?;
         let transforms = self.state_transforms()?;
         let template =
-            StructureTemplate::from_nbt(&entry.tag, self.pack.assets.registry, transforms);
+            StructureTemplate::from_nbt(&entry.tag, &self.pack.assets.registry, transforms);
         placements(&template, transforms, at, rotation, mirror)
             .try_into_api()
             .ok()

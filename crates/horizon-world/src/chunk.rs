@@ -8,6 +8,7 @@ use horizon_core::{
 };
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use {
     crate::{
         DATA_VERSION,
@@ -527,16 +528,16 @@ fn int_or_zero(tag: &Tag, name: &str) -> i32 {
 fn out_of_bounds() -> io::Error {
     invalid("section index out of bounds")
 }
-pub struct BlockSection<'r> {
+pub struct BlockSection {
     palette: Vec<BlockStateId>,
     last: Option<(BlockStateId, u32)>,
     counts: Vec<u16>,
     free: Vec<u32>,
     storage: Option<PackedStorage>,
-    registry: &'r BlockRegistry,
+    registry: Arc<BlockRegistry>,
     extra: Compound,
 }
-impl<'r> BlockSection<'r> {
+impl BlockSection {
     /// The section's heap bytes: its packed storage, and its palette, counts
     /// and free list (`horizon-ctl memory`; extra NBT not counted).
     pub fn heap_bytes(&self) -> [usize; 2] {
@@ -551,10 +552,10 @@ impl<'r> BlockSection<'r> {
     pub fn storage_bits(&self) -> u8 {
         self.storage.as_ref().map_or(0, PackedStorage::bits)
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
-    pub fn uniform(state: BlockStateId, registry: &'r BlockRegistry) -> io::Result<Self> {
+    pub fn uniform(state: BlockStateId, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         if registry.state(state).is_none() {
             return Err(invalid("state ID outside registry"));
         }
@@ -568,7 +569,7 @@ impl<'r> BlockSection<'r> {
             extra: Compound::new(),
         })
     }
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+    pub fn from_nbt(tag: &Tag, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         let container = PalettedContainer::from_nbt(tag, 4096, 4)?;
         let resolved = container
             .palette

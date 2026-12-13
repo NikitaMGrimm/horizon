@@ -312,8 +312,9 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
         serde_json::to_vec(&gameplay).unwrap(),
     )
     .unwrap();
-    let registry =
-        BlockRegistry::from_facts_json(serde_json::to_vec(&facts).unwrap().as_slice()).unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_facts_json(serde_json::to_vec(&facts).unwrap().as_slice()).unwrap(),
+    );
     let blocks: BTreeSet<_> = (0..registry.len())
         .map(|i| {
             registry
@@ -331,7 +332,7 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
         "states": vec![serde_json::json!([0,0]);registry.len()],"blocks":blocks
     });
     let (facts, projection) =
-        BlockFacts::load_with_projection(&base, &registry, &behaviours, false).unwrap();
+        BlockFacts::load_with_projection(&base, registry.clone(), &behaviours, false).unwrap();
     assert_eq!(
         facts.get(BlockStateId(1)).emission,
         3,
@@ -532,11 +533,12 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
         &scratch,
     )
     .unwrap();
-    let registry = horizon_world::level::data::load_registry(&scratch).unwrap();
-    let facts = BlockFacts::load(&scratch, &registry).unwrap();
+    let registry =
+        std::sync::Arc::new(horizon_world::level::data::load_registry(&scratch).unwrap());
+    let facts = BlockFacts::load(&scratch, registry.clone()).unwrap();
     let defaults = horizon_world::item_defaults::read(&scratch).unwrap();
     let items = Items::load(&scratch, &registry, &facts, &PackOverlay::NONE, &defaults).unwrap();
-    let b = Behaviours::load(&registry, &scratch).unwrap();
+    let b = Behaviours::load(registry.clone(), &scratch).unwrap();
     let target = registry.default_state("ruby:frame").unwrap();
     struct Level {
         air: BlockStateId,
@@ -1283,7 +1285,7 @@ fn content_root_loads_with_every_table() {
         let overlay = PackOverlay::new(&files);
         let vanilla = Assets::load(&base).unwrap();
         let assets = Assets::load(&root).unwrap();
-        let (old, new) = (vanilla.registry, assets.registry);
+        let (old, new) = (vanilla.registry.clone(), assets.registry.clone());
         let n = old.len() as u32;
         let iron = old.default_state("minecraft:iron_block").unwrap();
         let door = old.default_state("minecraft:oak_door").unwrap();
@@ -1332,19 +1334,20 @@ fn content_root_loads_with_every_table() {
                 .is_some()
         );
 
-        let old_facts = BlockFacts::load(&base, old).unwrap();
-        let facts = BlockFacts::load(&root, new).unwrap();
+        let old_facts = BlockFacts::load(&base, old.clone()).unwrap();
+        let facts = BlockFacts::load(&root, new.clone()).unwrap();
         let shared_json: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
             fs::File::open(root.join("block-behaviours.json")).unwrap(),
         ))
         .unwrap();
         let (shared_facts, shared_behaviours) =
-            BlockFacts::load_with_behaviours(&root, new, &shared_json).unwrap();
-        let independent_behaviours = horizon_world::level::Behaviours::load(new, &root).unwrap();
+            BlockFacts::load_with_behaviours(&root, new.clone(), &shared_json).unwrap();
+        let independent_behaviours =
+            horizon_world::level::Behaviours::load(new.clone(), &root).unwrap();
         let (deferred_facts, gameplay) =
-            BlockFacts::load_with_projection(&root, new, &shared_json, true).unwrap();
+            BlockFacts::load_with_projection(&root, new.clone(), &shared_json, true).unwrap();
         let deferred_behaviours = horizon_world::level::Behaviours::load_with_gameplay(
-            new,
+            new.clone(),
             &root,
             &shared_json,
             &gameplay,
@@ -1448,7 +1451,7 @@ fn content_root_loads_with_every_table() {
         assert_eq!(&*facts.get(iron).name, "minecraft:iron_block");
 
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
-        let items = Items::load(&root, new, &facts, &overlay, &defaults).unwrap();
+        let items = Items::load(&root, &new, &facts, &overlay, &defaults).unwrap();
         item_metadata_tests::assert_metadata(&root, &items, &defaults, ruby, n);
         let binding = independent_behaviours.item_binding("ruby:ruby").unwrap();
         assert_eq!(
@@ -1626,12 +1629,15 @@ fn content_root_loads_with_every_table() {
         // Convention tags load, with the ids nobody registers dropped.
         assert_eq!(items.item_tag_order["c:gems/ruby"], ["ruby:ruby"]);
 
-        crate::collisions::load(&root, new).unwrap();
-        crate::models::load_visibility(&root, new).unwrap();
-        crate::light::LightTables::load(&root, new, &facts).unwrap();
+        crate::collisions::load(&root, new.clone()).unwrap();
+        crate::models::load_visibility(&root, new.clone()).unwrap();
+        crate::light::LightTables::load(&root, new.clone(), &facts).unwrap();
         crate::motion::MotionResources::load(&root, &assets).unwrap();
-        horizon_world::worldgen::generator::GeneratorData::load(&root.join("worldgen"), new)
-            .unwrap();
+        horizon_world::worldgen::generator::GeneratorData::load(
+            &root.join("worldgen"),
+            new.clone(),
+        )
+        .unwrap();
         assert!(resources.source().contains("assets/ruby/lang/en_us.json"));
         // Blocks without a blockstate of their own take their template's.
         assert_eq!(
@@ -1795,12 +1801,13 @@ fn shared_behaviour_document_matches_independent_loaders() {
         std::fs::File::open(root.join("block-behaviours.json")).unwrap(),
     ))
     .unwrap();
-    let original = BlockFacts::load(&root, assets.registry).unwrap();
-    let (shared, b) = BlockFacts::load_with_behaviours(&root, assets.registry, &doc).unwrap();
+    let original = BlockFacts::load(&root, assets.registry.clone()).unwrap();
+    let (shared, b) =
+        BlockFacts::load_with_behaviours(&root, assets.registry.clone(), &doc).unwrap();
     let (deferred_facts, projection) =
-        BlockFacts::load_with_projection(&root, assets.registry, &doc, true).unwrap();
+        BlockFacts::load_with_projection(&root, assets.registry.clone(), &doc, true).unwrap();
     let deferred = horizon_world::level::Behaviours::load_with_gameplay(
-        assets.registry,
+        assets.registry.clone(),
         &root,
         &doc,
         &projection,
@@ -1818,7 +1825,7 @@ fn shared_behaviour_document_matches_independent_loaders() {
         assert_eq!(a.sounds.volume, b.sounds.volume);
         assert_eq!(a.sounds.pitch, b.sounds.pitch);
     }
-    let a = horizon_world::level::Behaviours::load(assets.registry, &root).unwrap();
+    let a = horizon_world::level::Behaviours::load(assets.registry.clone(), &root).unwrap();
     for id in 0..assets.registry.len() {
         let state = horizon_world::registry::BlockStateId(id as u32);
         let (a_state, b_state) = (a.facts(state), b.facts(state));
@@ -1863,15 +1870,15 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
         std::os::unix::fs::symlink(entry.path(), scratch.join(entry.file_name())).unwrap();
     }
     let assets = Assets::load(&base).unwrap();
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     let original = fs::read(base.join("block-behaviours.json")).unwrap();
     fs::remove_file(scratch.join("block-behaviours.json")).unwrap();
     fs::write(scratch.join("block-behaviours.json"), &original).unwrap();
     // Independent facts and behaviours can load first, followed by paired data.
-    let independent_first = BlockFacts::load(&scratch, registry).unwrap();
+    let independent_first = BlockFacts::load(&scratch, registry.clone()).unwrap();
     let independent_world_first =
-        horizon_world::level::Behaviours::load(registry, &scratch).unwrap();
-    let (facts, paired_world) = BlockFacts::load_pair(&scratch, registry).unwrap();
+        horizon_world::level::Behaviours::load(registry.clone(), &scratch).unwrap();
+    let (facts, paired_world) = BlockFacts::load_pair(&scratch, registry.clone()).unwrap();
     assert_eq!(facts.states.len(), registry.len());
     for state in [0, 1, registry.len() - 1] {
         let state = horizon_world::registry::BlockStateId(state as u32);
@@ -1899,9 +1906,9 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
         serde_json::to_vec(&changed).unwrap(),
     )
     .unwrap();
-    let changed_pair = BlockFacts::load_pair(&scratch, registry).unwrap();
-    let changed_independent = BlockFacts::load(&scratch, registry).unwrap();
-    let base_facts = BlockFacts::load(&base, registry).unwrap();
+    let changed_pair = BlockFacts::load_pair(&scratch, registry.clone()).unwrap();
+    let changed_independent = BlockFacts::load(&scratch, registry.clone()).unwrap();
+    let base_facts = BlockFacts::load(&base, registry.clone()).unwrap();
     let state = horizon_world::registry::BlockStateId(0);
     assert_ne!(
         changed_pair.0.get(state).legacy_solid,
@@ -1912,32 +1919,32 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
         changed_independent.get(state).legacy_solid
     );
     // The world loader sees the same overridden legacy solidity flag.
-    let changed_world = horizon_world::level::Behaviours::load(registry, &scratch).unwrap();
+    let changed_world = horizon_world::level::Behaviours::load(registry.clone(), &scratch).unwrap();
     assert_eq!(
         changed_world.facts(state).flags & 1 != 0,
         changed_pair.0.get(state).legacy_solid
     );
 
     fs::write(scratch.join("block-behaviours.json"), b"{").unwrap();
-    let paired_error = BlockFacts::load_pair(&scratch, registry)
+    let paired_error = BlockFacts::load_pair(&scratch, registry.clone())
         .err()
         .unwrap()
         .to_string();
-    let independent_error = BlockFacts::load(&scratch, registry)
+    let independent_error = BlockFacts::load(&scratch, registry.clone())
         .err()
         .unwrap()
         .to_string();
     assert_eq!(paired_error, independent_error);
-    assert!(horizon_world::level::Behaviours::load(registry, &scratch).is_err());
+    assert!(horizon_world::level::Behaviours::load(registry.clone(), &scratch).is_err());
 
     fs::write(scratch.join("block-behaviours.json"), b"{}").unwrap();
-    assert!(BlockFacts::load_pair(&scratch, registry).is_err());
-    assert!(BlockFacts::load(&scratch, registry).is_err());
-    assert!(horizon_world::level::Behaviours::load(registry, &scratch).is_err());
+    assert!(BlockFacts::load_pair(&scratch, registry.clone()).is_err());
+    assert!(BlockFacts::load(&scratch, registry.clone()).is_err());
+    assert!(horizon_world::level::Behaviours::load(registry.clone(), &scratch).is_err());
 
     fs::write(scratch.join("block-behaviours.json"), original).unwrap();
     assert_eq!(
-        BlockFacts::load_pair(&scratch, registry)
+        BlockFacts::load_pair(&scratch, registry.clone())
             .unwrap()
             .0
             .states
@@ -1946,20 +1953,20 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
     );
     fs::remove_file(scratch.join("gameplay-facts.json")).unwrap();
     fs::write(scratch.join("gameplay-facts.json"), b"{\"states\":[]}").unwrap();
-    assert!(BlockFacts::load_pair(&scratch, registry).is_err());
-    assert!(BlockFacts::load(&scratch, registry).is_err());
-    assert!(horizon_world::level::Behaviours::load(registry, &scratch).is_err());
+    assert!(BlockFacts::load_pair(&scratch, registry.clone()).is_err());
+    assert!(BlockFacts::load(&scratch, registry.clone()).is_err());
+    assert!(horizon_world::level::Behaviours::load(registry.clone(), &scratch).is_err());
     fs::write(scratch.join("gameplay-facts.json"), b"{").unwrap();
-    assert!(BlockFacts::load_pair(&scratch, registry).is_err());
-    assert!(BlockFacts::load(&scratch, registry).is_err());
-    assert!(horizon_world::level::Behaviours::load(registry, &scratch).is_err());
+    assert!(BlockFacts::load_pair(&scratch, registry.clone()).is_err());
+    assert!(BlockFacts::load(&scratch, registry.clone()).is_err());
+    assert!(horizon_world::level::Behaviours::load(registry.clone(), &scratch).is_err());
     fs::write(
         scratch.join("gameplay-facts.json"),
         fs::read(base.join("gameplay-facts.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
-        BlockFacts::load_pair(&scratch, registry)
+        BlockFacts::load_pair(&scratch, registry.clone())
             .unwrap()
             .0
             .states
@@ -2846,7 +2853,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
         biomes: &biomes,
         item_data: &item_data,
     };
-    let open = || crate::vanillagen::VanillaTerrain::new(terrain_resources, 1234).unwrap();
+    let open = || crate::vanillagen::VanillaTerrain::new(terrain_resources.clone(), 1234).unwrap();
     let villages: Vec<String> = ["plains", "desert", "savanna", "snowy", "taiga"]
         .iter()
         .map(|k| format!("minecraft:village_{k}"))
@@ -3062,9 +3069,9 @@ fn mod_recipe_results_are_an_item_stack_or_a_bare_item_id() {
         let overlay = PackOverlay::new(&files);
         let assets = Assets::load(&root).unwrap();
         let new = assets.registry;
-        let facts = BlockFacts::load(&root, new).unwrap();
+        let facts = BlockFacts::load(&root, new.clone()).unwrap();
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
-        let items = Items::load(&root, new, &facts, &overlay, &defaults).unwrap();
+        let items = Items::load(&root, &new, &facts, &overlay, &defaults).unwrap();
         let recipes = crate::crafting::Recipes::load(
             &root,
             &items,
@@ -3472,11 +3479,11 @@ fn blocks_and_items_declared_in_code_get_ids() {
             "{item}"
         );
     }
-    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry.clone()).unwrap();
     let defaults = horizon_world::item_defaults::read(&root).unwrap();
     let items = Items::load(
         &root,
-        assets.registry,
+        &assets.registry,
         &facts,
         &PackOverlay::NONE,
         &defaults,
@@ -3501,7 +3508,7 @@ fn blocks_and_items_declared_in_code_get_ids() {
     let changed_defaults = horizon_world::item_defaults::read(&changed).unwrap();
     let changed_items = Items::load(
         &changed,
-        assets.registry,
+        &assets.registry,
         &facts,
         &PackOverlay::NONE,
         &changed_defaults,
@@ -3613,9 +3620,9 @@ fn signs_take_their_form_wood_and_wall_block_from_their_declaration() {
     )
     .unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
-    let facts = BlockFacts::load(&root, registry).unwrap();
-    let behaviours = Behaviours::load(registry, &root).unwrap();
+    let registry = assets.registry.clone();
+    let facts = BlockFacts::load(&root, registry.clone()).unwrap();
+    let behaviours = Behaviours::load(registry.clone(), &root).unwrap();
     let block = |name: &str| facts.get(registry.default_state(name).unwrap());
     let form = |hanging, wall| Some(crate::blocks::SignForm { hanging, wall });
     assert_eq!(block("signs:notice").sign_form(), form(false, false));
@@ -3655,11 +3662,11 @@ fn signs_take_their_form_wood_and_wall_block_from_their_declaration() {
     let defaults = horizon_world::item_defaults::read(&root).unwrap();
     let mut renderer = crate::block_entity_render::BlockEntityRenderer::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        registry,
+        registry.clone(),
         &defaults,
     )
     .unwrap();
-    renderer.add_mod_signs(&facts, registry);
+    renderer.add_mod_signs(&facts, &registry);
     for name in [
         "signs:notice",
         "signs:board",
@@ -3729,9 +3736,9 @@ fn content_wall_pairs_place_each_forms_own_state() {
         ],
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
-    let registry = horizon_world::level::data::load_registry(&root).unwrap();
-    let facts = BlockFacts::load(&root, &registry).unwrap();
-    let b = Behaviours::load(&registry, &root).unwrap();
+    let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
+    let facts = BlockFacts::load(&root, registry.clone()).unwrap();
+    let b = Behaviours::load(registry.clone(), &root).unwrap();
     let default = |name| registry.default_state(name).unwrap();
     let defaults = horizon_world::item_defaults::read(&root).unwrap();
     let items = Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults).unwrap();
@@ -3929,7 +3936,7 @@ fn a_content_fence_gate_plays_its_own_sounds_or_its_woods() {
     )
     .unwrap();
     let registry = Assets::load(&root).unwrap().registry;
-    let behaviours = Behaviours::load(registry, &root).unwrap();
+    let behaviours = Behaviours::load(registry.clone(), &root).unwrap();
     let sounds = |name: &str| {
         let state = registry.default_state(name).unwrap();
         let data = behaviours.data(state);
@@ -4024,8 +4031,8 @@ fn a_block_yields_the_item_it_names_or_its_own_or_none() {
     )
     .unwrap();
     let registry = Assets::load(&root).unwrap().registry;
-    let facts = BlockFacts::load(&root, registry).unwrap();
-    let behaviours = Behaviours::load(registry, &root).unwrap();
+    let facts = BlockFacts::load(&root, registry.clone()).unwrap();
+    let behaviours = Behaviours::load(registry.clone(), &root).unwrap();
     let item = |name: &str| {
         let state = registry.default_state(name).unwrap();
         facts.get(state).item.to_string()
@@ -4143,8 +4150,8 @@ fn a_feature_gives_a_mods_sign_its_block_entity() {
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
-    let facts = BlockFacts::load(&root, registry).unwrap();
+    let registry = assets.registry.clone();
+    let facts = BlockFacts::load(&root, registry.clone()).unwrap();
     let biomes = crate::biome::Biomes::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
     )
@@ -4154,13 +4161,14 @@ fn a_feature_gives_a_mods_sign_its_block_entity() {
     let terrain_resources = crate::vanillagen::TerrainResources {
         data: None,
         dir: &root.join("worldgen"),
-        registry,
+        registry: registry.clone(),
         biomes: &biomes,
         item_data: &item_data,
     };
     let notice = registry.default_state("post:notice").unwrap().0;
     let generate = |signs: bool| -> (usize, usize) {
-        let mut terrain = crate::vanillagen::VanillaTerrain::new(terrain_resources, 1234).unwrap();
+        let mut terrain =
+            crate::vanillagen::VanillaTerrain::new(terrain_resources.clone(), 1234).unwrap();
         if signs {
             terrain.add_mod_signs(&facts);
         }
@@ -4477,9 +4485,9 @@ fn a_data_mod_loads_unloads_and_loads_again() {
         let files = content_files(&resources);
         let overlay = PackOverlay::new(&files);
         let assets = Assets::load(root).unwrap();
-        let facts = BlockFacts::load(root, assets.registry).unwrap();
+        let facts = BlockFacts::load(root, assets.registry.clone()).unwrap();
         let defaults = horizon_world::item_defaults::read(root).unwrap();
-        let items = Items::load(root, assets.registry, &facts, &overlay, &defaults).unwrap();
+        let items = Items::load(root, &assets.registry, &facts, &overlay, &defaults).unwrap();
         let recipes = crate::crafting::Recipes::load(
             root,
             &items,
@@ -4630,8 +4638,8 @@ fn declared_growing_plant_family_reaches_world_behaviours() {
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
-    let behaviours = horizon_world::level::Behaviours::load(registry, &root).unwrap();
+    let registry = assets.registry.clone();
+    let behaviours = horizon_world::level::Behaviours::load(registry.clone(), &root).unwrap();
     let head = registry.default_state("testmod:vines_head").unwrap();
     let body = registry.default_state("testmod:vines_body").unwrap();
     let head_id = behaviours.block(head);

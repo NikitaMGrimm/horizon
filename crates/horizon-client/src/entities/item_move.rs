@@ -12,7 +12,7 @@ impl ItemEntity {
         &mut self,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         no_physics: bool,
         heights: (f64, f64),
         entity_boxes: &[Aabb],
@@ -44,7 +44,7 @@ impl ItemEntity {
         &mut self,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         no_physics: bool,
         escape_speed: Option<f32>,
         (water_height, lava_height): (f64, f64),
@@ -237,7 +237,7 @@ impl ItemEntity {
     fn vertical_contact(
         &self,
         world: &World,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         blocks: Option<&BoundMovementProperties>,
         movement: Vec3,
     ) -> Option<BlockPos> {

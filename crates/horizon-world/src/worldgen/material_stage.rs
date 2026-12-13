@@ -99,7 +99,7 @@ enum BlockKind {
     Solid,
 }
 impl BlockKind {
-    fn of<B: TerrainBlockStates>(chunk: &TerrainChunk<'_, B>, state: BlockStateId) -> Self {
+    fn of<B: TerrainBlockStates>(chunk: &TerrainChunk<B>, state: BlockStateId) -> Self {
         Self::from_properties(chunk.block_properties(state))
     }
     fn from_properties(properties: impl HeightmapState) -> Self {
@@ -119,8 +119,8 @@ struct ColumnCache {
     states: Vec<BlockStateId>,
     kinds: Vec<BlockKind>,
 }
-struct Column<'a, 'r, B: TerrainBlockStates> {
-    chunk: &'a mut TerrainChunk<'r, B>,
+struct Column<'a, B: TerrainBlockStates> {
+    chunk: &'a mut TerrainChunk<B>,
     x: i32,
     z: i32,
     min: i32,
@@ -138,9 +138,9 @@ struct Column<'a, 'r, B: TerrainBlockStates> {
     top_watch: i32,
     wrote_top: bool,
 }
-impl<'a, 'r, B: TerrainBlockStates> Column<'a, 'r, B> {
+impl<'a, B: TerrainBlockStates> Column<'a, B> {
     fn new(
-        chunk: &'a mut TerrainChunk<'r, B>,
+        chunk: &'a mut TerrainChunk<B>,
         x: i32,
         z: i32,
         min: i32,
@@ -160,7 +160,7 @@ impl<'a, 'r, B: TerrainBlockStates> Column<'a, 'r, B> {
             cache.kinds.reserve(count);
             // An all-air or one-state section part comes as one run, and runs
             // of one state share a kind lookup.
-            let blocks: &TerrainChunk<'r, B> = chunk;
+            let blocks: &TerrainChunk<B> = chunk;
             let mut last = None;
             blocks.column_runs(x, z, low, high, |state, run| {
                 let kind = match last {
@@ -260,7 +260,7 @@ impl<'a, 'r, B: TerrainBlockStates> Column<'a, 'r, B> {
         Ok(())
     }
 }
-impl<B: TerrainBlockStates> MaterialColumn for Column<'_, '_, B> {
+impl<B: TerrainBlockStates> MaterialColumn for Column<'_, B> {
     type Error = SurfaceError;
     fn block(&mut self, y: i32) -> Result<BlockStateId, SurfaceError> {
         Ok(match self.cache_index(y) {
@@ -297,7 +297,7 @@ impl<B: TerrainBlockStates> MaterialColumn for Column<'_, '_, B> {
     }
 }
 fn first_available<B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     x: i32,
     z: i32,
 ) -> Result<i32, SurfaceError> {
@@ -328,7 +328,7 @@ pub(crate) fn top_material_cell<
     B: TerrainBlockStates,
 >(
     worker: &mut MaterialConditions<R, S>,
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: usize,
     position: BlockPos,
     submerged: bool,
@@ -364,7 +364,7 @@ pub(crate) fn top_material_cell<
 /// Required heightmaps may be primed; block values are not changed here.
 /// The caller's density context is retained on successful and failed evaluation.
 pub fn top_material<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: MaterialRule,
     inputs: TopMaterialInputs<'_, R, S>,
     position: BlockPos,
@@ -399,7 +399,7 @@ pub fn top_material<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockS
 /// Providers, rule roots, extensions and random settings must belong to one world.
 /// Failures retain prior chunk writes and fluid postprocessing entries.
 pub fn build_surface<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: MaterialRule,
     inputs: SurfaceInputs<'_, R, S>,
     extensions: &MaterialExtensions<R::Positional>,
@@ -412,7 +412,7 @@ where
 /// `build_surface` with the rule compiled once for the chunks `shared` serves
 /// (`MaterialConditions::add_shared_rule`): one world's, one worker's.
 pub fn build_surface_shared<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
     inputs: SurfaceInputs<'_, R, S>,
@@ -465,7 +465,7 @@ where
     result
 }
 fn build_columns<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
     worker: &mut MaterialConditions<R, S>,
@@ -783,7 +783,7 @@ mod tests {
     }
     /// A chunk whose columns are stone up to `top` and air above it, written
     /// without a stage, so neither heightmap exists yet.
-    fn chunk(registry: &BlockRegistry, top: i32) -> TerrainChunk<'_, Properties> {
+    fn chunk(registry: std::sync::Arc<BlockRegistry>, top: i32) -> TerrainChunk<Properties> {
         let mut chunk =
             TerrainChunk::new(ChunkPos::new(0, 0), -64, 128, registry, Properties).unwrap();
         chunk.set_generation_stage(PreLightChunkStage::Biomes);
@@ -798,7 +798,7 @@ mod tests {
     }
     /// The path `fill_opaque` replaces: one `set_block` per y, top down.
     fn write_per_block(
-        chunk: &mut TerrainChunk<'_, Properties>,
+        chunk: &mut TerrainChunk<Properties>,
         x: i32,
         z: i32,
         low: i32,
@@ -814,7 +814,7 @@ mod tests {
             }
         }
     }
-    fn assert_same(a: &TerrainChunk<'_, Properties>, b: &TerrainChunk<'_, Properties>) {
+    fn assert_same(a: &TerrainChunk<Properties>, b: &TerrainChunk<Properties>) {
         for section in 0..a.height() as usize / 16 {
             assert_eq!(
                 a.section(section).unwrap().to_nbt().unwrap(),
@@ -844,7 +844,7 @@ mod tests {
     /// present, over runs that start in air, in stone or on the chunk's floor.
     #[test]
     fn fill_opaque_writes_what_a_write_per_block_writes() {
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         for primed in [false, true] {
             for (top, low, high) in [
                 (0, -40, 12),
@@ -854,7 +854,8 @@ mod tests {
                 (0, 5, 12),
                 (40, -60, 40),
             ] {
-                let (mut per_block, mut filled) = (chunk(&registry, top), chunk(&registry, top));
+                let (mut per_block, mut filled) =
+                    (chunk(registry.clone(), top), chunk(registry.clone(), top));
                 if primed {
                     for chunk in [&mut per_block, &mut filled] {
                         chunk.prime_heightmaps(&HeightmapType::ALL).unwrap();
@@ -870,7 +871,7 @@ mod tests {
         }
         // A write that changes nothing either way, and one the write bounds
         // clip, leave the same chunk.
-        let (mut per_block, mut filled) = (chunk(&registry, 0), chunk(&registry, 0));
+        let (mut per_block, mut filled) = (chunk(registry.clone(), 0), chunk(registry.clone(), 0));
         write_per_block(&mut per_block, 0, 0, -70, -64, STONE);
         let mut cache = ColumnCache::default();
         Column::new(&mut filled, 0, 0, -64, 0, 0, &mut cache)
@@ -975,7 +976,7 @@ mod tests {
     fn check_extensions_matches_full_scan_and_handles_unnumbered_surface() {
         use horizon_core::random::LegacyRandom;
 
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
         let generation = WorldGenerationContext::new(-64, 128, 0);
@@ -988,8 +989,8 @@ mod tests {
             ("minecraft:eroded_badlands", Some(vec![1 << 1]), true, true),
             ("minecraft:eroded_badlands", Some(vec![]), false, true),
         ] {
-            let mut with_hint = chunk(&registry, 10);
-            let mut full_scan = chunk(&registry, 10);
+            let mut with_hint = chunk(registry.clone(), 10);
+            let mut full_scan = chunk(registry.clone(), 10);
             let mut ctx_a = SamplerContext::default();
             let mut ctx_b = SamplerContext::default();
             let mut shared = None;
@@ -1090,7 +1091,7 @@ mod tests {
         use crate::worldgen::biome_chunk::{BiomeChunk, BiomeRegion};
         use horizon_core::{biome::obfuscate_seed, random::LegacyRandom};
 
-        let registry = registry();
+        let registry = std::sync::Arc::new(registry());
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
         let generation = WorldGenerationContext::new(-64, 128, 0);
@@ -1115,8 +1116,8 @@ mod tests {
             }
             let region = BiomeRegion::new(chunks, obfuscate_seed(42)).unwrap();
 
-            let mut with_hint = chunk(&registry, 10);
-            let mut unconditional = chunk(&registry, 10);
+            let mut with_hint = chunk(registry.clone(), 10);
+            let mut unconditional = chunk(registry.clone(), 10);
             let mut ctx_a = SamplerContext::default();
             let mut ctx_b = SamplerContext::default();
             let mut shared = None;

@@ -183,7 +183,7 @@ impl Game<'_> {
             return false;
         };
         let Some(id) = mod_api::__private::item_key_id(item.id)
-            .and_then(|item| self.native_input.claimant(item))
+            .and_then(|item| self.native_input.claimant(&item))
             .map(str::to_owned)
         else {
             return false;

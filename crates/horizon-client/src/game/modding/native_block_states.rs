@@ -18,7 +18,7 @@ impl Game<'_> {
     /// The exported definition of a world fluid, or a tank-only identity.
     pub(super) fn fluid_state_definition(&self, fluid: FluidKey) -> Option<FluidDefinition> {
         let id = mod_api::__private::fluid_id(fluid)?;
-        let Some(definition) = self.res.behaviours().fluid_definitions().get(id) else {
+        let Some(definition) = self.res.behaviours().fluid_definitions().get(&id) else {
             return Some(FluidDefinition::TankOnly);
         };
         let default = super::native_world_read::api_fluid_state(definition.default)?;
@@ -39,16 +39,16 @@ impl Game<'_> {
     pub(super) fn fluid_type_properties(&self, fluid: FluidKey) -> Option<FluidTypeProperties> {
         let id = mod_api::__private::fluid_id(fluid)?;
         let behaviours = self.res.behaviours();
-        let block = behaviours.fluid_definitions().get(id).map(|definition| {
+        let block = behaviours.fluid_definitions().get(&id).map(|definition| {
             self.res
                 .facts()
                 .get(behaviours.legacy_block(definition.default))
         });
         let description_id = match &block {
             Some(block) => description_id("block", &block.name)?,
-            None => description_id("fluid_type", id)?,
+            None => description_id("fluid_type", &id)?,
         };
-        let kind = FluidKind::from_name(id);
+        let kind = FluidKind::from_name(&id);
         let water = kind.is_some_and(|kind| kind.same_family(FluidKind::Water));
         let lava = kind.is_some_and(|kind| kind.same_family(FluidKind::Lava));
         Some(FluidTypeProperties {
@@ -92,7 +92,7 @@ impl Game<'_> {
         constraints: &[StateConstraint],
     ) -> Result<(), FluidStateError> {
         let definition = mod_api::__private::fluid_id(fluid)
-            .and_then(|id| self.res.behaviours().fluid_definitions().get(id))
+            .and_then(|id| self.res.behaviours().fluid_definitions().get(&id))
             .ok_or(FluidStateError::NoWorldState)?;
         for (index, constraint) in constraints.iter().enumerate() {
             if constraints[..index]
@@ -202,7 +202,11 @@ impl Game<'_> {
     /// (`{...}`); and, as `/setblock`'s argument, for anything after the
     /// block.
     pub(super) fn block_state_id(&self, name: &str) -> Option<BlockStateId> {
-        parse(&self.pack.block_registries, self.pack.assets.registry, name)
+        parse(
+            &self.pack.block_registries,
+            &self.pack.assets.registry,
+            name,
+        )
     }
     /// The state `state` as `/setblock` takes it back
     /// (`BlockStateParser.serialize`): its block, then each property in
@@ -290,7 +294,7 @@ impl Game<'_> {
         constraints: &[StateConstraint],
     ) -> Option<Result<bool, StateMatchError>> {
         let default = super::api_values::default_state(block)?;
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let target = registry.state(default)?;
         let state = registry.state(state)?;
         let definition = self.pack.block_registries.blocks.get(&target.name)?;
@@ -346,7 +350,7 @@ impl Game<'_> {
     pub(super) fn item_block(&self, item: ItemKey) -> Option<BlockKey> {
         let behaviours = self.res.behaviours();
         let id = mod_api::__private::item_key_id(item)?;
-        let block = behaviours.item_binding(id)?.block;
+        let block = behaviours.item_binding(&id)?.block;
         mod_api::__private::block_key(&behaviours.table.info(block).name)
     }
 }
@@ -372,18 +376,20 @@ pub(super) fn match_state_properties(
 
 /// The command registries' block table of `registry` alone, built once: what
 /// the parser checks properties against, whether a world is open or not.
-pub(super) fn block_registries(registry: &'static BlockRegistry) -> Arc<Registries> {
-    static CACHE: Mutex<Vec<(usize, Arc<Registries>)>> = Mutex::new(Vec::new());
-    let key = std::ptr::from_ref(registry) as usize;
+pub(super) fn block_registries(registry: &Arc<BlockRegistry>) -> Arc<Registries> {
+    static CACHE: Mutex<Vec<(Arc<BlockRegistry>, Arc<Registries>)>> = Mutex::new(Vec::new());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, reg)) = cache.iter().find(|(cached, _)| *cached == key) {
+    if let Some((_, reg)) = cache
+        .iter()
+        .find(|(cached, _)| Arc::ptr_eq(cached, registry))
+    {
         return reg.clone();
     }
     let reg = Arc::new(Registries {
         blocks: (*super::chat::block_properties(registry)).clone(),
         ..Registries::default()
     });
-    cache.push((key, reg.clone()));
+    cache.push((registry.clone(), reg.clone()));
     reg
 }
 
@@ -438,7 +444,7 @@ mod tests {
 
     /// Air, a stair with two properties (its default `facing=north,half=bottom`)
     /// and wheat with an integer `age`, as `parse` reads them.
-    fn blocks() -> (Arc<Registries>, &'static BlockRegistry) {
+    fn blocks() -> (Arc<Registries>, Arc<BlockRegistry>) {
         let facts = br#"{"defaults":{"minecraft:air":0,"minecraft:oak_stairs":1,"minecraft:wheat":5},"states":[
             ["air",true,false,"","minecraft:air"],
             ["s",false,false,"",{"id":"minecraft:oak_stairs","properties":{"facing":"north","half":"bottom"}}],
@@ -448,10 +454,8 @@ mod tests {
             ["w",false,false,"",{"id":"minecraft:wheat","properties":{"age":"0"}}],
             ["w",false,false,"",{"id":"minecraft:wheat","properties":{"age":"1"}}]
         ]}"#;
-        let registry = Box::leak(Box::new(
-            BlockRegistry::from_facts_json(&facts[..]).unwrap(),
-        ));
-        (block_registries(registry), registry)
+        let registry = Arc::new(BlockRegistry::from_facts_json(&facts[..]).unwrap());
+        (block_registries(&registry), registry)
     }
 
     #[test]
@@ -484,14 +488,14 @@ mod tests {
                     "minecraft:stone"
                 ))
                 .and_then(mod_api::__private::item_key_id),
-                Some("minecraft:stone")
+                Some("minecraft:stone".to_owned())
             );
             assert_eq!(
                 host.block_item(mod_platform::__private::part_tests::block_key(
                     "minecraft:water"
                 ))
                 .and_then(mod_api::__private::item_key_id),
-                Some("minecraft:air")
+                Some("minecraft:air".to_owned())
             );
             let item = |id| mod_api::__private::item_key(id).unwrap();
             let block = mod_platform::__private::part_tests::block_key;
@@ -603,7 +607,7 @@ mod tests {
             // read them the way a world open does.
             let items = horizon_client::items::Items::load(
                 &root,
-                game.pack.assets.registry,
+                &game.pack.assets.registry,
                 game.res.facts(),
                 &horizon_world::loot::PackOverlay::NONE,
                 game.res.item_defaults(),
@@ -931,7 +935,7 @@ mod tests {
     #[test]
     fn a_state_name_reads_as_setblock_reads_it_and_round_trips() {
         let (reg, registry) = blocks();
-        let id = |name: &str| parse(&reg, registry, name);
+        let id = |name: &str| parse(&reg, &registry, name);
         assert_eq!(id("minecraft:air"), Some(BlockStateId(0)));
         assert_eq!(id("oak_stairs"), Some(BlockStateId(1)));
         assert_eq!(
@@ -972,7 +976,7 @@ mod tests {
             "#minecraft:stairs",
             "",
         ] {
-            assert_eq!(parse(&reg, registry, name), None, "{name:?}");
+            assert_eq!(parse(&reg, &registry, name), None, "{name:?}");
         }
     }
 
@@ -985,7 +989,7 @@ mod tests {
             "minecraft:oak_stairs".to_owned(),
             "minecraft:wheat".to_owned(),
         ]);
-        crate::game::api_values::resolve_block_definitions(registry).unwrap();
+        crate::game::api_values::resolve_block_definitions(&registry).unwrap();
         assert_eq!(
             crate::game::api_values::default_state(part_tests::block_key("oak_stairs")).unwrap(),
             BlockStateId(1)

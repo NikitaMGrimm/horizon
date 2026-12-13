@@ -52,7 +52,9 @@ fn tag(v: &Value) -> Tag {
         _ => panic!("unsupported registry fixture value"),
     }
 }
-pub fn load(dir: &Path) -> Result<(BlockRegistry, Vec<State>), Box<dyn std::error::Error>> {
+pub fn load(
+    dir: &Path,
+) -> Result<(std::sync::Arc<BlockRegistry>, Vec<State>), Box<dyn std::error::Error>> {
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
     let bundle: Value = serde_json::from_str(&fs::read_to_string(dir.join("tags.json"))?)?;
     let registry = BlockRegistry::from_nbt(&Tag::compound([
@@ -99,5 +101,5 @@ pub fn load(dir: &Path) -> Result<(BlockRegistry, Vec<State>), Box<dyn std::erro
             }
         })
         .collect();
-    Ok((registry, states))
+    Ok((std::sync::Arc::new(registry), states))
 }

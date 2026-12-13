@@ -14,7 +14,7 @@ pub(crate) fn scoped_dispatch_looks_up_only_subscribed_hooks_and_parts() {
     assert!(!super::has_part_hook(HookId::ShouldCheckWeakPower));
     let mut check = false;
     dispatch_should_check_weak_power(
-        &Level,
+        &Level::default(),
         LevelDimension::Overworld,
         BlockPos::new(0, 64, 0),
         value(1),

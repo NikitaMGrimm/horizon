@@ -29,7 +29,7 @@ use horizon_world::{
 };
 use std::{io, path::Path, sync::Arc};
 
-pub fn load<'r>(root: &Path, registry: &'r BlockRegistry) -> Result<BlockCollisionRegistry<'r>> {
+pub fn load(root: &Path, registry: Arc<BlockRegistry>) -> Result<BlockCollisionRegistry> {
     let file = BlockTableFile::open(&root.join("cached-collision.nbt"), registry)?;
     let cached = CachedCollisionRegistry::from_table(file.table("collision")?)?;
     if !cached.has_canonical_identities() {
@@ -83,9 +83,9 @@ pub fn with_piston_noclip<T>(
     f()
 }
 
-pub struct SceneCollisions<'w, 'r> {
+pub struct SceneCollisions<'w> {
     pub world: &'w World,
-    pub binding: &'w BlockCollisionRegistry<'r>,
+    pub binding: &'w BlockCollisionRegistry,
     /// The entity colliding, for powder snow; None: no fall, no boots.
     pub subject: Option<PowderSnowSubject<'w>>,
 }
@@ -227,7 +227,7 @@ where
         )?)
     }
 }
-impl<'w> SceneCollisions<'w, '_> {
+impl<'w> SceneCollisions<'w> {
     /// Position contexts permit geometric movement probes without inventing a
     /// player, inventory, effects or fluid-standing behavior. A supplied subject
     /// collides as a living entity with its captured main-hand stack.
@@ -377,7 +377,7 @@ where
 /// reads as air.
 pub fn projectile_can_stand_on(
     world: &World,
-    binding: &BlockCollisionRegistry<'_>,
+    binding: &BlockCollisionRegistry,
     pos: BlockPos,
     entity_y: f64,
 ) -> bool {
@@ -415,7 +415,7 @@ where
     )
     .unwrap_or(false)
 }
-impl SceneCollisions<'_, '_> {
+impl SceneCollisions<'_> {
     /// Whether a `BlockCollisionScan` of `bounds` would find no shape, told without
     /// building one: no block that can collide in its inner cells, and no block that
     /// reaches out of its cell in the sections of its outer ones (where unsure, false:
@@ -524,7 +524,7 @@ impl SceneCollisions<'_, '_> {
         })
     }
 }
-impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
+impl<'w> BlockCollisionWorld for SceneCollisions<'w> {
     type Error = io::Error;
     /// The resident column, looked up once per chunk the scan enters.
     type Chunk = &'w crate::chunk::Chunk;
@@ -567,7 +567,7 @@ impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
             .map_err(io::Error::other)
     }
 }
-impl EntityMovementWorld for SceneCollisions<'_, '_> {
+impl EntityMovementWorld for SceneCollisions<'_> {
     type Error = io::Error;
     fn entity_collisions(&mut self, _: EntityIdentity, _: Aabb) -> io::Result<Vec<VoxelShape>> {
         Ok(Vec::new())
@@ -576,7 +576,7 @@ impl EntityMovementWorld for SceneCollisions<'_, '_> {
         Ok(None)
     }
 }
-impl DynamicSupportWorld for SceneCollisions<'_, '_> {
+impl DynamicSupportWorld for SceneCollisions<'_> {
     type Error = io::Error;
     /// `ShulkerBoxBlockEntity.isClosed`: whether the lid is still shut. A
     /// closed box collides as its plain block (`ShulkerBoxBlock.getShape`
@@ -604,7 +604,7 @@ impl DynamicSupportWorld for SceneCollisions<'_, '_> {
             .map_err(io::Error::other)
     }
 }
-impl PistonCollisionWorld for SceneCollisions<'_, '_> {
+impl PistonCollisionWorld for SceneCollisions<'_> {
     type Error = io::Error;
     /// `BlockState.getCollisionShape(level, pos)` of the moved state.
     fn collision_shape(&mut self, state: BlockStateId, p: [i32; 3]) -> io::Result<VoxelShape> {
@@ -614,7 +614,7 @@ impl PistonCollisionWorld for SceneCollisions<'_, '_> {
             .map_err(io::Error::other)
     }
 }
-impl DynamicCollisionWorld for SceneCollisions<'_, '_> {
+impl DynamicCollisionWorld for SceneCollisions<'_> {
     /// `ShulkerBoxBlockEntity.getBoundingBox`: the box's collision shape
     /// (`getShape`) is the free shape grown by the lid's progress, which is
     /// what lets an entity sink into an opening box. None: no such box here.
@@ -628,7 +628,7 @@ impl DynamicCollisionWorld for SceneCollisions<'_, '_> {
         }))
     }
 }
-impl LiquidCollisionWorld for SceneCollisions<'_, '_> {
+impl LiquidCollisionWorld for SceneCollisions<'_> {
     type Error = io::Error;
     /// Only striders stand on fluids.
     fn entity_liquid_shape(&mut self, _: EntityIdentity) -> io::Result<VoxelShape> {
@@ -652,7 +652,7 @@ impl LiquidCollisionWorld for SceneCollisions<'_, '_> {
             && matches!(fluid.kind(), FluidKind::Lava | FluidKind::FlowingLava))
     }
 }
-impl PowderSnowWorld for SceneCollisions<'_, '_> {
+impl PowderSnowWorld for SceneCollisions<'_> {
     type Error = io::Error;
     fn powder_snow_entity(&mut self, _: EntityIdentity) -> io::Result<PowderSnowEntity> {
         let subject = self.subject.unwrap_or_default();
@@ -710,11 +710,11 @@ impl EntityMovementWorld for EmptyCollisions {
 
 /// Collision queries over any block lookup (test worlds without chunks):
 /// every chunk is present, nothing is suffocating, no entities collide.
-pub struct LookupCollisions<'w, 'r> {
+pub struct LookupCollisions<'w> {
     pub block: &'w dyn Fn(i32, i32, i32) -> horizon_world::registry::BlockStateId,
-    pub binding: &'w BlockCollisionRegistry<'r>,
+    pub binding: &'w BlockCollisionRegistry,
 }
-impl BlockCollisionWorld for LookupCollisions<'_, '_> {
+impl BlockCollisionWorld for LookupCollisions<'_> {
     type Error = io::Error;
     type Chunk = ChunkPos;
     fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<ChunkPos>> {
@@ -737,7 +737,7 @@ impl BlockCollisionWorld for LookupCollisions<'_, '_> {
             .map_err(io::Error::other)
     }
 }
-impl EntityMovementWorld for LookupCollisions<'_, '_> {
+impl EntityMovementWorld for LookupCollisions<'_> {
     type Error = io::Error;
     fn entity_collisions(&mut self, _: EntityIdentity, _: Aabb) -> io::Result<Vec<VoxelShape>> {
         Ok(Vec::new())
@@ -746,7 +746,7 @@ impl EntityMovementWorld for LookupCollisions<'_, '_> {
         Ok(None)
     }
 }
-impl DynamicSupportWorld for LookupCollisions<'_, '_> {
+impl DynamicSupportWorld for LookupCollisions<'_> {
     type Error = io::Error;
     /// No block-entity data: a lookup world has no shulker box to ask, so the
     /// box collides as a shut one (`VoxelShape::block()`).
@@ -757,7 +757,7 @@ impl DynamicSupportWorld for LookupCollisions<'_, '_> {
         Ok(None)
     }
 }
-impl DynamicCollisionWorld for LookupCollisions<'_, '_> {
+impl DynamicCollisionWorld for LookupCollisions<'_> {
     /// No block-entity data: the block table's own shape stands in for the lid
     /// (`ShulkerBoxBlockEntity.getBoundingBox` needs a block entity).
     fn shulker_collision_state(
@@ -767,7 +767,7 @@ impl DynamicCollisionWorld for LookupCollisions<'_, '_> {
         Ok(None)
     }
 }
-impl LiquidCollisionWorld for LookupCollisions<'_, '_> {
+impl LiquidCollisionWorld for LookupCollisions<'_> {
     type Error = io::Error;
     fn entity_liquid_shape(&mut self, _: EntityIdentity) -> io::Result<VoxelShape> {
         Ok(VoxelShape::empty())
@@ -784,7 +784,7 @@ impl LiquidCollisionWorld for LookupCollisions<'_, '_> {
         Ok(false)
     }
 }
-impl PowderSnowWorld for LookupCollisions<'_, '_> {
+impl PowderSnowWorld for LookupCollisions<'_> {
     type Error = io::Error;
     fn powder_snow_entity(&mut self, _: EntityIdentity) -> io::Result<PowderSnowEntity> {
         Ok(PowderSnowEntity {
@@ -1027,7 +1027,7 @@ mod shulker_collision_tests {
 mod section_tests {
     use super::*;
 
-    impl SceneCollisions<'_, '_> {
+    impl SceneCollisions<'_> {
         /// `cells_without_collision` as it was before it skipped sections: every cell of the box, one at a time.
         fn cells_without_collision_by_cell(&self, bounds: Aabb) -> bool {
             let (min, max) = (bounds.min_position(), bounds.max_position());
@@ -1116,7 +1116,7 @@ mod section_tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let binding = load(&root, assets.registry).unwrap();
+        let binding = load(&root, assets.registry.clone()).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let state = |name: &str| assets.registry.default_state(name).unwrap();
         // Torches, and a fence at the bottom of a section above air.

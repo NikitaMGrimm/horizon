@@ -22,13 +22,13 @@ impl Game<'_> {
         let killer = u32::try_from(source.causing).unwrap_or(0);
         let weapon = weapon
             .and_then(|stack| mod_api::__private::item_key_id(stack.item()))
-            .unwrap_or("");
+            .unwrap_or_default();
         self.native_mob_died(mod_api::__private::MobDiedCall {
             entity,
             kind,
             killer,
             damage_type: source.damage_type,
-            weapon,
+            weapon: &weapon,
         });
     }
     /// The `mob_died` hook point: a death that was not cancelled, once.

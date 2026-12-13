@@ -36,9 +36,9 @@ const SOURCES: [&str; 3] = [
 
 /// What `BlockBehavior::load` reads from the three tables.
 pub(super) type Tables = (
-    CachedCollisionRegistry<'static>,
-    BlockPropertiesRegistry<'static>,
-    Arc<BlockSupportRegistry<'static>>,
+    CachedCollisionRegistry,
+    BlockPropertiesRegistry,
+    Arc<BlockSupportRegistry>,
 );
 
 #[derive(Serialize, Deserialize)]
@@ -95,12 +95,12 @@ fn key(dir: &Path, registry: &BlockRegistry) -> io::Result<[u8; 32]> {
 
 /// The tables from the cache folder's snapshot, if one was made for these
 /// files, this registry and this snapshot format version.
-pub(super) fn read(dir: &Path, registry: &'static BlockRegistry) -> Option<Tables> {
+pub(super) fn read(dir: &Path, registry: Arc<BlockRegistry>) -> Option<Tables> {
     read_from(keyed_snapshots::dir()?, dir, registry)
 }
 
-fn read_from(cache: &Path, dir: &Path, registry: &'static BlockRegistry) -> Option<Tables> {
-    let bytes = keyed_snapshots::read(cache, FILE_NAME, MAGIC, VERSION, || key(dir, registry))?;
+fn read_from(cache: &Path, dir: &Path, registry: Arc<BlockRegistry>) -> Option<Tables> {
+    let bytes = keyed_snapshots::read(cache, FILE_NAME, MAGIC, VERSION, || key(dir, &registry))?;
     let snapshot: Snapshot = postcard::from_bytes(&bytes).ok()?;
     match snapshot.restore(registry) {
         Ok(tables) => Some(tables),
@@ -114,7 +114,7 @@ fn read_from(cache: &Path, dir: &Path, registry: &'static BlockRegistry) -> Opti
 /// Keep `tables` for the next start. The capture is taken here; the key, the
 /// encoding and the write run on a thread of their own, so the load doesn't
 /// wait for them.
-pub(super) fn store(dir: &Path, registry: &'static BlockRegistry, tables: &Tables) {
+pub(super) fn store(dir: &Path, registry: Arc<BlockRegistry>, tables: &Tables) {
     let Some(cache) = keyed_snapshots::dir() else {
         return;
     };
@@ -125,7 +125,7 @@ pub(super) fn store(dir: &Path, registry: &'static BlockRegistry, tables: &Table
         .name("Worldgen snapshot".into())
         .spawn(move || {
             let _pending = pending;
-            if let Err(e) = write_to(cache, &dir, registry, &snapshot) {
+            if let Err(e) = write_to(cache, &dir, &registry, &snapshot) {
                 log::debug!("Horizon: worldgen block table snapshot not written: {e}");
             }
         });
@@ -146,7 +146,7 @@ fn write_to(
 }
 
 impl Collision {
-    fn capture(table: &CachedCollisionRegistry<'_>) -> Self {
+    fn capture(table: &CachedCollisionRegistry) -> Self {
         let (empty, block) = (VoxelShape::empty(), VoxelShape::block());
         // The first entry of each grid, canonical ones included, as
         // `from_table` keys them: a later entry with that grid is a fresh
@@ -198,10 +198,7 @@ impl Collision {
         }
     }
 
-    fn restore(
-        self,
-        registry: &'static BlockRegistry,
-    ) -> io::Result<CachedCollisionRegistry<'static>> {
+    fn restore(self, registry: Arc<BlockRegistry>) -> io::Result<CachedCollisionRegistry> {
         let invalid =
             |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
         if self.state_shapes.len() != registry.len()
@@ -283,7 +280,7 @@ impl Snapshot {
         }
     }
 
-    fn restore(self, registry: &'static BlockRegistry) -> io::Result<Tables> {
+    fn restore(self, registry: Arc<BlockRegistry>) -> io::Result<Tables> {
         let invalid =
             |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
         if self.support_states.len() != registry.len()
@@ -292,9 +289,9 @@ impl Snapshot {
         {
             return Err(invalid("table size differs from the registry"));
         }
-        let collision = self.collision.restore(registry)?;
+        let collision = self.collision.restore(registry.clone())?;
         let support = BlockSupportRegistry::from_cached(CachedBlockSupportRegistry {
-            shapes: self.support.restore(registry)?,
+            shapes: self.support.restore(registry.clone())?,
             states: self.support_states,
         })?;
         let properties = BlockPropertiesRegistry {

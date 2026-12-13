@@ -22,13 +22,13 @@ fn exploration_maps_skip_the_starts_a_chunk_saved_as_referenced() {
         biomes: &biomes,
         item_data: &item_data,
     };
-    let terrain = crate::vanillagen::VanillaTerrain::new(terrain_resources, 1234).unwrap();
+    let terrain = crate::vanillagen::VanillaTerrain::new(terrain_resources.clone(), 1234).unwrap();
     let names = ["minecraft:buried_treasure".to_owned()];
     let first = terrain
         .locate_for_map(&names, [0, 64, 0], 50, true)
         .unwrap();
     // Another terrain, on the same seed, whose chunks saved one reference for it.
-    let fresh = crate::vanillagen::VanillaTerrain::new(terrain_resources, 1234).unwrap();
+    let fresh = crate::vanillagen::VanillaTerrain::new(terrain_resources.clone(), 1234).unwrap();
     let (name, at) = (first.0.clone(), (first.1[0] >> 4, first.1[2] >> 4));
     fresh.set_saved_references(std::sync::Arc::new(move |n, x, z| {
         i32::from(n == name && (x, z) == at)
@@ -127,7 +127,8 @@ fn exploration_maps_skip_the_structures_maps_pointed_at() {
         item_data: &item_data,
     };
     let open = || {
-        let terrain = crate::vanillagen::VanillaTerrain::new(terrain_resources, 1234).unwrap();
+        let terrain =
+            crate::vanillagen::VanillaTerrain::new(terrain_resources.clone(), 1234).unwrap();
         terrain.set_reference_file(scratch.join("refs.json"));
         terrain
     };
@@ -183,7 +184,7 @@ fn debug_density_line_lists_the_noise_settings_functions() {
         biomes: &biomes,
         item_data: &item_data,
     };
-    let terrain = crate::vanillagen::VanillaTerrain::new(terrain_resources, 1234).unwrap();
+    let terrain = crate::vanillagen::VanillaTerrain::new(terrain_resources.clone(), 1234).unwrap();
     let line = terrain.density_debug_line([0, 70, 0]).unwrap();
     let labels: Vec<&str> = line
         .strip_prefix("Density ")

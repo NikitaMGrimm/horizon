@@ -19,7 +19,7 @@ impl Game<'_> {
     ) -> Option<mod_api::CauldronContent> {
         let id = mod_api::__private::block_key_id(block)?;
         let contents = cauldron_contents::current_if_built()?;
-        export(contents.of_block(id)?.1)
+        export(contents.of_block(&id)?.1)
     }
 
     pub(super) fn cauldron_content_for_fluid(
@@ -28,7 +28,7 @@ impl Game<'_> {
     ) -> Option<mod_api::CauldronContent> {
         let id = mod_api::__private::fluid_id(fluid)?;
         let contents = cauldron_contents::current_if_built()?;
-        export(contents.of_fluid(id)?.1)
+        export(contents.of_fluid(&id)?.1)
     }
 
     pub(super) fn cauldron_level(

@@ -1094,7 +1094,7 @@ mod tests {
                 &game.mobs[0],
                 [0; 4],
                 None,
-                Some(game.pack.assets.registry),
+                Some(&game.pack.assets.registry),
                 |_| None,
             );
             game.apply_entity_nbt(super::super::commands::Target::Mob(40), tag)
@@ -1105,7 +1105,7 @@ mod tests {
                 &game.mobs[1],
                 [0; 4],
                 None,
-                Some(game.pack.assets.registry),
+                Some(&game.pack.assets.registry),
                 |_| None,
             );
             if let Tag::Compound(data) = &mut tag {

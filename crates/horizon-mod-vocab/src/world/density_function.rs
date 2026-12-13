@@ -84,9 +84,9 @@ pub(crate) struct DensityFunctionTypeInfo {
 // hidden: the game's startup adapter reads the registered types; mods declare them through the registrar.
 #[doc(hidden)]
 pub fn density_function_type_declarations()
--> Vec<(&'static str, &'static str, Arc<dyn DensityFunctionType>)> {
+-> Vec<(String, &'static str, Arc<dyn DensityFunctionType>)> {
     crate::parts::installed_density_function_type_list()
         .iter()
-        .map(|info| (&*info.id, info.mod_id, info.density_type.clone()))
+        .map(|info| (info.id.to_string(), info.mod_id, info.density_type.clone()))
         .collect()
 }

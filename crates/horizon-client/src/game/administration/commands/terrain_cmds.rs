@@ -449,7 +449,7 @@ impl Game<'_> {
                 let state = self.world.block(p[0], p[1], p[2]);
                 let name = self.data_block_name(p);
                 let Some(table) =
-                    world_items!(self).block_loot_table(self.pack.assets.registry, state)
+                    world_items!(self).block_loot_table(&self.pack.assets.registry, state)
                 else {
                     return Err(err("commands.drop.no_loot_table.block", &[&name]));
                 };
@@ -489,9 +489,9 @@ impl Game<'_> {
                     .server_items
                     .clone()
                     .unwrap_or_else(|| std::sync::Arc::new(world_items!(self).clone()));
-                let registry = self.pack.assets.registry;
+                let registry = self.pack.assets.registry.clone();
                 let location = |condition: &serde_json::Value| {
-                    loot_location_block(condition, p, &chunks, registry, &items)
+                    loot_location_block(condition, p, &chunks, &registry, &items)
                 };
                 let roll = horizon_client::items::BlockLootRoll {
                     held: tool.as_ref(),

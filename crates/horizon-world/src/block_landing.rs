@@ -172,7 +172,7 @@ pub struct BlockLandingRegistry {
 }
 impl BlockLandingRegistry {
     pub fn new(
-        properties: &MovementProperties<'_>,
+        properties: &MovementProperties,
         definitions: &BTreeMap<String, LandingDefinition>,
     ) -> io::Result<Self> {
         let registry = properties.registry();

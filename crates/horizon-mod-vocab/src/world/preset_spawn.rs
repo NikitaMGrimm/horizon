@@ -15,10 +15,18 @@ pub trait PresetSpawnCenter: Send + Sync + 'static {
 /// Lookup for the server's initial spawn search.
 // hidden: mods register providers, only the server looks up the saved preset.
 #[doc(hidden)]
-pub fn preset_spawn_center(id: &str) -> Option<&'static dyn PresetSpawnCenter> {
-    crate::parts::installed()?
-        .preset_spawn_centers
-        .iter()
-        .find(|(preset, _)| preset.as_ref() == id)
-        .map(|(_, provider)| provider.as_ref())
+pub fn preset_spawn_center(id: &str) -> Option<crate::parts::InstalledRef<dyn PresetSpawnCenter>> {
+    use crate::parts::{InstalledHandle, InstalledRef};
+    match crate::parts::installed()? {
+        InstalledHandle::Static(installed) => installed
+            .preset_spawn_centers
+            .iter()
+            .find(|(preset, _)| preset.as_ref() == id)
+            .map(|(_, provider)| InstalledRef::static_ref(&**provider)),
+        InstalledHandle::Test(installed) => installed
+            .preset_spawn_centers
+            .iter()
+            .find(|(preset, _)| preset.as_ref() == id)
+            .map(|(_, provider)| InstalledRef::owned(provider.clone())),
+    }
 }

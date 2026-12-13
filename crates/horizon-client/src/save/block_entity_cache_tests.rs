@@ -26,7 +26,7 @@ const NAMES: [&str; 10] = [
 type Pos = (i32, i32, i32);
 
 struct World {
-    registry: &'static BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     biomes: Arc<Biomes>,
     chunks: Vec<Arc<Chunk>>,
     store: BlockEntities,
@@ -60,7 +60,7 @@ fn stack(i: usize) -> ItemStack {
 /// Two chunks of chests, trapped chests, furnaces, signs, hoppers, barrels, banners and skulls,
 /// some named and some with a loaded source carrying a field Horizon does not model.
 fn world() -> World {
-    let registry: &'static BlockRegistry = Box::leak(Box::new(test_registry(&NAMES, false)));
+    let registry = std::sync::Arc::new(test_registry(&NAMES, false));
     let biomes = test_biomes(&["plains"]);
     let mut store = BlockEntities::default();
     let mut names = HashMap::new();
@@ -131,7 +131,7 @@ impl World {
         };
         let root = encode_saved(
             chunk,
-            self.registry,
+            &self.registry,
             &self.biomes,
             None,
             LevelShape::OVERWORLD,
@@ -143,7 +143,7 @@ impl World {
     fn fresh(&self, chunk: &Chunk) -> Vec<u8> {
         let root = encode_with(
             chunk,
-            self.registry,
+            &self.registry,
             &self.biomes,
             None,
             LevelShape::OVERWORLD,
@@ -438,7 +438,7 @@ fn cached_saves_write_byte_identical_region_files() {
         |path: &std::path::Path, chunks: &[Arc<Chunk>], cache: Option<Arc<BlockEntityCache>>| {
             let encoding = Arc::new(Encoding {
                 provenance: false,
-                registry: w.registry,
+                registry: w.registry.clone(),
                 biomes: Arc::clone(&w.biomes),
                 tables: None,
                 shape: LevelShape::OVERWORLD,
@@ -490,18 +490,20 @@ fn a_save_dir_fills_on_save_not_on_load() {
     let w = world();
     let dir = tempfile::tempdir().unwrap();
     let save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
-    save.save(&w.snapshot(), w.registry, &w.biomes).unwrap();
+    save.save(&w.snapshot(), &w.registry, &w.biomes).unwrap();
     assert_eq!(save.block_entities.len(), 0);
-    save.save(&w.snapshot(), w.registry, &w.biomes).unwrap();
+    save.save(&w.snapshot(), &w.registry, &w.biomes).unwrap();
     assert_eq!(save.block_entities.len(), w.entity_count());
     let reloaded = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
-    let loaded = reloaded.load(0, 0, w.registry, &w.biomes).expect("reloads");
+    let loaded = reloaded
+        .load(0, 0, &w.registry, &w.biomes)
+        .expect("reloads");
     assert_eq!(reloaded.block_entities.len(), 0);
     assert_eq!(loaded.block_entities.len(), 28);
-    save.save(&w.snapshot(), w.registry, &w.biomes).unwrap();
+    save.save(&w.snapshot(), &w.registry, &w.biomes).unwrap();
     assert_eq!(save.block_entities.hits(), w.entity_count());
     // The queued path shares the folder's cache.
-    save.save_later(&w.snapshot(), w.registry, &w.biomes)
+    save.save_later(&w.snapshot(), w.registry.clone(), &w.biomes)
         .unwrap();
     save.flush().unwrap();
     assert_eq!(save.block_entities.hits(), 2 * w.entity_count());
@@ -514,7 +516,7 @@ fn a_save_dir_fills_on_save_not_on_load() {
 #[ignore = "a measurement, not a check"]
 fn bench_repeated_block_entity_saves() {
     use std::time::Instant;
-    let registry: &'static BlockRegistry = Box::leak(Box::new(test_registry(&NAMES, false)));
+    let registry = std::sync::Arc::new(test_registry(&NAMES, false));
     let biomes = test_biomes(&["plains"]);
     let mut store = BlockEntities::default();
     let names = HashMap::new();
@@ -577,13 +579,13 @@ fn bench_repeated_block_entity_saves() {
         let shape = LevelShape::OVERWORLD;
         chunks
             .iter()
-            .map(|c| encode_saved(c, registry, &biomes, None, shape, None, caches))
+            .map(|c| encode_saved(c, &registry, &biomes, None, shape, None, caches))
             .collect()
     };
     let full = |chunks: &[Arc<Chunk>], cache: Option<Arc<BlockEntityCache>>| -> Vec<Vec<u8>> {
         let encoding = Arc::new(Encoding {
             provenance: false,
-            registry,
+            registry: registry.clone(),
             biomes: Arc::clone(&biomes),
             tables: None,
             shape: LevelShape::OVERWORLD,
@@ -750,7 +752,7 @@ fn provenance_save_dir_preserves_real_containers_and_shulker_contents_only_on_di
         "minecraft:furnace",
         "minecraft:shulker_box",
     ];
-    let registry = Box::leak(Box::new(test_registry(&beds, false)));
+    let registry = std::sync::Arc::new(test_registry(&beds, false));
     let biomes = test_biomes(&["plains"]);
     let mut chunk = Chunk::empty(0, 0);
     let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
@@ -781,7 +783,7 @@ fn provenance_save_dir_preserves_real_containers_and_shulker_contents_only_on_di
     for active in [false, true, false] {
         let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
         save.set_provenance(active);
-        save.save_later(std::slice::from_ref(&chunk), registry, &biomes)
+        save.save_later(std::slice::from_ref(&chunk), registry.clone(), &biomes)
             .unwrap();
         save.flush().unwrap();
         let raw = save.try_read_record("region", 0, 0).unwrap().unwrap();
@@ -801,7 +803,7 @@ fn provenance_save_dir_preserves_real_containers_and_shulker_contents_only_on_di
                 active
             );
         }
-        let loaded = save.load(0, 0, registry, &biomes).unwrap();
+        let loaded = save.load(0, 0, &registry, &biomes).unwrap();
         assert_eq!(loaded.block_entities.len(), 3);
         for (_, entity) in loaded.block_entities {
             let id = entity.slots()[0].as_ref().unwrap().stack_id;
@@ -832,7 +834,7 @@ fn provenance_scrubs_singleton_nested_item_tags_without_count() {
 #[test]
 fn provenance_unknown_block_entity_keeps_stack_ids_only_in_a_ledger_on_load() {
     use horizon_core::provenance::STACK_ID_NBT_KEY;
-    let registry = test_registry(&["minecraft:air"], false);
+    let registry = std::sync::Arc::new(test_registry(&["minecraft:air"], false));
     let item = Tag::compound([
         ("id", Tag::String("minecraft:diamond".into())),
         ("count", Tag::Int(1)),

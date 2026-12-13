@@ -329,7 +329,7 @@ mod tests {
     /// read neither.
     fn world() -> (
         super::super::StructureResources,
-        crate::worldgen::block_feature::FeatureBlockBindings<'static>,
+        crate::worldgen::block_feature::FeatureBlockBindings,
     ) {
         let (mut tag, _) = horizon_core::nbt::parse_snbt(
             r#"{DataVersion:0,states:[
@@ -338,12 +338,10 @@ mod tests {
         )
         .unwrap();
         *tag.get_mut("DataVersion").unwrap() = Tag::Int(crate::DATA_VERSION);
-        let registry: &'static _ = Box::leak(Box::new(
-            crate::registry::BlockRegistry::from_nbt(&tag).unwrap(),
-        ));
+        let registry = std::sync::Arc::new(crate::registry::BlockRegistry::from_nbt(&tag).unwrap());
         (
             super::super::StructureResources::new(
-                registry,
+                registry.clone(),
                 super::super::StateTransforms::default(),
                 std::path::Path::new("unused"),
                 std::collections::BTreeMap::new(),

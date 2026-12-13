@@ -144,16 +144,13 @@ impl BiomeRegions {
 
     fn differences(
         &self,
-        installed: &BTreeSet<&str>,
+        installed: &BTreeSet<String>,
         declarations: &[BiomeRegionDeclaration],
     ) -> Differences {
         let mut differences = Differences::default();
         for (dimension, layout) in &self.dimensions {
             for region in &layout.regions {
-                match (
-                    installed.contains(region.owner.as_str()),
-                    region.substituted,
-                ) {
+                match (installed.contains(&region.owner), region.substituted) {
                     (false, false) => differences
                         .missing
                         .push((region.owner.clone(), region.id.clone())),
@@ -185,10 +182,10 @@ impl BiomeRegions {
 
     /// Records "vanilla's biomes" for each region whose mod is not installed: the region keeps
     /// its slot and weight, so the other regions' borders do not move.
-    fn choose_vanilla(&mut self, installed: &BTreeSet<&str>) {
+    fn choose_vanilla(&mut self, installed: &BTreeSet<String>) {
         for layout in self.dimensions.values_mut() {
             for region in &mut Arc::make_mut(layout).regions {
-                if !installed.contains(region.owner.as_str()) {
+                if !installed.contains(&region.owner) {
                     region.substituted = true;
                 }
             }
@@ -261,13 +258,15 @@ fn declared(declaration: &BiomeRegionDeclaration) -> LayoutRegion {
 }
 
 /// The mods installed now: the loaded code mods and the mods whose regions are declared.
-fn installed() -> BTreeSet<&'static str> {
+fn installed() -> BTreeSet<String> {
+    let declared = declarations();
     mod_api::__private::installed_code_ids()
-        .chain(declarations().iter().map(|d| d.mod_id.as_str()))
+        .map(str::to_owned)
+        .chain(declared.iter().map(|d| d.mod_id.clone()))
         .collect()
 }
 
-fn declarations() -> &'static [BiomeRegionDeclaration] {
+fn declarations() -> mod_api::__private::InstalledRef<[BiomeRegionDeclaration]> {
     mod_api::__private::biome_region_declarations()
 }
 
@@ -277,7 +276,7 @@ pub fn create(world: &Path) -> Result<()> {
     if declarations().is_empty() {
         return Ok(());
     }
-    BiomeRegions::from_declarations(declarations()).write(world)
+    BiomeRegions::from_declarations(&declarations()).write(world)
 }
 
 /// An existing world's record as it opens, with its owner's choices, for the generator
@@ -286,12 +285,12 @@ pub fn create(world: &Path) -> Result<()> {
 /// missing mod's region has no recorded choice. A difference from the installed mods' regions
 /// is reported, never taken.
 pub fn open(world: &Path) -> Result<Option<BiomeRegions>> {
-    Ok(open_with(world, &installed(), declarations())?)
+    Ok(open_with(world, &installed(), &declarations())?)
 }
 
 fn open_with(
     world: &Path,
-    installed: &BTreeSet<&str>,
+    installed: &BTreeSet<String>,
     declarations: &[BiomeRegionDeclaration],
 ) -> Decoded<Option<BiomeRegions>> {
     let Some(mut record) = BiomeRegions::read(world)? else {
@@ -351,7 +350,7 @@ pub fn unchosen_missing(world: &Path) -> Vec<(String, String)> {
     BiomeRegions::read(world)
         .ok()
         .flatten()
-        .map(|record| record.differences(&installed(), declarations()).missing)
+        .map(|record| record.differences(&installed(), &declarations()).missing)
         .unwrap_or_default()
 }
 
@@ -359,7 +358,7 @@ pub fn unchosen_missing(world: &Path) -> Vec<(String, String)> {
 /// owner has something to opt in to. False while the record does not read: opening refuses
 /// that with the reason.
 pub fn adoptable(world: &Path) -> bool {
-    adoptable_with(world, declarations())
+    adoptable_with(world, &declarations())
 }
 
 fn adoptable_with(world: &Path, declarations: &[BiomeRegionDeclaration]) -> bool {
@@ -377,7 +376,7 @@ pub fn choose(world: &Path, vanilla_for_missing: bool, adopt_installed: bool) ->
     choose_with(
         world,
         &installed(),
-        declarations(),
+        &declarations(),
         vanilla_for_missing,
         adopt_installed,
     )
@@ -385,7 +384,7 @@ pub fn choose(world: &Path, vanilla_for_missing: bool, adopt_installed: bool) ->
 
 fn choose_with(
     world: &Path,
-    installed: &BTreeSet<&str>,
+    installed: &BTreeSet<String>,
     declarations: &[BiomeRegionDeclaration],
     vanilla_for_missing: bool,
     adopt_installed: bool,

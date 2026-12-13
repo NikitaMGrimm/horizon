@@ -12,11 +12,11 @@ impl Game<'_> {
         if let Some(waxed) = self.res.behaviours().mapped_waxed(state) {
             return Some(waxed);
         }
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let waxed = self
             .res
             .transformers()
-            .waxed(registry, registry.state(state)?)?;
+            .waxed(&registry, registry.state(state)?)?;
         registry.resolve(&waxed).ok()
     }
 

@@ -18,7 +18,7 @@ fn bundle_completes_on_tick_200() {
         ) {
             assert_eq!(
                 mod_api::__private::item_key_id(event.result.as_ref().unwrap().item()),
-                Some("minecraft:bundle")
+                Some("minecraft:bundle".to_owned())
             );
             self.0.fetch_add(1, Ordering::Relaxed);
         }

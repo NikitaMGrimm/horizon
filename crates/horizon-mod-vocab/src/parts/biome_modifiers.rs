@@ -20,8 +20,10 @@ impl BiomeModifierDeclaration {
 }
 
 /// The biome modifiers mods declared, in registration order (mods in dispatch order).
-pub fn biome_modifier_declarations() -> &'static [BiomeModifierDeclaration] {
-    installed().map_or(&[], |installed| &installed.biome_modifiers)
+pub fn biome_modifier_declarations() -> InstalledRef<[BiomeModifierDeclaration]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.biome_modifiers)
+    })
 }
 
 /// Registrar operations for biome modifiers.

@@ -12,8 +12,10 @@ pub(crate) struct EntitySelectorInfo {
 }
 
 /// The selector tokens every installed mod registered, in token-name order.
-pub(crate) fn installed_entity_selectors() -> &'static [EntitySelectorInfo] {
-    installed().map_or(&[], |installed| installed.keys.entity_selectors.as_slice())
+pub(crate) fn installed_entity_selectors() -> InstalledRef<[EntitySelectorInfo]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| installed.keys.entity_selectors.as_slice())
+    })
 }
 
 impl dyn Registrar + '_ {

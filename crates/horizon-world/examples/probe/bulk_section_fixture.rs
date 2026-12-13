@@ -60,7 +60,7 @@ fn n(v: &Value) -> i32 {
 }
 fn fixture(
     f: &Value,
-    registry: &BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     states: &[State],
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -72,7 +72,7 @@ fn fixture(
             ChunkPos::new(n(&p[0]), n(&p[1])),
             minimum,
             height,
-            registry,
+            registry.clone(),
             Properties(states),
         )?;
         chunk.set_generation_stage(PreLightChunkStage::Terrain);
@@ -148,7 +148,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = Path::new(&arg);
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
     let bundle: Value = serde_json::from_str(&fs::read_to_string(dir.join("tags.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         (
             "states",
@@ -162,7 +162,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let mut definitions = TagDefinitions::default();
     for (name, text) in bundle.as_object().unwrap() {
         definitions.apply_json(name, "vanilla", text.as_str().unwrap())?;
@@ -194,7 +194,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
-        fixture(&serde_json::from_str(line)?, &registry, &states, &mut out)?;
+        fixture(
+            &serde_json::from_str(line)?,
+            registry.clone(),
+            &states,
+            &mut out,
+        )?;
     }
     out.flush()?;
     Ok(())

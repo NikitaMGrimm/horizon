@@ -66,13 +66,13 @@ impl From<horizon_mod_runtime::block_definitions::StateError> for BlockStateErro
 #[doc(hidden)]
 pub trait BlockMetadata {
     /// Borrow the canonical block name from this context's retained registry.
-    fn name(&self, block: BlockKey) -> Result<&str, BlockStateError>;
+    fn name(&self, block: BlockKey) -> Result<String, BlockStateError>;
     /// Borrow a property's serialized value; a missing property returns None.
     fn property(
         &self,
         state: BlockStateRecord,
         name: &str,
-    ) -> Result<Option<&str>, BlockStateError>;
+    ) -> Result<Option<String>, BlockStateError>;
     /// Change one property while retaining the others.
     fn with(
         &self,
@@ -89,22 +89,23 @@ pub trait BlockMetadata {
 }
 
 impl BlockMetadata for horizon_mod_runtime::block_definitions::Blocks {
-    fn name(&self, block: BlockKey) -> Result<&str, BlockStateError> {
+    fn name(&self, block: BlockKey) -> Result<String, BlockStateError> {
         self.names
             .entries
             .get(block.0 as usize)
-            .map(|entry| entry.id.as_str())
+            .map(|entry| entry.id.clone())
             .ok_or(BlockStateError::UnknownBlock)
     }
     fn property(
         &self,
         state: BlockStateRecord,
         name: &str,
-    ) -> Result<Option<&str>, BlockStateError> {
+    ) -> Result<Option<String>, BlockStateError> {
         self.definitions
             .get(state.block.0 as usize)
             .ok_or(BlockStateError::UnknownBlock)?
             .property(state.state, name)
+            .map(|value| value.map(str::to_owned))
             .map_err(Into::into)
     }
     fn with(

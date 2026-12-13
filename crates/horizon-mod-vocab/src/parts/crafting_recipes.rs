@@ -182,7 +182,8 @@ pub trait RecipeSerializersRegistrar {
 }
 /// Resolve an installed owner without scanning mods.
 pub(crate) fn installed_crafting_recipe(name: &str) -> Option<Arc<dyn CraftingRecipeHandler>> {
-    let (owner, recipe_type, handler) = installed()?.keys.recipe_serializers.get(name)?;
+    let installed = installed()?;
+    let (owner, recipe_type, handler) = installed.keys.recipe_serializers.get(name)?;
     if recipe_type != "minecraft:crafting" {
         return None;
     }
@@ -211,10 +212,11 @@ pub(crate) fn installed_crafting_recipe_kinds() -> Vec<String> {
 pub(crate) fn installed_recipe_serializer(
     name: &str,
 ) -> Option<(String, Arc<dyn CraftingRecipeHandler>)> {
-    let (owner, recipe_type, handler) = installed()?.keys.recipe_serializers.get(name)?;
+    let installed = installed()?;
+    let (owner, recipe_type, handler) = installed.keys.recipe_serializers.get(name)?;
     (crate::mod_index_on(*owner)
         && (recipe_type == "minecraft:crafting"
-            || installed()?
+            || installed
                 .keys
                 .recipe_types
                 .contains_key(recipe_type.as_str())))

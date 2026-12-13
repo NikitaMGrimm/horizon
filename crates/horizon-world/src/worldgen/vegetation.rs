@@ -52,7 +52,7 @@ pub struct VegetationPatchFeature {
 impl VegetationPatchFeature {
     pub(crate) fn decode(
         json: &str,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
         depth: usize,
         remaining: &mut usize,
         nested: &PlacedDecoder<'_>,
@@ -402,7 +402,7 @@ pub struct HugeMushroomFeature {
 impl HugeMushroomFeature {
     pub(crate) fn decode(
         json: &str,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
         depth: usize,
         remaining: &mut usize,
     ) -> Result<Self, DecodeError> {
@@ -610,10 +610,7 @@ enum Spread {
     WrapAround,
 }
 impl MultifaceGrowthFeature {
-    pub(crate) fn decode(
-        json: &str,
-        bindings: &FeatureBlockBindings<'_>,
-    ) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(json: &str, bindings: &FeatureBlockBindings) -> Result<Self, DecodeError> {
         let object: Object = serde_json::from_str(json)?;
         if kind(&object)? != "minecraft:multiface_growth" {
             return Err(DecodeError::Field("multiface growth type"));
@@ -927,7 +924,7 @@ mod tests {
 
     /// Bindings over a registry that also registers a mod's multiface block.
     #[cfg(test)]
-    fn modded_multiface_bindings() -> FeatureBlockBindings<'static> {
+    fn modded_multiface_bindings() -> FeatureBlockBindings {
         let names = [
             "minecraft:air",
             "minecraft:cave_air",
@@ -974,7 +971,7 @@ mod tests {
         ]))
         .unwrap();
         // The bindings borrow the registry for as long as a test holds them.
-        let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
+        let registry = std::sync::Arc::new(registry);
         let empty = Tag::compound([
             ("x", Tag::LongArray(vec![0])),
             ("y", Tag::LongArray(vec![0])),
@@ -991,7 +988,8 @@ mod tests {
             ("shapes", Tag::List(vec![empty])),
             ("cached_shapes", Tag::IntArray(vec![0; states.len()])),
         ]);
-        let collisions = CachedCollisionRegistry::from_nbt(&collision_tag, registry).unwrap();
+        let collisions =
+            CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone()).unwrap();
         let blocks = names
             .iter()
             .copied()
@@ -1009,11 +1007,16 @@ mod tests {
         )
         .unwrap();
         let providers =
-            StateProviderBindings::new(registry, BTreeSet::new(), &BTreeMap::new()).unwrap();
-        let catalog = StateProviderCatalog::from_resources(&BTreeMap::new()).unwrap();
-        let placement =
-            BlockPlacementBindings::new(registry, &properties, &BTreeSet::new(), &BTreeSet::new())
+            StateProviderBindings::new(registry.clone(), BTreeSet::new(), &BTreeMap::new())
                 .unwrap();
+        let catalog = StateProviderCatalog::from_resources(&BTreeMap::new()).unwrap();
+        let placement = BlockPlacementBindings::new(
+            registry.clone(),
+            &properties,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         FeatureBlockBindings::new(registry, BTreeSet::new())
             .unwrap()
             .with_block_properties(&properties)

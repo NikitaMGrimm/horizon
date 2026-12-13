@@ -31,13 +31,13 @@ fn content_shapes_drive_outline_and_collision() {
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
     let assets = Assets::load(&root).unwrap();
     let registry = assets.registry;
-    let facts = BlockFacts::load(&root, registry).unwrap();
+    let facts = BlockFacts::load(&root, registry.clone()).unwrap();
     let (named, _) = nbt::read_named(
         &fs::read(root.join("cached-collision.nbt")).unwrap(),
         nbt::Limits::tables(),
     )
     .unwrap();
-    let collision = CachedCollisionRegistry::from_nbt(&named.tag, registry).unwrap();
+    let collision = CachedCollisionRegistry::from_nbt(&named.tag, registry.clone()).unwrap();
     for axis in ["x", "y", "z"] {
         let state = (0..registry.len())
             .map(|i| BlockStateId(i as u32))
@@ -267,7 +267,7 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     .unwrap();
     let assets = Assets::load(&root).unwrap();
     let registry = assets.registry;
-    let b = Behaviours::load(registry, &root).unwrap();
+    let b = Behaviours::load(registry.clone(), &root).unwrap();
 
     struct Level {
         blocks: HashMap<BlockPos, BlockStateId>,
@@ -338,12 +338,14 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     let joined = level.block_state(at(0, 64, 0));
     let thin = horizon_world::collision::pipe_shape(4.0, [false, true, false, false, false, false])
         .unwrap();
-    let facts = BlockFacts::load(&root, registry).unwrap();
+    let facts = BlockFacts::load(&root, registry.clone()).unwrap();
     let outline = &facts.get(joined).outline;
     assert_eq!(outline.len(), thin.boxes().len());
-    let file =
-        horizon_world::registry::BlockTableFile::open(&root.join("cached-collision.nbt"), registry)
-            .unwrap();
+    let file = horizon_world::registry::BlockTableFile::open(
+        &root.join("cached-collision.nbt"),
+        registry.clone(),
+    )
+    .unwrap();
     let cached = horizon_world::collision::CachedCollisionRegistry::from_table(
         file.table("collision").unwrap(),
     )

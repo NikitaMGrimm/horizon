@@ -6,14 +6,14 @@ use crate::{
     registry::{BlockRegistry, BlockStateId},
 };
 use horizon_core::{geometry::Aabb, position::BlockPos};
-use std::{fmt, io};
+use std::{fmt, io, sync::Arc};
 
-pub struct FluidPresence<'r> {
-    registry: &'r BlockRegistry,
+pub struct FluidPresence {
+    registry: Arc<BlockRegistry>,
     present: Vec<bool>,
 }
-impl<'r> FluidPresence<'r> {
-    pub fn new(registry: &'r BlockRegistry) -> io::Result<Self> {
+impl FluidPresence {
+    pub fn new(registry: Arc<BlockRegistry>) -> io::Result<Self> {
         let present = (0..registry.len())
             .map(|i| {
                 FluidState::from_block(registry.state(BlockStateId(i as u32)).unwrap())
@@ -22,8 +22,8 @@ impl<'r> FluidPresence<'r> {
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Self { registry, present })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
     pub fn has_fluid(&self, state: BlockStateId) -> io::Result<bool> {
         self.present
@@ -39,7 +39,7 @@ pub trait FluidOccupancyWorld {
     fn maximum_section_y(&mut self) -> Result<i32, Self::Error>;
     /// Native getChunk, including calls when the requested Y interval is empty.
     fn chunk(&mut self, x: i32, z: i32) -> Result<Self::Chunk, Self::Error>;
-    fn section(&mut self, chunk: Self::Chunk, y: i32) -> Result<&BlockSection<'_>, Self::Error>;
+    fn section(&mut self, chunk: Self::Chunk, y: i32) -> Result<&BlockSection, Self::Error>;
     fn minimum_y(&mut self) -> Result<i32, Self::Error>;
     fn maximum_y(&mut self) -> Result<i32, Self::Error>;
 }
@@ -73,7 +73,7 @@ fn spend<E>(budget: &mut usize) -> Result<(), FluidOccupancyError<E>> {
 /// explicit error, never an empty-world result. Dry palettes avoid cell scans.
 pub fn contains_any_liquid<W: FluidOccupancyWorld>(
     world: &mut W,
-    registry: &FluidPresence<'_>,
+    registry: &FluidPresence,
     bounds: Aabb,
     mut budget: usize,
 ) -> Result<bool, FluidOccupancyError<W::Error>> {
@@ -99,7 +99,7 @@ pub fn contains_any_liquid<W: FluidOccupancyWorld>(
             for y in min_y..=max_y {
                 spend(&mut budget)?;
                 let section = world.section(chunk, y).map_err(World)?;
-                if !std::ptr::eq(section.registry(), registry.registry) {
+                if !std::ptr::eq(section.registry(), &*registry.registry) {
                     return Err(Data(invalid("fluid query section registry mismatch")));
                 }
                 if !section.any_state(|id| registry.present[id.0 as usize]) {

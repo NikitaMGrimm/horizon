@@ -74,7 +74,9 @@ impl TrialSpawnerLevel for GameLevel<'_, '_> {
         }
         // Any other family the spawner spawned (a stand, a boat, primed
         // TNT): `level.getEntity(uuid)` answers for every entity.
-        let at = self.game.target_position(self.game.level_entity(*id as i32)?)?;
+        let at = self
+            .game
+            .target_position(self.game.level_entity(*id as i32)?)?;
         Some(at.map(|v| v.floor() as i32))
     }
     fn entity_box(&self, uuid: Uuid) -> Option<([f64; 3], f32)> {
@@ -90,7 +92,9 @@ impl TrialSpawnerLevel for GameLevel<'_, '_> {
         }
         let target = self.game.level_entity(*id as i32)?;
         let at = self.game.target_position(target)?;
-        let height = self.game.registered_entity_dimensions(&self.game.target_type(target))?[1];
+        let height = self
+            .game
+            .registered_entity_dimensions(&self.game.target_type(target))?[1];
         Some((at, height))
     }
     fn no_block_collision(&self, block: [i32; 3]) -> bool {
@@ -143,7 +147,7 @@ impl Game<'_> {
             Game::api_block_entity_update_tag(pos, entity, &mut tag);
             tag
         });
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         encoder.trial_active = (0..registry.len() as u32)
             .filter(|&i| {
                 registry

@@ -155,21 +155,23 @@ pub(super) mod tests {
 
     /// The registry for saves that queue an `Encoding`, which holds it as
     /// `&'static`.
-    fn static_registry() -> &'static BlockRegistry {
-        static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
-        REGISTRY.get_or_init(|| {
-            test_registry(
-                &[
-                    "minecraft:air",
-                    "minecraft:stone",
-                    "minecraft:dirt",
-                    "minecraft:sand",
-                    "minecraft:gravel",
-                    "minecraft:oak_log",
-                ],
-                true,
-            )
-        })
+    fn static_registry() -> std::sync::Arc<BlockRegistry> {
+        static REGISTRY: OnceLock<std::sync::Arc<BlockRegistry>> = OnceLock::new();
+        REGISTRY
+            .get_or_init(|| {
+                std::sync::Arc::new(test_registry(
+                    &[
+                        "minecraft:air",
+                        "minecraft:stone",
+                        "minecraft:dirt",
+                        "minecraft:sand",
+                        "minecraft:gravel",
+                        "minecraft:oak_log",
+                    ],
+                    true,
+                ))
+            })
+            .clone()
     }
 
     pub(in crate::save) fn test_biomes(names: &[&str]) -> Arc<Biomes> {
@@ -246,9 +248,11 @@ pub(super) mod tests {
         assert_eq!(save.section_palettes.used(), 0);
 
         // A first save only marks the sections; the repeat earns the copies.
-        save.save(&[Arc::clone(&chunk)], registry, &biomes).unwrap();
+        save.save(&[Arc::clone(&chunk)], &registry, &biomes)
+            .unwrap();
         assert_eq!(save.section_palettes.used(), 0);
-        save.save(&[Arc::clone(&chunk)], registry, &biomes).unwrap();
+        save.save(&[Arc::clone(&chunk)], &registry, &biomes)
+            .unwrap();
         let charged = save.section_palettes.used();
         assert!(
             charged > 0,
@@ -260,14 +264,14 @@ pub(super) mod tests {
         let reloaded_dir = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
         let loaded = Arc::new(
             reloaded_dir
-                .load(0, 0, registry, &biomes)
+                .load(0, 0, &registry, &biomes)
                 .expect("chunk reloads"),
         );
         reloaded_dir
-            .save_later(&[Arc::clone(&loaded)], registry, &biomes)
+            .save_later(&[Arc::clone(&loaded)], registry.clone(), &biomes)
             .unwrap();
         reloaded_dir
-            .save_later(&[Arc::clone(&loaded)], registry, &biomes)
+            .save_later(&[Arc::clone(&loaded)], registry.clone(), &biomes)
             .unwrap();
         reloaded_dir.flush().unwrap();
         let reloaded_budget = Arc::clone(&reloaded_dir.section_palettes);
@@ -301,7 +305,7 @@ pub(super) mod tests {
         let first = Arc::new(stale_chunk(0, 0, 5, 3));
         for _ in 0..2 {
             overworld
-                .save(&[Arc::clone(&first)], registry, &biomes)
+                .save(&[Arc::clone(&first)], &registry, &biomes)
                 .unwrap();
         }
         let one = overworld.section_palettes.used();
@@ -309,7 +313,7 @@ pub(super) mod tests {
         let second = Arc::new(stale_chunk(1, 0, 5, 3));
         for _ in 0..2 {
             other
-                .save(&[Arc::clone(&second)], registry, &biomes)
+                .save(&[Arc::clone(&second)], &registry, &biomes)
                 .unwrap();
         }
         // Both folders' saves count against the one budget.
@@ -347,7 +351,7 @@ pub(super) mod tests {
              palette_cache: Option<Arc<SavedPaletteBudget>>| {
                 let encoding = Arc::new(Encoding {
                     provenance: false,
-                    registry,
+                    registry: registry.clone(),
                     biomes: Arc::clone(&biomes),
                     tables: None,
                     shape: LevelShape::OVERWORLD,

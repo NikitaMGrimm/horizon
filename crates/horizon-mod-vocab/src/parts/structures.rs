@@ -2,8 +2,10 @@ use super::*;
 /// The structure types registered at startup, for the executable to hand to
 /// the engine's `StructureRegistry`.
 pub(crate) fn installed_structure_type_list()
--> &'static [crate::world::structure_type::StructureTypeInfo] {
-    installed().map_or(&[], |installed| installed.structure_types.as_slice())
+-> InstalledRef<[crate::world::structure_type::StructureTypeInfo]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| installed.structure_types.as_slice())
+    })
 }
 
 impl dyn Registrar + '_ {

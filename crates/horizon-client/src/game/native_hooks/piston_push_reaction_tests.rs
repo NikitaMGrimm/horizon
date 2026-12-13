@@ -257,9 +257,9 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                 ExecutionRole::IntegratedServer
             },
             |game| {
-                let registry = game.pack.assets.registry;
-                let a = state(registry, "test:lock", &[("locked", "false")]);
-                let z = state(registry, "test:lock", &[("locked", "true")]);
+                let registry = game.pack.assets.registry.clone();
+                let a = state(&registry, "test:lock", &[("locked", "false")]);
+                let z = state(&registry, "test:lock", &[("locked", "true")]);
                 assert_eq!(
                     game.res.behaviours().piston_reaction(a),
                     if parts {
@@ -270,7 +270,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                 );
                 exercise(
                     game.res.behaviours(),
-                    registry,
+                    &registry,
                     a,
                     client,
                     !parts,
@@ -279,7 +279,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                 );
                 exercise(
                     game.res.behaviours(),
-                    registry,
+                    &registry,
                     z,
                     client,
                     true,
@@ -289,7 +289,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                 let fixed = registry.default_state("test:fixed").unwrap();
                 exercise(
                     game.res.behaviours(),
-                    registry,
+                    &registry,
                     fixed,
                     client,
                     parts,
@@ -300,7 +300,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                     let chest = registry.default_state("minecraft:chest").unwrap();
                     exercise(
                         game.res.behaviours(),
-                        registry,
+                        &registry,
                         chest,
                         client,
                         false,
@@ -314,7 +314,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                         game.resolve_parts().unwrap();
                         exercise(
                             game.res.behaviours(),
-                            registry,
+                            &registry,
                             bedrock,
                             client,
                             false,
@@ -349,7 +349,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                         );
                         exercise(
                             game.res.behaviours(),
-                            registry,
+                            &registry,
                             a,
                             client,
                             true,
@@ -375,7 +375,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                         let block = registry.default_state(name).unwrap();
                         exercise(
                             game.res.behaviours(),
-                            registry,
+                            &registry,
                             block,
                             client,
                             moved,
@@ -500,8 +500,8 @@ fn piston_push_reaction_real_block_entity_payload_lifecycle() {
             game.block_ticks
                 .add_empty_chunk(ChunkPos::new(0, 0))
                 .unwrap();
-            let registry = game.pack.assets.registry;
-            let piston = state(registry, "minecraft:sticky_piston", &[("facing", "east")]);
+            let registry = game.pack.assets.registry.clone();
+            let piston = state(&registry, "minecraft:sticky_piston", &[("facing", "east")]);
             let chest = registry.default_state("minecraft:chest").unwrap();
             let power = registry.default_state("minecraft:redstone_block").unwrap();
             game.with_level(|_, level, _| {
@@ -661,7 +661,7 @@ fn piston_push_reaction_client_received_tags_refresh_the_cache() {
             use horizon_protocol::packets::configuration::{RegistryTags, TagEntry, UpdateTags};
             let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
             game.connect_local(pipe, "PistonTags").unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let protocol_stone = game
                 .remote
@@ -691,7 +691,7 @@ fn piston_push_reaction_client_received_tags_refresh_the_cache() {
             );
             exercise(
                 game.res.behaviours(),
-                registry,
+                &registry,
                 stone,
                 true,
                 false,
@@ -706,7 +706,7 @@ fn piston_push_reaction_client_received_tags_refresh_the_cache() {
             );
             exercise(
                 game.res.behaviours(),
-                registry,
+                &registry,
                 stone,
                 true,
                 true,
@@ -774,14 +774,14 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                 }
                 let from = (3, 64, 2);
                 let to = (4, 64, 2);
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let name = match case.as_str() {
                     "furnace" => "minecraft:furnace",
                     "hopper" | "same-scope" => "minecraft:hopper",
                     _ => "minecraft:chest",
                 };
                 let block = registry.default_state(name).unwrap();
-                let piston = state(registry, "minecraft:piston", &[("facing", "east")]);
+                let piston = state(&registry, "minecraft:piston", &[("facing", "east")]);
                 let power = registry.default_state("minecraft:redstone_block").unwrap();
                 game.world
                     .chunks
@@ -1005,7 +1005,7 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                     } else if case != "loot" && case != "mixed-loot" {
                         game.spectator_open_menu([4, 64, 2]);
                         assert_eq!(game.container, Some(to));
-                        game.be_anims.classify(registry);
+                        game.be_anims.classify(&registry);
                         game.block_entity_event([4, 64, 2], 1, 1);
                         game.tick_chest_lid([4, 64, 2]);
                         assert_eq!(game.be_anims.chests[&[4, 64, 2]].openness, 0.1);
@@ -1037,7 +1037,7 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                     &game.world.block_names,
                 );
                 game.attach_save_data(&mut batch[0]);
-                let encoded = horizon_client::save::encode(&batch[0], registry, game.res.biomes());
+                let encoded = horizon_client::save::encode(&batch[0], &registry, game.res.biomes());
                 let bytes =
                     horizon_core::nbt::write_named(&encoded, horizon_core::nbt::Limits::saved())
                         .unwrap();
@@ -1086,7 +1086,7 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                 }
                 if matches!(case.as_str(), "loot" | "mixed-loot" | "chest") {
                     let loaded =
-                        horizon_client::save::decode(&encoded, registry, game.res.biomes())
+                        horizon_client::save::decode(&encoded, &registry, game.res.biomes())
                             .unwrap();
                     assert!(
                         !loaded
@@ -1155,9 +1155,9 @@ fn piston_push_reaction_unowned_vanilla_data_stays_refused() {
             game.block_ticks
                 .add_empty_chunk(ChunkPos::new(0, 0))
                 .unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let comparator = registry.default_state("minecraft:comparator").unwrap();
-            let piston = state(registry, "minecraft:piston", &[("facing", "east")]);
+            let piston = state(&registry, "minecraft:piston", &[("facing", "east")]);
             let power = registry.default_state("minecraft:redstone_block").unwrap();
             game.with_level(|_, level, _| {
                 level.set_raw(BlockPos::new(2, 64, 2), piston);

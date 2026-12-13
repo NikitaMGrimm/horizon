@@ -23,8 +23,8 @@ fn stamps(root: &Path) -> snapshots::SourceStamps {
 /// A small resource folder: air, stone, two water levels and a waterlogged
 /// sign, with shared and distinct outlines, class chains, a wood type and a
 /// sign's default text.
-fn fixture(dir: &Path) -> (BlockRegistry, serde_json::Value) {
-    let registry = BlockRegistry::from_facts_json(
+fn fixture(dir: &Path) -> (std::sync::Arc<BlockRegistry>, serde_json::Value) {
+    let registry = std::sync::Arc::new(BlockRegistry::from_facts_json(
         &br#"{"states":[
             ["minecraft:air",true,false,"Block{minecraft:air}",{"id":"minecraft:air"}],
             ["minecraft:stone",false,false,"Block{minecraft:stone}",{"id":"minecraft:stone"}],
@@ -33,7 +33,7 @@ fn fixture(dir: &Path) -> (BlockRegistry, serde_json::Value) {
             ["minecraft:oak_sign",false,true,"Block{minecraft:oak_sign}[waterlogged=true]",{"id":"minecraft:oak_sign","properties":{"waterlogged":"true"}}]
         ],"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:water":2,"minecraft:oak_sign":4}}"#[..],
     )
-    .unwrap();
+    .unwrap());
     fs::create_dir_all(dir.join("data/minecraft/tags/fluid")).unwrap();
     fs::write(dir.join("data/minecraft/tags/fluid/water.json"), "{}").unwrap();
     for file in ["facts.json", "block-tags.json", "cached-collision.nbt"] {
@@ -78,7 +78,7 @@ fn snapshot_restores_the_loaded_facts_and_misses_on_changed_sources() {
     let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
     let (registry, behaviours) = fixture(&root);
     let stamps_before = stamps(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, registry.clone(), &behaviours).unwrap();
     assert!(load_in(&cache, &root, &registry).is_none());
 
     store_in(&cache, &root, &registry, &fresh, &stamps_before).unwrap();
@@ -110,7 +110,7 @@ fn snapshot_store_skips_the_write_when_sources_changed_since_the_load() {
     let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
     let (registry, behaviours) = fixture(&root);
     let stamps_before = stamps(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, registry.clone(), &behaviours).unwrap();
 
     fs::write(root.join("block-tags.json"), "changed under the load").unwrap();
     assert!(store_in(&cache, &root, &registry, &fresh, &stamps_before).is_err());
@@ -122,13 +122,12 @@ fn background_snapshot_is_written_once_writes_are_awaited() {
     let base = fixture_dir("background");
     let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
     let (registry, behaviours) = fixture(&root);
-    let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
     let stamps_before = stamps(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, registry.clone(), &behaviours).unwrap();
 
-    store_in_background(&cache, &root, registry, &fresh, &stamps_before).unwrap();
+    store_in_background(&cache, &root, registry.clone(), &fresh, &stamps_before).unwrap();
     wait_for_writes();
-    let restored = load_in(&cache, &root, registry).expect("snapshot hit after waiting");
+    let restored = load_in(&cache, &root, &registry).expect("snapshot hit after waiting");
     assert_eq!(shown(&restored), shown(&fresh));
 }
 
@@ -137,7 +136,7 @@ fn snapshot_restore_rejects_an_air_that_is_not_the_registrys_air() {
     let base = fixture_dir("air");
     let root = base.0.join("resources");
     let (registry, behaviours) = fixture(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, registry.clone(), &behaviours).unwrap();
     let mut snapshot = Snapshot::capture(&fresh);
     snapshot.air = registry.len() as u32;
     assert!(snapshot.restore(&registry).is_err());

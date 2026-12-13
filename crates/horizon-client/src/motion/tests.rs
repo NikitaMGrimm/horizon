@@ -437,7 +437,7 @@ fn a_player_lands_on_a_block_a_piston_is_moving() {
     };
     let (assets, render, binding, resources) = (&v.assets, &v.render, &v.collision, &v.motion);
     let mut scene = World::test_scene(assets, render, 1).unwrap();
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     let moving = registry.default_state("minecraft:moving_piston").unwrap();
     let stone = registry.default_state("minecraft:stone").unwrap();
     scene.set(20, 4, 20, moving).unwrap();

@@ -30,15 +30,15 @@ fn vector(v: &Value) -> Vec3 {
 fn pos(p: BlockPos) -> String {
     format!("{} {} {}", p.x, p.y, p.z)
 }
-struct World<'a, 's, 'r> {
+struct World<'a, 's> {
     f: &'a Value,
     op: &'a Value,
     out: &'a mut dyn Write,
     calls: i64,
     p: BlockPos,
-    registry: &'a FallRayRegistry<'s, 'r>,
+    registry: &'a FallRayRegistry<'s>,
 }
-impl World<'_, '_, '_> {
+impl World<'_, '_> {
     fn flag(&self, n: &str) -> bool {
         self.f[n].as_bool().unwrap()
     }
@@ -62,7 +62,7 @@ impl World<'_, '_, '_> {
         })
     }
 }
-impl FallRayWorld for World<'_, '_, '_> {
+impl FallRayWorld for World<'_, '_> {
     type Error = io::Error;
     fn block_state(&mut self, p: BlockPos) -> io::Result<BlockStateId> {
         self.query(format!("block {}", pos(p)))?;
@@ -94,8 +94,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .0
             .tag)
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let interactions = InteractionShapes::from_nbt(&read("interaction-shapes.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let interactions =
+        InteractionShapes::from_nbt(&read("interaction-shapes.nbt")?, registry.clone())?;
     let tags: Value = serde_json::from_str(&fs::read_to_string(dir.join("bound-tags.json"))?)?;
     let names = |n: &str| -> BTreeSet<String> {
         tags[n]

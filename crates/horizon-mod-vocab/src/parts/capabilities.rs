@@ -196,8 +196,13 @@ impl CapabilitiesCapabilityProviders for InstalledProviders {
         }
     }
     fn block_capability_proxyable(&self, name: &str) -> bool {
-        installed()
-            .and_then(|installed| installed.keys.block_capability_metadata.get(name))
+        let Some(installed) = installed() else {
+            return false;
+        };
+        installed
+            .keys
+            .block_capability_metadata
+            .get(name)
             .is_some_and(|(_, proxyable)| *proxyable == Some(true))
     }
     fn block_capability_proxyable_names(&self) -> Vec<String> {

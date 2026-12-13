@@ -381,7 +381,7 @@ struct GameLevel<'w> {
     command_block_transition: Option<command_blocks::CommandBlockTransition>,
     redstone_experiments: bool,
     facts: &'w BlockFacts,
-    collision: &'w BlockCollisionRegistry<'w>,
+    collision: &'w BlockCollisionRegistry,
     events: &'w mut Vec<LevelEvent>,
     dimension: LevelDimension,
     darken: i32,
@@ -426,7 +426,7 @@ struct GameLevel<'w> {
     recipes: &'w horizon_client::crafting::Recipes,
     /// Container loot tables (`unpackLootTable`).
     loot: Option<std::sync::Arc<horizon_world::loot::LootData>>,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: std::sync::Arc<horizon_world::registry::BlockRegistry>,
     block_registries: &'w horizon_client::command::args::Registries,
     rules: horizon_world::level::GameRules,
     /// `Difficulty.getId()` (peaceful 0 .. hard 3).
@@ -682,9 +682,9 @@ struct WorldCore {
     facts: BlockFacts,
     biomes: Arc<Biomes>,
     environment: Environment,
-    collision: Arc<BlockCollisionRegistry<'static>>,
+    collision: Arc<BlockCollisionRegistry>,
     motion: MotionResources,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
     spawn_registries: horizon_client::mobs::finalize::SpawnRegistries,
     threads: usize,
 }
@@ -719,7 +719,7 @@ struct WorldTableInputs {
     root: PathBuf,
     content: horizon_assets::resource_source::ResourceSource,
     conditions: horizon_world::conditions::LoadConditions,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: std::sync::Arc<horizon_world::registry::BlockRegistry>,
     recipes_use_class_tags: bool,
 }
 
@@ -727,7 +727,7 @@ struct WorldTableInputs {
 /// `ClientboundUpdateTagsPacket` overrides, matching `world_items!`).
 struct ServerMotionTables {
     movement: horizon_world::movement_properties::BoundMovementProperties,
-    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+    climbing: horizon_world::climbing::ClimbingRegistry,
 }
 
 /// The content tables a world's data packs change, loaded when the world
@@ -738,8 +738,8 @@ struct ServerMotionTables {
 struct WorldTables {
     conditions: horizon_world::conditions::LoadConditions,
     movement: horizon_world::movement_properties::BoundMovementProperties,
-    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    climbing: horizon_world::climbing::ClimbingRegistry,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
     /// The pack files the tables were built from (a native mod's among
     /// them), for the advancement tree reload and the loot data.
     files: Vec<(String, Vec<Vec<u8>>)>,
@@ -1004,7 +1004,7 @@ struct Game<'a> {
     /// Single player's server while it loads its world (`Minecraft.doWorldLoad`).
     integrated_starting: Option<integrated::Starting>,
     world_renderer_ready: bool,
-    collision: &'a BlockCollisionRegistry<'a>,
+    collision: &'a BlockCollisionRegistry,
     motion: &'a MotionResources,
     /// This world's frozen damage definitions and reloadable tag snapshot.
     pub(super) health_resources: horizon_client::health::HealthResources,
@@ -3042,7 +3042,7 @@ impl Game<'_> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut level = horizon_client::health::DamageLevel::lent(
                 &self.world,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 &mut lent,
                 Some(world_items!(self)),
                 Some(&self.pack.block_registries),
@@ -3269,7 +3269,7 @@ impl Game<'_> {
             } else {
                 self.server_loot.get()
             },
-            registry: self.pack.assets.registry,
+            registry: self.pack.assets.registry.clone(),
             block_registries: &self.pack.block_registries,
             rules,
             difficulty: i32::from(self.ui.difficulty),
@@ -7292,7 +7292,7 @@ impl Game<'_> {
         &self,
         pos: [i32; 3],
     ) -> Option<(horizon_world::chunk::BlockState, bool)> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let id = self.world.block(pos[0], pos[1], pos[2]);
         let state = registry
             .state(id)
@@ -7381,7 +7381,7 @@ impl Game<'_> {
             [-1, 0, 0] => "west",
             _ => "east",
         };
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let block = world.block(pos[0], pos[1], pos[2]);
         let around = Column {
             world,
@@ -7706,7 +7706,7 @@ impl Game<'_> {
             return Ok(UseResult::Success { swing: true });
         }
         if self.may_use_on(hit.pos) && item == "honeycomb" {
-            let registry = self.pack.assets.registry;
+            let registry = &self.pack.assets.registry;
             let old = registry.state(clicked);
             if let Some(state) = self.honeycomb_waxed(clicked) {
                 let other = old.and_then(|old| storage::chest_connected_pos(old, hit.pos));
@@ -7751,7 +7751,7 @@ impl Game<'_> {
             }
             let name = self.res.facts().get(clicked).name.clone();
             if self.can_light(clicked, &name) {
-                let registry = self.pack.assets.registry;
+                let registry = &self.pack.assets.registry;
                 let mut state = registry
                     .state(clicked)
                     .cloned()
@@ -8614,10 +8614,11 @@ impl Game<'_> {
                     return false;
                 };
                 let chunks = self.with_entities([chunk]);
-                match self
-                    .save
-                    .save_later(&chunks, self.pack.assets.registry, world_biomes!(self))
-                {
+                match self.save.save_later(
+                    &chunks,
+                    self.pack.assets.registry.clone(),
+                    world_biomes!(self),
+                ) {
                     Ok(_) => true,
                     Err(e) => {
                         log::warn!("Horizon: failed to save changed chunks: {e}");
@@ -11603,10 +11604,10 @@ impl<'a> Game<'a> {
         let loop_side = options.execution_role.loop_side();
         let root = options.resources.clone();
         let mod_sources = options.mods.clone();
-        let registry = pack.assets.registry;
+        let registry = pack.assets.registry.clone();
         // Until a world is opened the streamer is idle.
         let mut streaming = Streaming::new(
-            Arc::new(TestTerrain::new(registry, res.biomes())?),
+            Arc::new(TestTerrain::new(&registry, res.biomes())?),
             pack.context.clone(),
             1,
         );
@@ -11893,7 +11894,7 @@ impl<'a> Game<'a> {
             died: Default::default(),
             be_anims: {
                 let mut anims = horizon_client::block_entity_anim::BlockEntityAnims::default();
-                anims.classify(registry);
+                anims.classify(&registry);
                 anims
             },
             using: None,

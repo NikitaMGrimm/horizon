@@ -13,8 +13,8 @@ fn tagged_fixture(stone: bool) -> Fixture {
                 .join(horizon_core::VANILLA_VERSION)
         });
     let root = root.as_path();
-    let registry = data::load_registry(root).unwrap();
-    let mut behaviours = Behaviours::load(&registry, root).unwrap();
+    let registry = std::sync::Arc::new(data::load_registry(root).unwrap());
+    let mut behaviours = Behaviours::load(registry.clone(), root).unwrap();
     let mut set = data::BlockSet::default();
     if stone {
         set.insert(behaviours.table.block_by_name("minecraft:stone").unwrap());

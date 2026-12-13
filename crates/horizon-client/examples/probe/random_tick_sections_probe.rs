@@ -60,8 +60,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .find_map(|l| l.strip_prefix("#resources "))
         .map(PathBuf::from)
         .ok_or("no #resources line")?;
-    let registry = data::load_registry(&root)?;
-    let (facts, behaviours) = BlockFacts::load_pair(&root, &registry)?;
+    let registry = std::sync::Arc::new(data::load_registry(&root)?);
+    let (facts, behaviours) = BlockFacts::load_pair(&root, registry.clone())?;
     let mut output = String::new();
     for line in input.lines().filter(|l| !l.starts_with('#')) {
         let mut words = line.split(' ');

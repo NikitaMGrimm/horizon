@@ -25,7 +25,7 @@ type RegistryCache = BTreeMap<&'static str, (OnceLock<Option<RegistryNames>>, Re
 /// Seed-independent generation resources, loaded once and shared by every
 /// generator. Biome identities are indices into the sorted biome registry.
 pub struct GeneratorData {
-    pub(super) registry: &'static BlockRegistry,
+    pub(super) registry: Arc<BlockRegistry>,
     pub(super) states: GenBlockStates,
     pub(super) integers: BTreeSet<(String, String)>,
     pub(super) noises: BTreeMap<String, String>,
@@ -173,13 +173,13 @@ impl GeneratorData {
     /// `feature_tags`, `fluid_tags`, `state_providers` and the Java-exported
     /// block behavior files in `blocks/` (see `generator_blocks`). Integer block properties are derived from
     /// the registry: properties whose every value is a decimal integer.
-    pub fn load(dir: &Path, registry: &'static BlockRegistry) -> Result<Arc<Self>, GeneratorError> {
+    pub fn load(dir: &Path, registry: Arc<BlockRegistry>) -> Result<Arc<Self>, GeneratorError> {
         Self::load_with(dir, registry, &WorldgenOverrides::default())
     }
     /// `load` with a world's data packs over the bundles (see `overrides`).
     pub fn load_with(
         dir: &Path,
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         ov: &WorldgenOverrides,
     ) -> Result<Arc<Self>, GeneratorError> {
         let mut warnings = Vec::new();
@@ -211,10 +211,11 @@ impl GeneratorData {
         let (ground_askers_tx, ground_askers_rx) = std::sync::mpsc::channel();
         let behaviours = loading({
             let root = dir.parent().map(Path::to_owned);
+            let registry = registry.clone();
             move || {
                 let behaviours = root
                     .filter(|root| root.join("block-behaviours.json").exists())
-                    .and_then(|root| crate::level::Behaviours::load(registry, &root).ok())
+                    .and_then(|root| crate::level::Behaviours::load(registry.clone(), &root).ok())
                     .map(Arc::new);
                 let askers = behaviours
                     .as_deref()
@@ -226,22 +227,28 @@ impl GeneratorData {
         })?;
         let blocks = loading({
             let (dir, tags, fluids) = (dir.join("blocks"), block_tags.clone(), fluid_tags.clone());
+            let registry = registry.clone();
             move || {
                 let askers = ground_askers_rx.recv().unwrap_or_default();
                 super::super::generator_blocks::BlockBehavior::load(
-                    &dir, registry, &tags, &fluids, askers,
+                    &dir,
+                    registry.clone(),
+                    &tags,
+                    &fluids,
+                    askers,
                 )
             }
         })?;
         let structures = loading({
             let (dir, tags, ov) = (dir.to_owned(), block_tags.clone(), ov.clone());
+            let registry = registry.clone();
             move || -> Result<_, GeneratorError> {
                 let Ok(json) = fs::read_to_string(dir.join("blocks/structure-blocks.json")) else {
                     return Ok(None);
                 };
                 Ok(Some(Arc::new(
                     super::super::structure::StructureResources::new(
-                        registry,
+                        registry.clone(),
                         super::super::structure::StateTransforms::from_json(&json, registry.len())?,
                         &dir.join("structure"),
                         read_optional_bundle(&dir, &ov, "processor_lists")?.unwrap_or_default(),
@@ -273,7 +280,7 @@ impl GeneratorData {
                 }
             })
             .collect::<Vec<_>>();
-        let integers = super::super::block_feature::integer_properties(registry);
+        let integers = super::super::block_feature::integer_properties(&registry);
         let biomes = read_bundle(dir, ov, "biomes")?;
         let biome_tags = build_tags(
             &read_bundle(dir, ov, "biome_tags")?,
@@ -332,7 +339,7 @@ impl GeneratorData {
             biome_json.push(json.clone());
         }
         let carving_blocks = CarvingBlocks::from_registry(
-            registry,
+            &registry,
             &tag_set("minecraft:uncarvable")?
                 .into_iter()
                 .map(str::to_owned)
@@ -478,8 +485,8 @@ impl GeneratorData {
             .map_err(|e| resource(format!("biome source: {e}")))?;
         self.decoration_for(&source_json, &source).map(drop)
     }
-    pub fn registry(&self) -> &'static BlockRegistry {
-        self.registry
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
     /// What loading the data packs' entries left out (tags naming what is
     /// missing), for the log.
@@ -598,21 +605,27 @@ impl GeneratorData {
     pub(in crate::worldgen) fn integers(&self) -> &BTreeSet<(String, String)> {
         &self.integers
     }
+    pub fn registry_arc(&self) -> Arc<BlockRegistry> {
+        self.registry.clone()
+    }
     /// Feature block bindings over this data's blocks and block tags. The tags'
     /// state sets are bound once and shared: each binding held 5 MB of them.
     pub(in crate::worldgen) fn feature_block_bindings(
         &self,
-    ) -> Result<super::super::block_feature::FeatureBlockBindings<'static>, DecodeError> {
+    ) -> Result<super::super::block_feature::FeatureBlockBindings, DecodeError> {
         use super::super::block_feature::{FeatureBlockBindings, MultifaceClasses};
         let bound = match self.bound_block_tags.get() {
             Some(bound) => bound.clone(),
             None => {
-                let bound = FeatureBlockBindings::bind_tags(self.registry, &self.block_tags)?;
+                let bound = FeatureBlockBindings::bind_tags(&self.registry, &self.block_tags)?;
                 self.bound_block_tags.get_or_init(|| bound).clone()
             }
         };
-        let bindings =
-            FeatureBlockBindings::with_bound_tags(self.registry, self.integers.clone(), bound)?;
+        let bindings = FeatureBlockBindings::with_bound_tags(
+            self.registry.clone(),
+            self.integers.clone(),
+            bound,
+        )?;
         // Class answers exist only where the block behaviours were loaded.
         Ok(match &self.behaviours {
             Some(behaviours) => bindings.with_multiface_classes(MultifaceClasses::new(behaviours)),
@@ -684,7 +697,8 @@ impl GeneratorData {
     fn decode_rule_names(&self) -> Option<RegistryNames> {
         let densities = DensityRegistry::from_json(&self.noises, &self.densities).ok()?;
         let codec =
-            crate::registry::BlockStateJsonCodec::new(self.registry, self.integers.clone()).ok()?;
+            crate::registry::BlockStateJsonCodec::new(self.registry.clone(), self.integers.clone())
+                .ok()?;
         let rules = MaterialRuleLibrary::from_json(
             &self.rules,
             &self.conditions,

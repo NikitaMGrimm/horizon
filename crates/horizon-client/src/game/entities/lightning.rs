@@ -484,7 +484,7 @@ impl Game<'_> {
         if !self.res.facts().get(state).name.ends_with("lightning_rod") {
             return;
         }
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         if let Some(mut s) = registry.state(state).cloned() {
             s.properties.insert("powered".into(), "true".into());
             if let Some(powered) = registry.id(&s) {
@@ -969,7 +969,7 @@ mod tests {
     fn a_struck_rod_updates_the_wire_beside_the_block_behind_it() {
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let wire = registry.default_state("minecraft:redstone_wire").unwrap();
         let mut rod = registry

@@ -12,7 +12,7 @@ impl BlockPart for Farmland {
         event.fertile = !event.fertile;
     }
     fn can_be_hydrated(&self, _: &dyn LevelHost, event: &mut CanBeHydratedEvent) -> Option<bool> {
-        Some(mod_api::__private::fluid_id(event.fluid.fluid) == Some("minecraft:lava"))
+        Some(mod_api::__private::fluid_id(event.fluid.fluid).as_deref() == Some("minecraft:lava"))
     }
 }
 struct Parts;
@@ -31,7 +31,7 @@ fn a_farmland_part_answers_fertility_and_hydration() {
     mod_platform::testing::with_mods(mods.clone(), || {
         crate::game::api_values::install_parts(&mods).unwrap();
         crate::game::native_entity_refs::tests::with_game(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let dry = registry.default_state("minecraft:farmland").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let lava = game

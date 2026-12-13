@@ -166,7 +166,7 @@ pub struct TickCtx<'a> {
     pub tick_steps: crate::clock::StepState,
     /// Block collisions, for ServerGamePacketListenerImpl's moved-wrongly
     /// check (none: moves are not checked against blocks).
-    pub collision: Option<&'a BlockCollisionRegistry<'a>>,
+    pub collision: Option<&'a BlockCollisionRegistry>,
     /// The level's world border (PlayerList.sendLevelInfo sends it).
     pub border: &'a crate::worldborder::WorldBorder,
     /// The level's columns still being generated: a column is sent once
@@ -2049,19 +2049,19 @@ impl Hub {
         };
         // The effects the login sent from this server's own file and the import took away:
         // `send_active_effects` only adds, and the client would go on predicting with them.
-        let gone: Vec<&'static str> = {
+        let gone: Vec<String> = {
             let g = &self.guests[i];
             g.sent_effects
                 .iter()
                 .filter(|s| !g.effects.list.iter().any(|e| e.id == s.id))
-                .map(|s| s.id)
+                .map(|s| s.id.clone())
                 .collect()
         };
         for id in gone {
-            if let Some(effect) = self
-                .sync
-                .id("minecraft:mob_effect", crate::brewing::namespaced(id))
-            {
+            if let Some(effect) = self.sync.id(
+                "minecraft:mob_effect",
+                &crate::brewing::namespaced_string(&id),
+            ) {
                 let g = &self.guests[i];
                 g.send(&C::RemoveMobEffect(play::RemoveMobEffect {
                     id: g.entity_id,
@@ -2220,9 +2220,10 @@ impl Hub {
 
     /// ClientboundUpdateMobEffectPacket for one of the guest's effects.
     fn send_effect(&mut self, i: usize, e: &EffectInstance, blend: bool) -> Option<SentEffect> {
-        let effect = self
-            .sync
-            .id("minecraft:mob_effect", crate::brewing::namespaced(e.id))?;
+        let effect = self.sync.id(
+            "minecraft:mob_effect",
+            &crate::brewing::namespaced_string(&e.id),
+        )?;
         let flags = PlayerEffects::flags(e);
         let g = &self.guests[i];
         g.send(&C::UpdateMobEffect(play::UpdateMobEffect {
@@ -2233,7 +2234,7 @@ impl Hub {
             flags: flags | if blend { 8 } else { 0 },
         }));
         Some(SentEffect {
-            id: e.id,
+            id: e.id.clone(),
             amplifier: e.amplifier,
             flags,
             duration: e.duration,
@@ -2300,17 +2301,17 @@ impl Hub {
                 }
             }
         }
-        let removed: Vec<&'static str> = g
+        let removed: Vec<String> = g
             .sent_effects
             .iter()
-            .filter(|s| g.effects.get(s.id).is_none())
-            .map(|s| s.id)
+            .filter(|s| g.effects.get(&s.id).is_none())
+            .map(|s| s.id.clone())
             .collect();
         for id in removed {
-            let Some(effect) = self
-                .sync
-                .id("minecraft:mob_effect", crate::brewing::namespaced(id))
-            else {
+            let Some(effect) = self.sync.id(
+                "minecraft:mob_effect",
+                &crate::brewing::namespaced_string(&id),
+            ) else {
                 continue;
             };
             let g = &self.guests[i];
@@ -5583,7 +5584,7 @@ impl Hub {
         conn: u32,
         mode: i32,
         world: &World,
-        collision: Option<&BlockCollisionRegistry<'_>>,
+        collision: Option<&BlockCollisionRegistry>,
     ) {
         let Some(uuid) = self
             .update_guest(conn, |g| {

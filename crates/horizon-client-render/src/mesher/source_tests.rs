@@ -32,9 +32,9 @@ fn fixture() -> (Scratch, Assets, RenderAssets, MeshTables, Biomes) {
         ["signal",false,false,"",{"id":"fixture:signal","properties":{"active":"false","waterlogged":"false"}}],
         ["signal",false,true,"",{"id":"fixture:signal","properties":{"active":"true","waterlogged":"true"}}]
     ]});
-    let registry = Box::leak(Box::new(
+    let registry = std::sync::Arc::new(
         BlockRegistry::from_facts_json(registry.to_string().as_bytes()).unwrap(),
-    ));
+    );
     write(
         "assets/fixture/blockstates/signal.json",
         json!({"multipart":[
@@ -77,7 +77,7 @@ fn fixture() -> (Scratch, Assets, RenderAssets, MeshTables, Biomes) {
     let mut sprites = crate::sprites::Sprites::default();
     let catalog = crate::models::StateModels::from_facts(
         &horizon_assets::resource_source::ResourceSource::directory(path.clone()),
-        registry,
+        &registry,
         &["fixture:signal"],
         &mut sprites,
         &facts,
@@ -423,9 +423,9 @@ fn smooth_lighting_compact_ao_and_precomputed_cull_match_fallback_byte_for_byte(
             ["glow", false, false, "", "fixture:glow"]
         ]
     });
-    let registry = Box::leak(Box::new(
+    let registry = std::sync::Arc::new(
         BlockRegistry::from_facts_json(registry.to_string().as_bytes()).unwrap(),
-    ));
+    );
 
     // Models: full culled cube, non-solid culled-only block, mixed culled+uncullable multipart, and glowing cube.
     let full_culled_model = json!({
@@ -526,7 +526,7 @@ fn smooth_lighting_compact_ao_and_precomputed_cull_match_fallback_byte_for_byte(
     let mut sprites = crate::sprites::Sprites::default();
     let catalog = crate::models::StateModels::from_facts(
         &horizon_assets::resource_source::ResourceSource::directory(dir.path().to_path_buf()),
-        registry,
+        &registry,
         &[
             "fixture:cube",
             "fixture:culled_part",
@@ -826,9 +826,9 @@ fn models_mut_face_cull_direction_edit_refreshes_mesher_culling() {
             ["panel", false, false, "", "fixture:panel"]
         ]
     });
-    let registry = Box::leak(Box::new(
+    let registry = std::sync::Arc::new(
         BlockRegistry::from_facts_json(registry.to_string().as_bytes()).unwrap(),
-    ));
+    );
 
     write(
         "assets/fixture/models/block/cube.json",
@@ -899,7 +899,7 @@ fn models_mut_face_cull_direction_edit_refreshes_mesher_culling() {
     let mut sprites = crate::sprites::Sprites::default();
     let catalog = crate::models::StateModels::from_facts(
         &horizon_assets::resource_source::ResourceSource::directory(dir.path().to_path_buf()),
-        registry,
+        &registry,
         &["fixture:cube", "fixture:panel"],
         &mut sprites,
         &facts,
@@ -1134,9 +1134,9 @@ fn hidden_row_bypass_preserves_geometry_block_entities_and_lights() {
             ["leaf", false, false, "", "fixture:leaf"]
         ]
     });
-    let registry = Box::leak(Box::new(
+    let registry = std::sync::Arc::new(
         BlockRegistry::from_facts_json(registry.to_string().as_bytes()).unwrap(),
-    ));
+    );
 
     write(
         "assets/fixture/models/block/cube.json",
@@ -1200,7 +1200,7 @@ fn hidden_row_bypass_preserves_geometry_block_entities_and_lights() {
     let mut sprites = crate::sprites::Sprites::default();
     let catalog = crate::models::StateModels::from_facts(
         &horizon_assets::resource_source::ResourceSource::directory(dir.path().to_path_buf()),
-        registry,
+        &registry,
         &full_names,
         &mut sprites,
         &facts,

@@ -67,14 +67,14 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         &fs::read(base.join("block-registry.nbt"))?,
         Limits::default(),
     )?;
-    let registry = BlockRegistry::from_nbt(&registry_root.tag)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_root.tag)?);
     let (root, _) = nbt::read_named(
         &fs::read(base.join("cached-collision.nbt"))?,
         Limits::default(),
     )?;
-    let collisions = CachedCollisionRegistry::from_nbt(&root.tag, &registry)?;
+    let collisions = CachedCollisionRegistry::from_nbt(&root.tag, registry.clone())?;
     assert!(collisions.has_canonical_identities());
-    let mut section = BlockSection::uniform(BlockStateId(0), &registry)?;
+    let mut section = BlockSection::uniform(BlockStateId(0), registry.clone())?;
     let mut out = std::io::BufWriter::new(fs::File::create(base.join("rust.txt"))?);
     let mut identities = std::collections::HashMap::new();
     for id in 0..registry.len() {
@@ -119,8 +119,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    let other_registry = BlockRegistry::from_nbt(&registry_root.tag)?;
-    let other_section = BlockSection::uniform(BlockStateId(0), &other_registry)?;
+    let other_registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_root.tag)?);
+    let other_section = BlockSection::uniform(BlockStateId(0), other_registry.clone())?;
     assert!(collisions.section_shape(&other_section, 0).is_err());
     assert!(
         collisions
@@ -131,19 +131,19 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     // Import failures must not create a usable partial collision registry.
     let mut corrupt = root.tag.clone();
     *corrupt.get_mut("DataVersion").unwrap() = Tag::Int(0);
-    assert!(CachedCollisionRegistry::from_nbt(&corrupt, &registry).is_err());
+    assert!(CachedCollisionRegistry::from_nbt(&corrupt, registry.clone()).is_err());
     let mut corrupt = root.tag.clone();
     let Some(Tag::IntArray(mapping)) = corrupt.get_mut("cached_shapes") else {
         unreachable!()
     };
     mapping[0] = -2;
-    assert!(CachedCollisionRegistry::from_nbt(&corrupt, &registry).is_err());
+    assert!(CachedCollisionRegistry::from_nbt(&corrupt, registry.clone()).is_err());
     let mut corrupt = root.tag.clone();
     let Some(Tag::List(states)) = corrupt.get_mut("states") else {
         unreachable!()
     };
     states.swap(0, 1);
-    assert!(CachedCollisionRegistry::from_nbt(&corrupt, &registry).is_err());
+    assert!(CachedCollisionRegistry::from_nbt(&corrupt, registry.clone()).is_err());
     let mut count = 0;
     for line in std::io::BufReader::new(fs::File::open(base.join("inputs.txt"))?).lines() {
         let line = line?;

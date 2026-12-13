@@ -22,7 +22,7 @@ fn terrain_columns_are_the_generators_own_surface_and_load_no_chunk() {
             TerrainResources {
                 data: Some(&game.pack.data_changes),
                 dir: &directory,
-                registry: game.pack.assets.registry,
+                registry: game.pack.assets.registry.clone(),
                 biomes: &world_biomes,
                 item_data: &game.res.core.item_data,
             },
@@ -104,7 +104,7 @@ fn a_client_reads_the_far_terrains_surface_past_its_chunks() {
             "far terrain off"
         );
         assert_eq!(read_tiles(game, &tiles).unwrap(), [None, None, None]);
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let surface = Surface {
@@ -231,7 +231,7 @@ fn client_map_reads_retained_surfaces_and_chunk_deltas() {
             [None, None, None, None, None]
         );
 
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let air = registry.default_state("minecraft:air").unwrap();
@@ -285,7 +285,7 @@ fn client_map_reads_retained_surfaces_and_chunk_deltas() {
                 mod_api::BlockMetadata::name(&states, top.block.block()),
                 top.block.property(&states, "axis")
             ),
-            (Ok("minecraft:oak_log"), Ok(Some("x")))
+            (Ok("minecraft:oak_log".to_owned()), Ok(Some("x".to_owned())))
         );
         assert_eq!(
             (&*top.biome, top.sky_light, top.block_light),

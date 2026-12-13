@@ -164,7 +164,7 @@ fn shape(value: VoxelShape, full: bool) -> Tag {
     tag
 }
 
-pub(super) fn load() -> io::Result<(BlockRegistry, Behaviours)> {
+pub(super) fn load() -> io::Result<(std::sync::Arc<BlockRegistry>, Behaviours)> {
     let scratch = Scratch::create()?;
     let root = &scratch.0;
     let mut blocks = Vec::new();
@@ -296,6 +296,7 @@ pub(super) fn load() -> io::Result<(BlockRegistry, Behaviours)> {
     )?;
     write_json(root, "gameplay-facts.json", json!({ "states": gameplay }))?;
     write_tags(root)?;
-    let behaviours = Behaviours::load(&registry, root)?;
+    let registry = std::sync::Arc::new(registry);
+    let behaviours = Behaviours::load(registry.clone(), root)?;
     Ok((registry, behaviours))
 }

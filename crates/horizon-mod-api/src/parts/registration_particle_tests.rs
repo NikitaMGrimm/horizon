@@ -31,7 +31,7 @@ mod tests {
         })
         .unwrap();
         let key = particle_key(&id).unwrap();
-        assert_eq!(particle_name(key), Some("test:spark"));
+        assert_eq!(particle_name(key).as_deref(), Some("test:spark"));
         assert_eq!(particle_kind(key), Some(ParticleKind::Custom));
         let smoke =
             particle_key(&crate::Identifier::parse_namespaced("minecraft:smoke").unwrap()).unwrap();

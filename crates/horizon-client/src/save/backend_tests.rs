@@ -1,18 +1,20 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
-fn registry() -> &'static BlockRegistry {
-    static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let facts: &[u8] = br#"{
+fn registry() -> Arc<BlockRegistry> {
+    static REGISTRY: OnceLock<Arc<BlockRegistry>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(|| {
+            let facts: &[u8] = br#"{
                 "defaults": {"minecraft:air": 0, "minecraft:bell": 1},
                 "states": [
                     ["minecraft:air", true, false, "air", "minecraft:air"],
                     ["minecraft:bell", false, false, "bell", "minecraft:bell"]
                 ]
             }"#;
-        BlockRegistry::from_facts_json(facts).unwrap()
-    })
+            Arc::new(BlockRegistry::from_facts_json(facts).unwrap())
+        })
+        .clone()
 }
 
 fn biomes() -> &'static Arc<Biomes> {
@@ -110,14 +112,14 @@ fn rest_codec_reconstructs_the_non_section_chunk_data() {
     });
     chunk.saved = Some(Arc::new(extras));
 
-    let encoded = encode_with(&chunk, registry, biomes, Some(&tables), shape);
-    let rest = encode_rest(&chunk, registry, biomes, Some(&tables), shape);
+    let encoded = encode_with(&chunk, &registry, biomes, Some(&tables), shape);
+    let rest = encode_rest(&chunk, &registry, biomes, Some(&tables), shape);
     assert_eq!(rest.tag.get("sections"), Some(&Tag::List(Vec::new())));
     assert!(rest.tag.get("Heightmaps").is_none());
     assert!(rest.tag.get("block_ticks").is_none());
     assert!(rest.tag.get("fluid_ticks").is_none());
     assert_eq!(
-        encode_rest_saved(&chunk, registry, biomes, Some(&tables), shape, None).tag,
+        encode_rest_saved(&chunk, &registry, biomes, Some(&tables), shape, None).tag,
         rest.tag
     );
 
@@ -134,7 +136,7 @@ fn rest_codec_reconstructs_the_non_section_chunk_data() {
             ("sections", encoded.tag.get("sections").unwrap().clone()),
         ]),
     };
-    let mut restored = decode_with(&sections, registry, biomes, Some(&tables), shape.column())
+    let mut restored = decode_with(&sections, &registry, biomes, Some(&tables), shape.column())
         .expect("sections decode");
     let mut rest = rest;
     // A backend stores tick lists separately and puts them back before decode_rest.
@@ -143,8 +145,8 @@ fn rest_codec_reconstructs_the_non_section_chunk_data() {
             put(&mut rest.tag, key, ticks.clone());
         }
     }
-    decode_rest(&rest, &mut restored, registry, Some(&tables));
-    let expected = decode_with(&encoded, registry, biomes, Some(&tables), shape.column())
+    decode_rest(&rest, &mut restored, &registry, Some(&tables));
+    let expected = decode_with(&encoded, &registry, biomes, Some(&tables), shape.column())
         .expect("full record decodes");
     let saved = expected.saved.as_ref().unwrap();
     assert_eq!(saved.block_entities.len(), 1);
@@ -302,7 +304,7 @@ fn save_dir_routes_chunks_entities_and_poi_through_the_backend() {
         .unwrap();
     save.flush().unwrap();
     let loaded = save
-        .load(0, 0, registry(), biomes)
+        .load(0, 0, &registry(), biomes)
         .expect("backend chunk loads");
     assert_same_chunk(&loaded, &chunk, LevelShape::OVERWORLD);
     assert!(backend.chunks.lock().unwrap().contains_key(&(0, 0)));
@@ -362,8 +364,8 @@ fn queued_backend_write_overrides_the_stored_chunk() {
     started
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    let queued = save.load(0, 0, registry(), biomes());
-    let far = save.load_far(0, 0, registry(), biomes());
+    let queued = save.load(0, 0, &registry(), biomes());
+    let far = save.load_far(0, 0, &registry(), biomes());
     release.send(()).unwrap();
     save.flush().unwrap();
     assert_eq!(queued.unwrap().get(1, 70, 2), 1);
@@ -386,13 +388,15 @@ fn backend_chunk_tags_decode_without_a_metadata_read() {
         .chunk_tags
         .lock()
         .unwrap()
-        .insert((0, 0), encode(&chunk, registry(), biomes()));
+        .insert((0, 0), encode(&chunk, &registry(), biomes()));
     assert_eq!(
-        save.load(0, 0, registry(), biomes()).unwrap().get(1, 70, 2),
+        save.load(0, 0, &registry(), biomes())
+            .unwrap()
+            .get(1, 70, 2),
         1
     );
     assert_eq!(
-        save.load_far(0, 0, registry(), biomes())
+        save.load_far(0, 0, &registry(), biomes())
             .unwrap()
             .get(1, 70, 2),
         1
@@ -415,11 +419,11 @@ fn native_backend_chunks_feed_far_loads_and_lod() {
     backend.seed_tag(
         "region",
         (0, 0),
-        encode_rest(&chunk, registry(), biomes(), None, save.shape),
+        encode_rest(&chunk, &registry(), biomes(), None, save.shape),
     );
     backend.chunks.lock().unwrap().insert((0, 0), chunk);
     assert_eq!(
-        save.load_far(0, 0, registry(), biomes())
+        save.load_far(0, 0, &registry(), biomes())
             .unwrap()
             .get(1, 70, 2),
         1
@@ -450,7 +454,7 @@ fn encoded_rest_uses_calculated_blending_when_the_range_matches() {
     let blending = BlendingData::unpack(-4, 20, Some(&[70.0; 16])).unwrap();
     let rest = encode_rest_saved(
         &chunk,
-        registry(),
+        &registry(),
         biomes(),
         None,
         LevelShape::OVERWORLD,
@@ -510,7 +514,7 @@ fn a_store_that_could_not_be_opened_fails_instead_of_falling_back() {
     let mut chunk = Chunk::empty(0, 0);
     chunk.set(1, 70, 2, 1);
     let anvil = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
-    let record = Record::Tag(Arc::new(encode(&chunk, registry(), biomes())));
+    let record = Record::Tag(Arc::new(encode(&chunk, &registry(), biomes())));
     super::write_region_records(
         &anvil.root,
         &anvil.regions,
@@ -522,7 +526,7 @@ fn a_store_that_could_not_be_opened_fails_instead_of_falling_back() {
     let backend = chosen_backend(root.path(), Err("damaged index".into()));
     let save =
         SaveDir::with_optional_backend(root.path().to_path_buf(), LevelShape::OVERWORLD, backend);
-    assert!(save.try_load(0, 0, registry(), biomes()).is_err());
+    assert!(save.try_load(0, 0, &registry(), biomes()).is_err());
     assert!(save.read_record_raw("region", 0, 0).is_none());
     assert!(
         super::write_region_records(
@@ -537,7 +541,7 @@ fn a_store_that_could_not_be_opened_fails_instead_of_falling_back() {
     // The region file is still there and untouched.
     assert_eq!(
         anvil
-            .load(0, 0, registry(), biomes())
+            .load(0, 0, &registry(), biomes())
             .unwrap()
             .get(1, 70, 2),
         1
@@ -571,7 +575,7 @@ fn a_panicking_write_fails_the_flush_instead_of_hanging() {
         LevelShape::OVERWORLD,
         Arc::new(PanickingStore),
     ));
-    let tag = || Record::Tag(Arc::new(encode(&Chunk::empty(0, 0), registry(), biomes())));
+    let tag = || Record::Tag(Arc::new(encode(&Chunk::empty(0, 0), &registry(), biomes())));
     save.queue(Folder::Region, vec![((0, 0), tag())], false)
         .unwrap();
     save.queue(Folder::Entities, vec![((0, 0), tag())], false)

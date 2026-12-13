@@ -66,8 +66,8 @@ impl TerrainBlockStates for Properties {
 /// everything world generation and collisions need, with none of the block
 /// models or baked sprites.
 pub struct Assets {
-    /// Leaked once per process: shared by world generation threads.
-    pub registry: &'static BlockRegistry,
+    /// Shared by world generation threads; freed with these assets.
+    pub registry: Arc<BlockRegistry>,
     pub properties: Properties,
     pub material_states: [BlockStateId; 6],
     /// Block names in `#minecraft:blocks_fluid_flow` (fluid flow vectors).
@@ -360,7 +360,7 @@ impl RenderAssets {
         draws: bool,
         parsed: Option<crate::model_library::ParsedModels>,
     ) -> Result<Self> {
-        let registry = assets.registry;
+        let registry = assets.registry.clone();
         let mut sprites = crate::sprites::Sprites::with_disk_cache(root);
         for name in MATERIALS {
             sprites.insert(&format!("minecraft:block/{name}"))?;
@@ -392,7 +392,7 @@ impl RenderAssets {
         ));
         let mut models = if draws {
             let _step = crate::spans::startup::step("core.models_bake");
-            crate::models::prepare_with_models(root, registry, &mut sprites, &parsed)?
+            crate::models::prepare_with_models(root, &registry, &mut sprites, &parsed)?
         } else {
             crate::models::PreparedModels::default()
         };
@@ -431,7 +431,7 @@ impl RenderAssets {
             let _step = crate::spans::startup::step("core.fusion");
             crate::fusion::FusionTextures::load(
                 root.source(),
-                registry,
+                &registry,
                 &mut sprites,
                 &mut models.catalog,
             )
@@ -447,7 +447,7 @@ impl RenderAssets {
             crate::connected::ConnectedTextures::load(
                 root.source(),
                 ctm_rules,
-                registry,
+                &registry,
                 &mut sprites,
                 |state, face| {
                     let side = horizon_assets::model::Direction::ALL[face as usize];
@@ -469,7 +469,7 @@ impl RenderAssets {
             Default::default()
         };
         let better_grass = draws
-            .then(|| crate::better_grass::BetterGrass::load(root, registry, &mut sprites))
+            .then(|| crate::better_grass::BetterGrass::load(root, &registry, &mut sprites))
             .transpose()?;
         // After the connected tiles: a tile identical to a block shares its layer, and the
         // overlays skip shared layers.
@@ -604,11 +604,11 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, assets.registry.clone()).unwrap();
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items = crate::items::Items::load(
             &root,
-            assets.registry,
+            &assets.registry,
             &facts,
             &PackOverlay::NONE,
             &defaults,

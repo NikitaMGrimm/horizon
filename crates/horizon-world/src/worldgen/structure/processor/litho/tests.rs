@@ -37,7 +37,7 @@ fn states(name: &str, properties: &[(&str, &[&str])]) -> Vec<Value> {
 }
 
 /// A registry of the blocks CTOV's lists and the probe pack use.
-fn registry() -> &'static BlockRegistry {
+fn registry() -> std::sync::Arc<BlockRegistry> {
     let ages: Vec<String> = (0..8).map(|a| a.to_string()).collect();
     let ages: Vec<&str> = ages.iter().map(String::as_str).collect();
     let levels: Vec<String> = (0..16).map(|a| a.to_string()).collect();
@@ -76,7 +76,7 @@ fn registry() -> &'static BlockRegistry {
     }
     let facts = json!({"states": rows, "defaults": defaults});
     let registry = BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap();
-    Box::leak(Box::new(registry))
+    std::sync::Arc::new(registry)
 }
 
 /// The world a piece is placed in: one block everywhere.
@@ -103,7 +103,7 @@ impl PlacementContext for World {
 }
 
 struct Lists {
-    registry: &'static BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     resources: StructureResources,
 }
 impl Lists {
@@ -113,7 +113,7 @@ impl Lists {
             .map(|(id, list)| ((*id).to_owned(), list.to_string()))
             .collect();
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             StateTransforms::default(),
             std::path::Path::new("/nonexistent"),
             lists,
@@ -125,10 +125,10 @@ impl Lists {
         }
     }
     fn id(&self, state: &str) -> BlockStateId {
-        parse_state_string(self.registry, state).unwrap()
+        parse_state_string(&self.registry, state).unwrap()
     }
     fn decode(&self, processors: Value) -> Result<ProcessorList, crate::worldgen::DecodeError> {
-        let bindings = FeatureBlockBindings::new(self.registry, BTreeSet::new()).unwrap();
+        let bindings = FeatureBlockBindings::new(self.registry.clone(), BTreeSet::new()).unwrap();
         ProcessorList::decode(&processors.to_string(), &self.resources, &bindings)
     }
     /// The block the list makes of template block `state` at `pos` of the

@@ -113,7 +113,7 @@ impl Game<'_> {
         let length = moved.length_squared();
         let recorded = length > 1.0e-7 || wanted.length_squared() - length < 1.0e-7;
         let (world, facts) = (&self.world, self.res.facts());
-        let (registry, collision) = (self.pack.assets.registry, self.collision);
+        let (registry, collision) = (self.pack.assets.registry.clone(), self.collision);
         let mut tops = Vec::new();
         let rocket = Rocket::bounds_at;
         let effects = horizon_client::falling_block::Effects {
@@ -133,7 +133,7 @@ impl Game<'_> {
                     "minecraft:cobweb" => Inside::Cobweb,
                     "minecraft:powder_snow" => Inside::PowderSnow,
                     _ => horizon_client::motion::bubble_column_at(
-                        world, registry, facts, collision, p,
+                        world, &registry, facts, collision, p,
                     )
                     .map_or(Inside::Nothing, Inside::BubbleColumn),
                 }

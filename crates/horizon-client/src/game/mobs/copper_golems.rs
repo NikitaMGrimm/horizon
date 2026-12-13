@@ -237,7 +237,7 @@ impl Game<'_> {
             ]
             .into(),
         };
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let Some(id) = registry.id(&state) else {
             return;
         };
@@ -352,7 +352,7 @@ impl Game<'_> {
         if !held.is_some_and(|s| self.is_axe(&s.item)) {
             return false;
         }
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let Some(state) = registry.state(self.world.block(pos[0], pos[1], pos[2])) else {
             return false;
         };

@@ -192,7 +192,7 @@ mod collide {
     /// `subject`).
     pub fn scene(
         gate: &mut MoveGate,
-        scene: &mut SceneCollisions<'_, '_>,
+        scene: &mut SceneCollisions<'_>,
         bounds: Aabb,
         movement: Vec3,
         max_step: f32,
@@ -204,7 +204,7 @@ mod collide {
     /// `SceneCollisions::resolve_with_context` through the gate.
     pub fn scene_with_context(
         gate: &mut MoveGate,
-        scene: &mut SceneCollisions<'_, '_>,
+        scene: &mut SceneCollisions<'_>,
         bounds: Aabb,
         movement: Vec3,
         max_step: f32,
@@ -219,7 +219,7 @@ mod collide {
     /// The scene is consumed, as the entry it wraps consumes it.
     pub fn scene_in_border_with(
         gate: &mut MoveGate,
-        scene: SceneCollisions<'_, '_>,
+        scene: SceneCollisions<'_>,
         bounds: Aabb,
         movement: Vec3,
         max_step: f32,

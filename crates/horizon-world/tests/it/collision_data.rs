@@ -59,8 +59,8 @@ fn fixture() -> (Tag, Tag) {
 #[test]
 fn empty_cached_and_context_states_are_distinct() {
     let (registry_tag, collision_tag) = fixture();
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
-    let collision = CachedCollisionRegistry::from_nbt(&collision_tag, &registry).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
+    let collision = CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone()).unwrap();
     assert_eq!(collision.cached_state_count(), 2);
     assert_eq!(collision.shape_count(), 2);
     assert!(
@@ -79,7 +79,7 @@ fn empty_cached_and_context_states_are_distinct() {
     );
     assert!(collision.cached_shape(BlockStateId(2)).unwrap().is_none());
     assert!(collision.cached_shape(BlockStateId(3)).is_err());
-    let mut section = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+    let mut section = BlockSection::uniform(BlockStateId(0), registry.clone()).unwrap();
     section.set(4095, BlockStateId(1)).unwrap();
     assert!(
         !collision
@@ -89,15 +89,15 @@ fn empty_cached_and_context_states_are_distinct() {
             .is_empty()
     );
     assert!(collision.section_shape(&section, 4096).is_err());
-    let different = BlockRegistry::from_nbt(&registry_tag).unwrap();
-    let foreign_section = BlockSection::uniform(BlockStateId(0), &different).unwrap();
+    let different = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
+    let foreign_section = BlockSection::uniform(BlockStateId(0), different.clone()).unwrap();
     assert!(collision.section_shape(&foreign_section, 0).is_err());
 }
 
 #[test]
 fn invalid_imports_fail_before_collision_queries() {
     let (registry_tag, valid) = fixture();
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
     for (field, tag) in [
         ("DataVersion", Tag::Int(0)),
         ("cached_shapes", Tag::IntArray(vec![0, 1])),
@@ -106,14 +106,14 @@ fn invalid_imports_fail_before_collision_queries() {
     ] {
         let mut bad = valid.clone();
         *bad.get_mut(field).unwrap() = tag;
-        assert!(CachedCollisionRegistry::from_nbt(&bad, &registry).is_err());
+        assert!(CachedCollisionRegistry::from_nbt(&bad, registry.clone()).is_err());
     }
     let mut bad = valid.clone();
     let Some(Tag::List(states)) = bad.get_mut("states") else {
         unreachable!()
     };
     states.swap(0, 1);
-    assert!(CachedCollisionRegistry::from_nbt(&bad, &registry).is_err());
+    assert!(CachedCollisionRegistry::from_nbt(&bad, registry.clone()).is_err());
     for (field, tag) in [
         ("cube", Tag::Byte(2)),
         ("cube_axes", Tag::Byte(8)),
@@ -132,20 +132,20 @@ fn invalid_imports_fail_before_collision_queries() {
             unreachable!()
         };
         *shapes[1].get_mut(field).unwrap() = tag;
-        assert!(CachedCollisionRegistry::from_nbt(&bad, &registry).is_err());
+        assert!(CachedCollisionRegistry::from_nbt(&bad, registry.clone()).is_err());
     }
 }
 
 #[test]
 fn equal_grids_share_storage_without_collapsing_shape_identities() {
     let (registry_tag, mut collision_tag) = fixture();
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
     let Some(Tag::List(shapes)) = collision_tag.get_mut("shapes") else {
         unreachable!()
     };
     shapes.push(shapes[1].clone());
     *collision_tag.get_mut("cached_shapes").unwrap() = Tag::IntArray(vec![0, 1, 2]);
-    let collision = CachedCollisionRegistry::from_nbt(&collision_tag, &registry).unwrap();
+    let collision = CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone()).unwrap();
     assert_eq!(collision.shape_count(), 3);
     assert_eq!(collision.unique_grid_count(), 2);
     let first = collision.cached_shape(BlockStateId(1)).unwrap().unwrap();
@@ -169,9 +169,9 @@ fn canonical_marker(shape: &mut Tag, value: Tag) {
 fn canonical_shapes_restore_global_identity_without_normalizing_equal_grids() {
     use horizon_core::geometry::VoxelShape;
     let (registry_tag, mut collision_tag) = fixture();
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
     assert!(
-        !CachedCollisionRegistry::from_nbt(&collision_tag, &registry)
+        !CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone())
             .unwrap()
             .has_canonical_identities()
     );
@@ -184,7 +184,7 @@ fn canonical_shapes_restore_global_identity_without_normalizing_equal_grids() {
     canonical_marker(&mut equal_block, Tag::Byte(0));
     shapes.push(equal_block);
     *collision_tag.get_mut("cached_shapes").unwrap() = Tag::IntArray(vec![0, 1, 2]);
-    let collision = CachedCollisionRegistry::from_nbt(&collision_tag, &registry).unwrap();
+    let collision = CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone()).unwrap();
     assert!(collision.has_canonical_identities());
     assert_eq!(collision.unique_grid_count(), 2);
     let empty = collision.cached_shape(BlockStateId(0)).unwrap().unwrap();
@@ -203,7 +203,7 @@ fn canonical_shapes_restore_global_identity_without_normalizing_equal_grids() {
 #[test]
 fn canonical_identity_claims_require_exact_geometry_and_unique_exports() {
     let (registry_tag, valid) = fixture();
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
     for (index, marker) in [
         (0, Tag::Byte(2)),
         (1, Tag::Byte(1)),
@@ -215,7 +215,7 @@ fn canonical_identity_claims_require_exact_geometry_and_unique_exports() {
             unreachable!()
         };
         canonical_marker(&mut shapes[index], marker);
-        assert!(CachedCollisionRegistry::from_nbt(&data, &registry).is_err());
+        assert!(CachedCollisionRegistry::from_nbt(&data, registry.clone()).is_err());
     }
     let mut duplicate = valid.clone();
     let Some(Tag::List(shapes)) = duplicate.get_mut("shapes") else {
@@ -223,7 +223,7 @@ fn canonical_identity_claims_require_exact_geometry_and_unique_exports() {
     };
     canonical_marker(&mut shapes[1], Tag::Byte(2));
     shapes.push(shapes[1].clone());
-    assert!(CachedCollisionRegistry::from_nbt(&duplicate, &registry).is_err());
+    assert!(CachedCollisionRegistry::from_nbt(&duplicate, registry.clone()).is_err());
     let mut noncanonical_zero = valid;
     let Some(Tag::List(shapes)) = noncanonical_zero.get_mut("shapes") else {
         unreachable!()
@@ -233,7 +233,7 @@ fn canonical_identity_claims_require_exact_geometry_and_unique_exports() {
         unreachable!()
     };
     coords[0] = (-0.0f64).to_bits() as i64;
-    assert!(CachedCollisionRegistry::from_nbt(&noncanonical_zero, &registry).is_err());
+    assert!(CachedCollisionRegistry::from_nbt(&noncanonical_zero, registry.clone()).is_err());
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn registry_scan_binding_requires_complete_canonical_metadata() {
     };
     use std::{collections::BTreeSet, sync::Arc};
     let (registry_tag, mut collision_tag) = fixture();
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
     let definitions = ["minecraft:air", "minecraft:stone", "minecraft:context"]
         .map(|name| (name.to_owned(), SuffocationDefinition::Never))
         .into_iter()
@@ -259,7 +259,7 @@ fn registry_scan_binding_requires_complete_canonical_metadata() {
             canonical_marker(&mut shapes[1], Tag::Byte(2));
         }
         let cached =
-            Arc::new(CachedCollisionRegistry::from_nbt(&collision_tag, &registry).unwrap());
+            Arc::new(CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone()).unwrap());
         let collisions = Arc::new(BlockCollisionRegistry::new(cached).unwrap());
         assert!(collisions.collision_block(BlockStateId(3)).is_err());
         let binding = SuffocationRegistry::new(collisions, &definitions, &BTreeSet::new()).unwrap();
@@ -283,7 +283,7 @@ fn streamed_tables_check_states_while_reading() {
         horizon_world::registry::{BlockTable, BlockTableFile},
     };
     let (registry_tag, collision_tag) = fixture();
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
     let bytes = |tag: &Tag| {
         let root = NamedTag {
             name: "".into(),
@@ -291,11 +291,11 @@ fn streamed_tables_check_states_while_reading() {
         };
         nbt::write_named(&root, Limits::tables()).unwrap()
     };
-    let file = BlockTableFile::read(&bytes(&collision_tag), &registry).unwrap();
+    let file = BlockTableFile::read(&bytes(&collision_tag), registry.clone()).unwrap();
     let table = file.table("collision").unwrap();
     assert_eq!(table.get("states"), Some(&Tag::List(Vec::new())));
     let streamed = CachedCollisionRegistry::from_table(table).unwrap();
-    let tree = CachedCollisionRegistry::from_nbt(&collision_tag, &registry).unwrap();
+    let tree = CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone()).unwrap();
     for id in 0..3 {
         let id = BlockStateId(id);
         assert_eq!(
@@ -312,16 +312,16 @@ fn streamed_tables_check_states_while_reading() {
         "states".into(),
         collision_tag.get("states").unwrap().clone(),
     );
-    let file = BlockTableFile::read(&bytes(&outer), &registry).unwrap();
+    let file = BlockTableFile::read(&bytes(&outer), registry.clone()).unwrap();
     let nested = file
         .table("outer")
         .unwrap()
         .nested("occlusion", "occlusion")
         .unwrap();
     assert_eq!(nested.get("states"), Some(&Tag::List(Vec::new())));
-    CachedCollisionRegistry::from_table(nested).unwrap();
+    CachedCollisionRegistry::from_table(nested.clone()).unwrap();
     // Checked only as a tree, an emptied list is refused.
-    assert!(BlockTable::check(nested.tag(), &registry, "occlusion").is_err());
+    assert!(BlockTable::check(nested.tag(), registry.clone(), "occlusion").is_err());
 
     // Other states, a different count or no states at all are refused.
     let with_states = |edit: &dyn Fn(&mut Vec<Tag>)| {
@@ -333,14 +333,14 @@ fn streamed_tables_check_states_while_reading() {
         tag
     };
     let swapped = with_states(&|s| s.swap(1, 2));
-    assert!(BlockTableFile::read(&bytes(&swapped), &registry).is_err());
+    assert!(BlockTableFile::read(&bytes(&swapped), registry.clone()).is_err());
     let short = with_states(&|s| drop(s.pop()));
-    assert!(BlockTableFile::read(&bytes(&short), &registry).is_err());
+    assert!(BlockTableFile::read(&bytes(&short), registry.clone()).is_err());
     let mut swapped = swapped;
     let Tag::Compound(map) = &mut swapped else {
         unreachable!()
     };
     map.remove(&"states".into());
-    let file = BlockTableFile::read(&bytes(&swapped), &registry).unwrap();
+    let file = BlockTableFile::read(&bytes(&swapped), registry.clone()).unwrap();
     assert!(file.table("collision").is_err());
 }

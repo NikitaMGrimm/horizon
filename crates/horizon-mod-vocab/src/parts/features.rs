@@ -2,9 +2,11 @@ use super::*;
 use crate::{DatapackField, FeatureType};
 
 /// The feature types registered at startup, for the executable to hand to the engine.
-pub(crate) fn installed_feature_type_list() -> &'static [crate::world::feature_type::FeatureTypeInfo]
-{
-    installed().map_or(&[], |installed| installed.feature_types.as_slice())
+pub(crate) fn installed_feature_type_list()
+-> InstalledRef<[crate::world::feature_type::FeatureTypeInfo]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| installed.feature_types.as_slice())
+    })
 }
 
 impl dyn Registrar + '_ {

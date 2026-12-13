@@ -6566,14 +6566,14 @@ mod tests {
         let assets = Arc::new(Assets::load(&root)?);
         let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
         let render = Arc::new(assets.reload(&resource_root)?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
+        let facts = BlockFacts::load(&root, assets.registry.clone())?;
         let context = WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
+            light: Arc::new(LightTables::load(&root, assets.registry.clone(), &facts)?),
             tables: Arc::new(MeshTables::new(
                 &assets,
                 &render,
                 &facts,
-                crate::models::load_visibility(&root, assets.registry)?,
+                crate::models::load_visibility(&root, assets.registry.clone())?,
                 None,
             )?),
             assets: assets.clone(),
@@ -6643,14 +6643,14 @@ mod tests {
         let assets = Arc::new(Assets::load(&root)?);
         let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
         let render = Arc::new(assets.reload(&resource_root)?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
+        let facts = BlockFacts::load(&root, assets.registry.clone())?;
         let context = WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
+            light: Arc::new(LightTables::load(&root, assets.registry.clone(), &facts)?),
             tables: Arc::new(MeshTables::new(
                 &assets,
                 &render,
                 &facts,
-                crate::models::load_visibility(&root, assets.registry)?,
+                crate::models::load_visibility(&root, assets.registry.clone())?,
                 None,
             )?),
             assets: assets.clone(),
@@ -6660,7 +6660,7 @@ mod tests {
             part_tables: Default::default(),
         };
         let kinds = state_kinds(&facts);
-        let registry = assets.registry;
+        let registry = assets.registry.clone();
         let state = |name: &str, properties: &[(&str, &str)]| {
             let mut state = registry
                 .state(registry.default_state(name).unwrap())
@@ -6790,7 +6790,7 @@ mod tests {
         let render = Arc::new(assets.reload(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
         )?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
+        let facts = BlockFacts::load(&root, assets.registry.clone())?;
         let biomes = Arc::new(Biomes::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
         )?);
@@ -6798,11 +6798,11 @@ mod tests {
             &assets,
             &render,
             &facts,
-            crate::models::load_visibility(&root, assets.registry)?,
+            crate::models::load_visibility(&root, assets.registry.clone())?,
             None,
         )?);
         let context = Arc::new(WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
+            light: Arc::new(LightTables::load(&root, assets.registry.clone(), &facts)?),
             tables,
             assets: assets.clone(),
             render,
@@ -6810,7 +6810,7 @@ mod tests {
             hidden_states: Arc::from([]),
             part_tables: Default::default(),
         });
-        let source = Arc::new(TestTerrain::new(assets.registry, &biomes)?);
+        let source = Arc::new(TestTerrain::new(&assets.registry, &biomes)?);
         let mut lod = Lod::new(source, context);
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -8145,7 +8145,7 @@ mod tests {
         let render = Arc::new(assets.reload(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
         )?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
+        let facts = BlockFacts::load(&root, assets.registry.clone())?;
         let biomes = Arc::new(Biomes::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
         )?);
@@ -8153,11 +8153,11 @@ mod tests {
             &assets,
             &render,
             &facts,
-            crate::models::load_visibility(&root, assets.registry)?,
+            crate::models::load_visibility(&root, assets.registry.clone())?,
             None,
         )?);
         let context = Arc::new(WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
+            light: Arc::new(LightTables::load(&root, assets.registry.clone(), &facts)?),
             tables,
             assets,
             render,

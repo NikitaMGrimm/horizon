@@ -116,7 +116,7 @@ impl Terrain {
     }
 }
 
-struct World<'a, 'r, W> {
+struct World<'a, W> {
     out: &'a mut W,
     terrain: Terrain,
     overlay: BTreeMap<[i32; 3], BlockStateId>,
@@ -124,9 +124,9 @@ struct World<'a, 'r, W> {
     height: i32,
     fluids: &'a FluidStateTable,
     tags: &'a BTreeMap<String, BTreeSet<BlockStateId>>,
-    support: &'a BlockSupportRegistry<'r>,
-    survival: &'a BlockSurvivalRegistry<'r>,
-    collision: &'a BlockCollisionRegistry<'r>,
+    support: &'a BlockSupportRegistry,
+    survival: &'a BlockSurvivalRegistry,
+    collision: &'a BlockCollisionRegistry,
     seed: i64,
     chest: BlockStateId,
     world_random: LegacyRandom,
@@ -138,7 +138,7 @@ struct World<'a, 'r, W> {
     vegetation: BTreeSet<BlockStateId>,
     air: BlockStateId,
 }
-impl<W: Write> World<'_, '_, W> {
+impl<W: Write> World<'_, W> {
     fn get(&self, p: [i32; 3]) -> BlockStateId {
         if p[1] < MIN_Y || p[1] >= MIN_Y + HEIGHT {
             return self.void_air;
@@ -152,7 +152,7 @@ impl<W: Write> World<'_, '_, W> {
 fn query(error: impl std::fmt::Display) -> PlacementQueryError {
     PlacementQueryError::Failed(error.to_string())
 }
-impl<W: Write> FeatureWorld for World<'_, '_, W> {
+impl<W: Write> FeatureWorld for World<'_, W> {
     type Error = io::Error;
     fn block(&mut self, p: [i32; 3]) -> io::Result<BlockStateId> {
         Ok(self.get(p))
@@ -170,7 +170,7 @@ impl<W: Write> FeatureWorld for World<'_, '_, W> {
         Ok(true)
     }
 }
-impl<W: Write> DynamicSupportWorld for World<'_, '_, W> {
+impl<W: Write> DynamicSupportWorld for World<'_, W> {
     type Error = io::Error;
     fn shulker_is_closed(&mut self, _: [i32; 3]) -> io::Result<Option<bool>> {
         Ok(None)
@@ -179,7 +179,7 @@ impl<W: Write> DynamicSupportWorld for World<'_, '_, W> {
         Ok(None)
     }
 }
-impl<W: Write> DynamicCollisionWorld for World<'_, '_, W> {
+impl<W: Write> DynamicCollisionWorld for World<'_, W> {
     fn shulker_collision_state(
         &mut self,
         _: [i32; 3],
@@ -187,7 +187,7 @@ impl<W: Write> DynamicCollisionWorld for World<'_, '_, W> {
         Ok(None)
     }
 }
-impl<W: Write> SurvivalWorld for World<'_, '_, W> {
+impl<W: Write> SurvivalWorld for World<'_, W> {
     fn block_state(&mut self, p: [i32; 3]) -> io::Result<BlockStateId> {
         Ok(self.get(p))
     }
@@ -200,7 +200,7 @@ impl<W: Write> SurvivalWorld for World<'_, '_, W> {
         Ok(15)
     }
 }
-impl<W: Write> PlacementContext for World<'_, '_, W> {
+impl<W: Write> PlacementContext for World<'_, W> {
     /// StructureTemplate.updateShapeAtEdge: the state, then its neighbour.
     /// VineBlock.updateShape drops a vine left without faces on any update
     /// but from below; the other fixture states keep their shape.
@@ -400,9 +400,9 @@ fn fixture<R: RandomSource>(
     mut random: R,
     catalog: &FeatureCatalog,
     features: &BTreeMap<String, String>,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     blocks: FeatureBlocks,
-    world: &mut World<'_, '_, impl Write>,
+    world: &mut World<'_, impl Write>,
 ) -> io::Result<()> {
     let name = f["feature"].as_str().unwrap();
     writeln!(world.out, "fixture {name}")?;
@@ -501,11 +501,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let collisions = CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let collisions =
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?;
     let properties =
         BlockPropertiesRegistry::from_nbt(&read("block-properties.nbt")?, &collisions)?;
-    let support = BlockSupportRegistry::from_nbt(&read("cached-support.nbt")?, &registry)?;
+    let support = BlockSupportRegistry::from_nbt(&read("cached-support.nbt")?, registry.clone())?;
     let resources: BTreeMap<String, String> =
         serde_json::from_str(&fs::read_to_string(dir.join("tags.json"))?)?;
     let mut tags = TagDefinitions::default();
@@ -540,16 +541,16 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let placed: BTreeMap<String, String> = serde_json::from_value(bundle["placed"].clone())?;
     let definitions: Value =
         serde_json::from_str(&fs::read_to_string(dir.join("placement-definitions.json"))?)?;
-    let bindings = FeatureBlockBindings::with_tags(&registry, integers.clone(), &tags.tags)?
+    let bindings = FeatureBlockBindings::with_tags(registry.clone(), integers.clone(), &tags.tags)?
         .with_block_properties(&properties)?
         .with_fluid_tags(&fluid_tags.tags)?
         .with_state_providers(
-            StateProviderBindings::new(&registry, integers, &tags.tags)?
+            StateProviderBindings::new(registry.clone(), integers, &tags.tags)?
                 .with_block_properties(&properties)?
                 .with_fluid_tags(&fluid_tags.tags)?,
             StateProviderCatalog::from_resources(&providers)?,
             BlockPlacementBindings::new(
-                &registry,
+                registry.clone(),
                 &properties,
                 &serde_json::from_value(definitions["double_plants"].clone())?,
                 &serde_json::from_value(definitions["mossy_carpets"].clone())?,
@@ -595,10 +596,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         fence_gates: serde_json::from_value(extra["fence_gates"].clone())?,
     };
     let collision = Arc::new(BlockCollisionRegistry::new(Arc::new(
-        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?,
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?,
     ))?);
     let survival = BlockSurvivalRegistry::new(
-        &registry,
+        registry.clone(),
         &properties,
         support.clone(),
         collision.clone(),

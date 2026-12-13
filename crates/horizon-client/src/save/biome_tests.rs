@@ -48,22 +48,22 @@ fn a_biome_the_world_lacks_is_saved_back_unchanged() {
             before.saved_id(&format!("gone_mod:cell_{i}")),
         );
     }
-    let saved = encode(&chunk, assets.registry, &before);
+    let saved = encode(&chunk, &assets.registry, &before);
     assert!(palette(&saved).contains(&"gone_mod:highland".to_owned()));
     // Reopened without that mod: the column plays as plains...
     let after = load();
-    let loaded = decode(&saved, assets.registry, &after).expect("chunk");
+    let loaded = decode(&saved, &assets.registry, &after).expect("chunk");
     // Quart (1, 20, 2) above the bottom at -64: block (4, 16, 8).
     let id = loaded.biome(4, 16, 8);
     assert_eq!(after.name(id), "minecraft:plains");
     // ...and its next save still names the missing biome, not plains.
-    let resaved = encode(&loaded, assets.registry, &after);
+    let resaved = encode(&loaded, &assets.registry, &after);
     let names = palette(&resaved);
     assert!(names.contains(&"gone_mod:highland".to_owned()), "{names:?}");
     assert!(!names.contains(&"minecraft:plains".to_owned()), "{names:?}");
     // Reopened again, still without the mod: the same name, still playing as plains.
     let again = load();
-    let reloaded = decode(&resaved, assets.registry, &again).expect("chunk");
+    let reloaded = decode(&resaved, &assets.registry, &again).expect("chunk");
     let id = reloaded.biome(4, 16, 8);
     assert_eq!(again.name(id), "minecraft:plains");
     assert_eq!(again.saved_name(id), "gone_mod:highland");
@@ -72,7 +72,7 @@ fn a_biome_the_world_lacks_is_saved_back_unchanged() {
         assert!(id > 255);
         assert_eq!(again.saved_name(id), format!("gone_mod:cell_{i}"));
     }
-    assert_eq!(palette(&encode(&reloaded, assets.registry, &again)), names);
+    assert_eq!(palette(&encode(&reloaded, &assets.registry, &again)), names);
 }
 
 #[test]
@@ -97,9 +97,9 @@ fn vanilla_biome_palettes_are_byte_identical_after_reload() {
             }),
         );
     }
-    let saved = encode(&chunk, assets.registry, &biomes);
-    let loaded = decode(&saved, assets.registry, &biomes).expect("chunk");
-    let resaved = encode(&loaded, assets.registry, &biomes);
+    let saved = encode(&chunk, &assets.registry, &biomes);
+    let loaded = decode(&saved, &assets.registry, &biomes).expect("chunk");
+    let resaved = encode(&loaded, &assets.registry, &biomes);
     let palettes = |root: &NamedTag| {
         let Some(Tag::List(sections)) = root.tag.get("sections") else {
             panic!("sections")
@@ -140,7 +140,7 @@ fn disk_bytes(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec
 #[ignore = "daily"]
 fn an_exhausted_biome_table_refuses_every_save_before_touching_the_world() {
     let (registry, biomes) = super::loot_tests::fixture();
-    let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
+    let registry = std::sync::Arc::new(registry);
     let biomes = Arc::new(biomes);
     let root = std::env::temp_dir().join(format!("horizon-biome-exhausted-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -148,7 +148,7 @@ fn an_exhausted_biome_table_refuses_every_save_before_touching_the_world() {
     std::fs::write(root.join("level.dat"), b"level bytes").unwrap();
     std::fs::write(root.join("playerdata/a.dat"), b"player bytes").unwrap();
     let save = SaveDir::new(root.clone(), LevelShape::OVERWORLD);
-    save.save(&[Arc::new(Chunk::empty(0, 0))], registry, &biomes)
+    save.save(&[Arc::new(Chunk::empty(0, 0))], &registry, &biomes)
         .unwrap();
     let before = disk_bytes(&root);
     assert!(
@@ -174,15 +174,18 @@ fn an_exhausted_biome_table_refuses_every_save_before_touching_the_world() {
         assert!(error.to_string().contains("65536"), "{error}");
     };
     refused(
-        save.save(&[Arc::new(Chunk::empty(1, 0))], registry, &biomes)
+        save.save(&[Arc::new(Chunk::empty(1, 0))], &registry, &biomes)
             .unwrap_err(),
     );
     refused(
-        save.save_later(&[Arc::new(Chunk::empty(1, 0))], registry, &biomes)
+        save.save_later(&[Arc::new(Chunk::empty(1, 0))], registry.clone(), &biomes)
             .unwrap_err(),
     );
     let _ = save.flush();
-    refused(save.save_protos(Vec::new(), registry, &biomes).unwrap_err());
+    refused(
+        save.save_protos(Vec::new(), registry.clone(), &biomes)
+            .unwrap_err(),
+    );
     // A record that reaches the writer thread is refused too, without a file.
     let encoding = Arc::new(Encoding {
         provenance: false,

@@ -112,7 +112,7 @@ fn registry() -> BlockRegistry {
 }
 #[test]
 fn filters_and_uncarvable_blocks_precede_aquifers_and_failures_keep_surface_restoration() {
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     for scenario in 0..3 {
         let uncarvable = if scenario == 2 {
             BTreeSet::from(["minecraft:grass_block".to_owned()])
@@ -121,7 +121,7 @@ fn filters_and_uncarvable_blocks_precede_aquifers_and_failures_keep_surface_rest
         };
         let blocks = CarvingBlocks::from_registry(&registry, &uncarvable).unwrap();
         let mut chunk =
-            TerrainChunk::new(ChunkPos::new(-1, 2), 0, 16, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(-1, 2), 0, 16, registry.clone(), Properties).unwrap();
         for (y, state) in [(8, 4), (7, 2), (6, 6)] {
             chunk.set_block_raw(0, y, 0, BlockStateId(state)).unwrap();
         }

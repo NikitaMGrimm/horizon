@@ -1839,7 +1839,8 @@ mod tests {
             std::fs::File::open(root.join("facts.json")).unwrap(),
         )
         .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
+        let registry = std::sync::Arc::new(registry);
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let items = Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults).unwrap();
         let data = StationData::load(
             &root,

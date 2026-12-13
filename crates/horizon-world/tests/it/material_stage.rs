@@ -137,10 +137,10 @@ fn registry() -> BlockRegistry {
 
 #[test]
 fn density_context_survives_success_binding_failure_and_partial_chunk_failure() {
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     for scenario in 0..3 {
         let mut chunk =
-            TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, registry.clone(), Properties).unwrap();
         chunk.set_block_raw(0, 5, 0, BlockStateId(2)).unwrap();
         chunk.set_block_raw(0, 5, 1, BlockStateId(2)).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
@@ -245,10 +245,10 @@ fn top_material_retains_context_on_failure_and_ignores_possible_biome_shortcuts(
             self.0.biome(p)
         }
     }
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     for fail in [false, true] {
         let mut chunk =
-            TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, registry.clone(), Properties).unwrap();
         chunk.set_block_raw(0, 5, 0, BlockStateId(2)).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let cached = CachingDensitySampler::new(0, Arc::new(Count(count.clone()))).unwrap();

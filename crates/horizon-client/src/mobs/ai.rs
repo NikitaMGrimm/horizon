@@ -1720,7 +1720,7 @@ fn apply_entity_write(m: &mut Mob, level: &mut DamageLevel<'_>, write: mod_api::
             // (the effect ticks don't check the mob again).
             if let Some(id) = mod_api::__private::effect_key_id(effect)
                 && m.species() != Species::Wither
-                && m.can_be_affected(id)
+                && m.can_be_affected(&id)
             {
                 m.extra.effects.push(crate::mobs::StoredEffect {
                     id,
@@ -4151,7 +4151,7 @@ pub(crate) fn tick_effects(
         .map(|e| e.amplifier);
     let mut i = 0;
     while i < m.extra.effects.len() && i < first {
-        let (effect, amp) = (m.extra.effects[i].id, m.extra.effects[i].amplifier);
+        let (effect, amp) = (m.extra.effects[i].id.clone(), m.extra.effects[i].amplifier);
         // MobEffectInstance.tickServer: an infinite (-1) effect times its
         // ticks by the mob's tickCount and never counts down.
         let infinite = m.extra.effects[i].duration == -1;
@@ -4169,7 +4169,7 @@ pub(crate) fn tick_effects(
         let interval = |base: i32| base.wrapping_shr(amp as u32).max(1);
         // A refused mod effect is left at 0 ticks for the retain below.
         let mut expired = false;
-        match effect {
+        match effect.as_str() {
             // PoisonMobEffect.applyEffectTick: hurts any mob above 1 HP. Only
             // `canBeAffected` (asked by addEffect) keeps poison off an undead
             // mob; one loaded with it from its saved data is hurt (#20836).
@@ -4242,17 +4242,17 @@ pub(crate) fn tick_effects(
                 if effect == "minecraft:absorption" {
                     m.absorption = m.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
                 }
-                m.extra.effects[i] = super::StoredEffect::from_instance(effect, &hidden);
+                m.extra.effects[i] = super::StoredEffect::from_instance(&effect, &hidden);
                 if effect == "minecraft:health_boost" {
                     super::finalize::health_boost_changed(m);
                 }
                 m.extra.ambient_effects.retain(|e| *e != effect);
                 if hidden.ambient {
-                    m.extra.ambient_effects.push(effect);
+                    m.extra.ambient_effects.push(effect.clone());
                 }
                 m.extra.hidden_effects.retain(|e| *e != effect);
                 if !hidden.visible {
-                    m.extra.hidden_effects.push(effect);
+                    m.extra.hidden_effects.push(effect.clone());
                 }
                 if let Some(next) = hidden.hidden.take() {
                     m.extra.effect_chains.push(*next);
@@ -8211,7 +8211,7 @@ mod hidden_speed_causal_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
             [("minecraft:speed", 1, 1)]
         );
@@ -8227,7 +8227,7 @@ mod hidden_speed_causal_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
             [("minecraft:speed", -1, 0)]
         );
@@ -8242,7 +8242,7 @@ mod hidden_speed_causal_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
             [("minecraft:speed", -1, 0)]
         );
@@ -8261,8 +8261,8 @@ mod hidden_speed_causal_tests {
                 count: i32,
                 amp: i32,
             ) -> bool {
-                let (id, mob) = (m.extra.effects[0].id, m.id);
-                assert_eq!((id, mob, amp), ("h202:cancel", 202, 1));
+                let (id, mob) = (m.extra.effects[0].id.clone(), m.id);
+                assert_eq!((id.as_str(), mob, amp), ("h202:cancel", 202, 1));
                 assert!(count == 1 || count == 17);
                 self.0.set(self.0.get() + 1);
                 false
@@ -8276,7 +8276,7 @@ mod hidden_speed_causal_tests {
                 // A loaded subtree can accompany an infinite active instance.
                 m.extra.effects[0].duration = -1;
                 let h = crate::effects::EffectInstance {
-                    id: "h202:cancel",
+                    id: "h202:cancel".to_owned(),
                     registry_index: Some(0),
                     client_blend: (false, false),
                     duration: 200,

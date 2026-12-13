@@ -110,7 +110,7 @@ impl ResourceHandler<ItemResource> for Storage {
             let mut rules = self.probe.rules.lock().unwrap();
             rules.source_seen.push(source);
             (
-                rules.accept == Some(item),
+                rules.accept == Some(item.as_str()),
                 rules.notify,
                 rules.write_on_refuse,
                 rules.forward_to_vanilla,

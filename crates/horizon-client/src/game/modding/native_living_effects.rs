@@ -127,16 +127,16 @@ impl Game<'_> {
                     .any(|e| e.registry_index == Some(def.index));
                 // `LivingEntity.addEffect` refuses what the mob cannot be
                 // affected by, the `mob_effect_applicable` hook asked first.
-                if !self.can_be_affected_resolved(Some(id as i32), &kind, name, Some(effect.id)) {
+                if !self.can_be_affected_resolved(Some(id as i32), &kind, &name, Some(effect.id)) {
                     return false;
                 }
                 let Some(m) = self.mobs.iter_mut().find(|m| m.id == id && !m.removed) else {
                     return false;
                 };
                 let ticks = instance.duration;
-                let changed = m.add_effect_instance(name, instance);
+                let changed = m.add_effect_instance(&name, instance);
                 self.mod_effect_added_resolved(effect.id, Some(id as i32), amplifier, new);
-                self.effect_added_detail(name, Some(id as i32), amplifier, ticks, new, "plugin");
+                self.effect_added_detail(&name, Some(id as i32), amplifier, ticks, new, "plugin");
                 changed
             }
             _ => false,

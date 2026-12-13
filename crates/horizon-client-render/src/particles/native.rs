@@ -164,12 +164,12 @@ pub(super) mod tests {
     pub(in crate::particles) struct Scene {
         world: World,
         facts: BlockFacts,
-        collision: BlockCollisionRegistry<'static>,
+        collision: BlockCollisionRegistry,
     }
     impl Scene {
         pub(in crate::particles) fn new() -> Self {
             // Leaked: the collision registry borrows it for as long as the scene lives.
-            let registry: &'static BlockRegistry = Box::leak(Box::new(
+            let registry = std::sync::Arc::new(
                 BlockRegistry::from_nbt(&Tag::compound([
                     ("DataVersion", Tag::Int(DATA_VERSION)),
                     (
@@ -179,7 +179,7 @@ pub(super) mod tests {
                     ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
                 ]))
                 .unwrap(),
-            ));
+            );
             let cached = CachedCollisionRegistry::from_nbt(
                 &Tag::compound([
                     ("DataVersion", Tag::Int(DATA_VERSION)),

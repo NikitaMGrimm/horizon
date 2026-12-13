@@ -1730,8 +1730,9 @@ pub(crate) mod tests {
             eprintln!("skipping resource-backed menu check: {}", root.display());
             return None;
         }
-        let registry = horizon_world::level::data::load_registry(&root).unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
+        let registry =
+            std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         Some(ItemRules(
             Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults).unwrap(),

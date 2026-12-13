@@ -1,7 +1,9 @@
 use super::*;
 /// Owner-bound declarations retained for client mod-list rebuilds.
-pub fn key_mappings() -> &'static [(&'static str, crate::KeyRegistration)] {
-    installed().map_or(&[], |installed| &installed.keys.key_mappings)
+pub fn key_mappings() -> InstalledRef<[(&'static str, crate::KeyRegistration)]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.keys.key_mappings)
+    })
 }
 
 /// Registrar operations for key mappings.

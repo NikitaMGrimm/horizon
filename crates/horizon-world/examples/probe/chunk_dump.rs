@@ -40,7 +40,7 @@ use {
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
+fn registry(resources: &Path) -> Result<std::sync::Arc<BlockRegistry>, Error> {
     let facts: Value = serde_json::from_str(&fs::read_to_string(resources.join("facts.json"))?)?;
     let states = facts["states"].as_array().ok_or("facts states")?;
     let registry = BlockRegistry::from_nbt(&Tag::compound([
@@ -51,7 +51,7 @@ fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
         ),
         ("defaults", tag(&facts["defaults"])),
     ]))?;
-    Ok(Box::leak(Box::new(registry)))
+    Ok(std::sync::Arc::new(registry))
 }
 
 /// A `flat_level_generator_preset`'s settings, from the client resources' data.
@@ -297,7 +297,7 @@ pub fn main() -> Result<(), Error> {
         Some(dir) => datapacks(Path::new(&dir), flat.is_err().then_some(preset))?,
         None => (WorldgenOverrides::default(), None),
     };
-    let data = GeneratorData::load_with(&resources.join("worldgen"), blocks, &overrides)?;
+    let data = GeneratorData::load_with(&resources.join("worldgen"), blocks.clone(), &overrides)?;
     for warning in data.warnings() {
         eprintln!("data pack worldgen: {warning}");
     }

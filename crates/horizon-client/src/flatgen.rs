@@ -521,7 +521,7 @@ mod tests {
         let terrain = |biome, features, layers: &[(&str, i32)]| {
             FlatTerrain::from_settings(
                 &flat_world(biome, features, layers),
-                registry,
+                &registry,
                 &biomes,
                 LevelShape::OVERWORLD,
             )

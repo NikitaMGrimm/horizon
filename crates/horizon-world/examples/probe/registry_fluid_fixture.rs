@@ -78,8 +78,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .0
             .tag)
     };
-    let registry = BlockRegistry::from_nbt(&load("block-registry.nbt")?)?;
-    let support = BlockSupportRegistry::from_nbt(&load("cached-support.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&load("block-registry.nbt")?)?);
+    let support = BlockSupportRegistry::from_nbt(&load("cached-support.nbt")?, registry.clone())?;
     let info: Value = serde_json::from_slice(&fs::read(dir.join("fluid-info.json"))?)?;
     let names = |v: &Value| -> BTreeSet<String> {
         v.as_array()
@@ -94,21 +94,21 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|i| registry.state(BlockStateId(i as u32)).unwrap().name.clone())
         .collect();
     let bindings = [
-        FluidRegistry::new(&registry, &natural, &ice)?,
-        FluidRegistry::new(&registry, &BTreeSet::new(), &ice)?,
-        FluidRegistry::new(&registry, &all, &ice)?,
+        FluidRegistry::new(registry.clone(), &natural, &ice)?,
+        FluidRegistry::new(registry.clone(), &BTreeSet::new(), &ice)?,
+        FluidRegistry::new(registry.clone(), &all, &ice)?,
     ];
     assert!(bindings[0].fluid(BlockStateId(u32::MAX)).is_err());
     assert!(
         FluidRegistry::new(
-            &registry,
+            registry.clone(),
             &BTreeSet::from(["horizon:absent".to_owned()]),
             &ice
         )
         .is_err()
     );
     let foreign = BlockRegistry::from_nbt(&load("block-registry.nbt")?)?;
-    let foreign_binding = FluidRegistry::new(&foreign, &natural, &ice)?;
+    let foreign_binding = FluidRegistry::new(std::sync::Arc::new(foreign), &natural, &ice)?;
     let dummy = serde_json::json!({"fail":-1,"cells":{},"default":u32::MAX});
     let mut sink = io::sink();
     let mut probe = World {

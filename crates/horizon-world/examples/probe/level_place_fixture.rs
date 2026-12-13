@@ -50,8 +50,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cases = args.next().expect("case file");
     let output = args.next().expect("output file");
     let resources = Path::new(&resources);
-    let registry = load_registry(resources)?;
-    let behaviours = Behaviours::load(&registry, resources)?;
+    let registry = std::sync::Arc::new(load_registry(resources)?);
+    let behaviours = Behaviours::load(registry.clone(), resources)?;
     let air = registry.default_state("minecraft:air").unwrap();
     let mut out = std::io::BufWriter::new(std::fs::File::create(output)?);
     for line in std::io::BufReader::new(std::fs::File::open(cases)?).lines() {

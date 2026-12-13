@@ -149,7 +149,7 @@ pub(super) struct CoreTables {
     pub(super) gameplay: GameplayTables,
     pub(super) biomes: Arc<Biomes>,
     pub(super) environment: Environment,
-    pub(super) collision: Arc<BlockCollisionRegistry<'static>>,
+    pub(super) collision: Arc<BlockCollisionRegistry>,
 }
 pub(super) type BehaviourSources = (
     serde_json::Value,
@@ -216,7 +216,7 @@ pub(super) fn load_core(
     progress.set(1);
     let item_data =
         Arc::new(mods::load_item_data(root, role, load_role.owning).map_err(|e| e.to_string())?);
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     let entity_models_for_render = entity_models.clone();
     let (render, gameplay, visibility, biomes, environment, collision) = std::thread::scope(
         |scope| {
@@ -266,7 +266,7 @@ pub(super) fn load_core(
                     return Ok(horizon_world::block_render::FaceVisibility::empty());
                 }
                 startup::time("core.visibility", || {
-                    models::load_visibility(root, registry)
+                    models::load_visibility(root, registry.clone())
                 })
                 .map_err(|e| e.to_string())
             });
@@ -289,7 +289,7 @@ pub(super) fn load_core(
                         folder,
                         root,
                         resources.data_changes(),
-                        registry,
+                        registry.clone(),
                         biomes.clone(),
                         item_data.clone(),
                         additional_data,
@@ -302,8 +302,10 @@ pub(super) fn load_core(
                     .map_err(|e| e.to_string())
             });
             let collision = Step::spawn(scope, parallel, "collision", || {
-                startup::time("core.collision", || collisions::load(root, registry))
-                    .map_err(|e| e.to_string())
+                startup::time("core.collision", || {
+                    collisions::load(root, registry.clone())
+                })
+                .map_err(|e| e.to_string())
             });
             let gameplay = gameplay_tables(root, assets, parallel, progress);
             (
@@ -348,14 +350,14 @@ pub(super) fn gameplay_tables(
     let facts_step = startup::step("core.block_facts");
     // The game folder's snapshot when it matches this build and these
     // sources: parsing the two documents below is most of this step.
-    let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, assets.registry) {
+    let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, assets.registry.clone())
+    {
         Some(facts) => (facts, None),
         None => {
             // Stamps of the sources before they are read, so the background
             // snapshot store can skip its write if they change under the
             // load (metadata only; the hash stays on the store's thread).
-            let stamps_before =
-                horizon_world::level::data::snapshots::source_stamps(root).ok();
+            let stamps_before = horizon_world::level::data::snapshots::source_stamps(root).ok();
             // Read whole, then parsed from the buffer: `serde_json::from_reader`
             // pulls through a `BufReader` and is measurably slower on a file this
             // size than one read plus `from_slice`, which is how `BlockFacts` next
@@ -363,11 +365,15 @@ pub(super) fn gameplay_tables(
             let behaviour_json: serde_json::Value =
                 horizon_world::json_file::read(&root.join("block-behaviours.json"))
                     .map_err(|e| e.to_string())?;
-            let (facts, gameplay_projection) =
-                BlockFacts::load_with_projection(root, assets.registry, &behaviour_json, parallel)
-                    .map_err(|e| e.to_string())?;
+            let (facts, gameplay_projection) = BlockFacts::load_with_projection(
+                root,
+                assets.registry.clone(),
+                &behaviour_json,
+                parallel,
+            )
+            .map_err(|e| e.to_string())?;
             if let Some(stamps_before) = &stamps_before {
-                facts.store_snapshot(root, assets.registry, stamps_before);
+                facts.store_snapshot(root, assets.registry.clone(), stamps_before);
             }
             (facts, Some((behaviour_json, gameplay_projection)))
         }
@@ -377,7 +383,7 @@ pub(super) fn gameplay_tables(
     let (light, motion) = std::thread::scope(|scope| {
         let light = Step::spawn(scope, parallel, "light", || {
             startup::time("core.light", || {
-                LightTables::load(root, assets.registry, &facts)
+                LightTables::load(root, assets.registry.clone(), &facts)
             })
             .map_err(|e| e.to_string())
         });
@@ -393,21 +399,22 @@ pub(super) fn gameplay_tables(
             let declared = mod_api::__private::attribute_declarations();
             if !declared.is_empty() {
                 motion.attributes =
-                    std::sync::Arc::new(with_mod_attributes(&motion.attributes, declared)?);
+                    std::sync::Arc::new(with_mod_attributes(&motion.attributes, &declared)?);
             }
             // arismoko/horizon#3728: then the bounds mods widen, on vanilla's attributes and
             // the declared ones alike, before anything reads a definition.
             let widenings = mod_api::__private::attribute_bounds_widenings();
             if !widenings.is_empty() {
                 motion.attributes =
-                    std::sync::Arc::new(with_mod_widened_bounds(&motion.attributes, widenings)?);
+                    std::sync::Arc::new(with_mod_widened_bounds(&motion.attributes, &widenings)?);
             }
             // arismoko/horizon#845: a mod's declared attribute sets
             // (`EntityAttributeCreationEvent`) become their entity types' rows
             // in the live attribute map's catalog — the one record the mob
             // logic and the attribute sync read (arismoko/horizon#1493) — built from the
             // template's row, as the type's content row is.
-            for declaration in mod_api::__private::entity_attribute_declarations() {
+            let declarations = mod_api::__private::entity_attribute_declarations();
+            for declaration in &*declarations {
                 motion.attributes = std::sync::Arc::new(
                     motion
                         .attributes
@@ -428,7 +435,7 @@ pub(super) fn gameplay_tables(
             if !modifications.is_empty() {
                 motion.attributes = std::sync::Arc::new(with_mod_attribute_additions(
                     &motion.attributes,
-                    modifications,
+                    &modifications,
                 )?);
             }
             Ok::<_, Box<dyn std::error::Error>>(motion)
@@ -719,7 +726,7 @@ pub(super) fn load_resources(
     // open, which checks them, waits for these resources.
     {
         use horizon_client::save::level_mods;
-        let registry = assets.registry;
+        let registry = assets.registry.clone();
         let names = (0..registry.len() as u32)
             .filter_map(|id| registry.state(horizon_world::registry::BlockStateId(id)))
             .map(|state| state.name.as_str());
@@ -730,22 +737,22 @@ pub(super) fn load_resources(
             folder,
             &root,
             resolved.data_changes(),
-            assets.registry,
+            assets.registry.clone(),
             biomes.clone(),
             item_data.clone(),
             &additional_data,
         );
     }
-    api_values::resolve_block_definitions(assets.registry)?;
-    mods::extend_poi_types(assets.registry);
-    mods::register_cauldron_fluid_contents(assets.registry);
+    api_values::resolve_block_definitions(&assets.registry)?;
+    mods::extend_poi_types(&assets.registry);
+    mods::register_cauldron_fluid_contents(&assets.registry);
     let tables = Arc::new(startup::time("pack.mesh_tables", || {
         MeshTables::new(
             &assets,
             &render,
             &facts,
             visibility,
-            api_values::mod_tint_values(assets.registry)?,
+            api_values::mod_tint_values(&assets.registry)?,
         )
         .map(|tables| {
             // The packs' Polytone colormaps only tint what a client draws
@@ -753,7 +760,7 @@ pub(super) fn load_resources(
             if headless {
                 tables
             } else {
-                tables.with_polytone_colormaps(resolved.source(), assets.registry)
+                tables.with_polytone_colormaps(resolved.source(), &assets.registry)
             }
         })
     })?);
@@ -980,8 +987,9 @@ pub(super) fn prepare_caches(
     vanilla_root: PathBuf,
     started: Instant,
 ) -> Result<()> {
-    let selected_root = packs::startup_root(&vanilla_root, &settings.resource_packs, &[], &options.mods)
-        .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
+    let selected_root =
+        packs::startup_root(&vanilla_root, &settings.resource_packs, &[], &options.mods)
+            .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
     let loaded = load_resources(
         selected_root,
         pack_finders::data_packs(&options.mods),

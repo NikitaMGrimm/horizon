@@ -1,7 +1,9 @@
 use super::*;
 /// The ticket controllers registered at startup.
-pub(crate) fn installed_controllers() -> &'static [ControllerInfo] {
-    installed().map_or(&[], |installed| installed.controllers.as_slice())
+pub(crate) fn installed_controllers() -> InstalledRef<[ControllerInfo]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| installed.controllers.as_slice())
+    })
 }
 
 /// Registrar operations for tickets.

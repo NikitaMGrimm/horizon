@@ -1688,8 +1688,10 @@ impl Game<'_> {
             lines.extend(own);
         }
         // The component details, marked for the placements of the registered appenders.
-        let appenders = if mod_callbacks {
-            mod_api::__private::tooltip_appenders()
+        let appenders_owned;
+        let appenders: &[mod_api::__private::TooltipAppenderPart] = if mod_callbacks {
+            appenders_owned = mod_api::__private::tooltip_appenders();
+            &appenders_owned
         } else {
             &[]
         };

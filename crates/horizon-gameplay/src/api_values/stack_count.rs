@@ -50,7 +50,7 @@ impl TryIntoEngine for ApiStack {
             mod_api::__private::item_key_id(self.item()).ok_or(StackWriteError::UnknownItem)?;
         let (id, definition) = items
             .items
-            .get_key_value(id)
+            .get_key_value(id.as_str())
             .ok_or(StackWriteError::UnknownItem)?;
         let stack = encode_stack(self, id.clone())?;
         let effective = |name: &str, default: u32| -> Result<u32, StackWriteError> {

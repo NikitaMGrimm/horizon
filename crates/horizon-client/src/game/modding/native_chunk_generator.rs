@@ -16,7 +16,7 @@ struct Adapter {
 }
 impl ModChunkGenerator for Adapter {
     fn build_terrain(&self, chunk: &mut dyn EngineChunk) {
-        let Ok(worker) = WorkerResources::get(chunk.registry()) else {
+        let Ok(worker) = WorkerResources::shared(chunk.registry()) else {
             log::error!("Horizon: mod terrain has no resolved worker metadata");
             return;
         };
@@ -55,11 +55,11 @@ impl ModChunkGenerator for Adapter {
 
 struct Converting<'a> {
     inner: &'a mut dyn EngineChunk,
-    worker: &'a WorkerResources,
+    worker: Arc<WorkerResources>,
 }
 impl ChunkAccess for Converting<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        &*self.worker.metadata
     }
     fn pos(&self) -> ChunkPos {
         self.inner.pos()

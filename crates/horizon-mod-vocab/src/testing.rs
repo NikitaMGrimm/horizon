@@ -84,13 +84,14 @@ pub fn with_dispatch<R>(mods: Mods, f: impl FnOnce() -> R) -> R {
 // hidden: API-owned test setup uses this vocabulary fixture, not mod authoring code.
 #[doc(hidden)]
 pub fn with_parts_scope<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<&'static crate::parts::Installed>);
+    struct Restore(Option<std::sync::Arc<crate::parts::Installed>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            crate::parts::TEST_PARTS.set(self.0);
+            let previous = crate::parts::replace_test_installed(self.0.take());
+            drop(previous);
         }
     }
-    let _restore = Restore(crate::parts::TEST_PARTS.get());
+    let _restore = Restore(crate::parts::test_installed());
     f()
 }
 
@@ -103,18 +104,19 @@ pub fn with_parts_scope<R>(f: impl FnOnce() -> R) -> R {
 #[doc(hidden)]
 pub fn rebuild_parts<R, E>(f: impl FnOnce() -> Result<R, E>) -> Result<R, E> {
     struct Restore {
-        previous: Option<&'static crate::parts::Installed>,
+        previous: Option<std::sync::Arc<crate::parts::Installed>>,
         committed: bool,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
             if !self.committed {
-                crate::parts::TEST_PARTS.set(self.previous);
+                let replaced = crate::parts::replace_test_installed(self.previous.take());
+                drop(replaced);
             }
         }
     }
     let mut restore = Restore {
-        previous: crate::parts::TEST_PARTS.replace(None),
+        previous: crate::parts::replace_test_installed(None),
         committed: false,
     };
     let result = f();
@@ -139,13 +141,25 @@ fn rebuilding_fixture_parts_commits_success_and_restores_on_error_or_unwind() {
         Ok(())
     });
     assert_eq!(result, Ok(()));
-    assert_eq!(custom_stat_declarations(), ["fixture:new"]);
+    assert_eq!(
+        custom_stat_declarations()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["fixture:new"]
+    );
     let result: Result<(), &str> = rebuild_parts(|| {
         install("fixture:failed");
         Err("fixture refused")
     });
     assert_eq!(result, Err("fixture refused"));
-    assert_eq!(custom_stat_declarations(), ["fixture:new"]);
+    assert_eq!(
+        custom_stat_declarations()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["fixture:new"]
+    );
     let panic = std::panic::catch_unwind(|| {
         let _: Result<(), ()> = rebuild_parts(|| {
             install("fixture:panicked");
@@ -153,7 +167,54 @@ fn rebuilding_fixture_parts_commits_success_and_restores_on_error_or_unwind() {
         });
     });
     assert!(panic.is_err());
-    assert_eq!(custom_stat_declarations(), ["fixture:new"]);
+    assert_eq!(
+        custom_stat_declarations()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["fixture:new"]
+    );
+}
+
+#[test]
+fn a_second_parts_install_releases_the_first_install() {
+    use crate::parts::{
+        custom_stat_declarations, install_input, installation::InstalledInput, test_installed,
+    };
+    let install = |id: &str| {
+        install_input(InstalledInput {
+            custom_stats: vec![id.into()],
+            ..Default::default()
+        });
+    };
+    install("fixture:first-game");
+    let first = test_installed().expect("the first install");
+    let released = std::sync::Arc::downgrade(&first);
+    let first_identity = crate::__private::registry_installation_identity();
+    assert_eq!(
+        custom_stat_declarations()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["fixture:first-game"]
+    );
+    install("fixture:second-game");
+    drop(first);
+    assert!(
+        released.upgrade().is_none(),
+        "the first game's Parts install must be released, not leaked"
+    );
+    assert_ne!(
+        crate::__private::registry_installation_identity(),
+        first_identity
+    );
+    assert_eq!(
+        custom_stat_declarations()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["fixture:second-game"]
+    );
 }
 
 /// Capture this thread's test installation for work sent to another thread.
@@ -166,17 +227,18 @@ pub fn inherit_mods<A, R, F: FnOnce(&A) -> R + Send>(f: F) -> impl FnOnce(&A) ->
     move |argument| {
         struct Restore(
             Option<&'static Installed>,
-            Option<&'static crate::parts::Installed>,
+            Option<std::sync::Arc<crate::parts::Installed>>,
         );
         impl Drop for Restore {
             fn drop(&mut self) {
                 TEST_MODS.set(self.0);
-                crate::parts::TEST_PARTS.set(self.1);
+                let previous = crate::parts::replace_test_installed(self.1.take());
+                drop(previous);
             }
         }
         let _restore = Restore(
             TEST_MODS.replace(installed),
-            crate::parts::TEST_PARTS.replace(parts),
+            crate::parts::replace_test_installed(parts.and_then(|parts| parts.into_test_arc())),
         );
         f(argument)
     }
@@ -187,10 +249,12 @@ pub fn ticket_controller(id: &str) -> Option<TicketController> {
     TicketController::from_id(id)
 }
 
-struct RestoreControllers(Option<&'static [ControllerInfo]>);
+struct RestoreControllers(Option<std::sync::Arc<[ControllerInfo]>>);
 impl Drop for RestoreControllers {
     fn drop(&mut self) {
-        TEST_CONTROLLERS.set(self.0);
+        let previous = TEST_CONTROLLERS
+            .with_borrow_mut(|controllers| std::mem::replace(controllers, self.0.take()));
+        drop(previous);
     }
 }
 
@@ -245,7 +309,8 @@ impl FakeHost {
                 crate::__private::parts_installation::InstalledInput::default(),
             );
         }
-        let mut ids: Vec<_> = crate::parts::requested_keys()
+        let requested = crate::parts::requested_keys();
+        let mut ids: Vec<_> = requested
             .entity_types
             .entries
             .iter()
@@ -283,7 +348,7 @@ impl FakeHost {
 
     /// A queued bucket sound and game event, as the game plays them at the outermost commit.
     fn play_fluid_effects(&mut self, queued: level::QueuedFluidEffects) {
-        if let Some(sound) = self.registries.fluid_sound(queued.fluid, queued.pickup) {
+        if let Some(sound) = self.registries.fluid_sound(&queued.fluid, queued.pickup) {
             self.sounds.push(FakeSound {
                 sound: sound.to_owned(),
                 at: queued.at,
@@ -350,19 +415,19 @@ impl crate::prelude::ItemsHost for FakeHost {
     }
     fn item_default_component(&self, item: crate::ItemKey, component: &str) -> Option<Tag> {
         self.registries
-            .default_component(FakeRegistries::resolved_item_id(item)?, component)
+            .default_component(&FakeRegistries::resolved_item_id(item)?, component)
     }
     fn max_stack_size(&self, item: crate::ItemKey) -> Option<u32> {
         Some(
             self.registries
-                .max_stack_size(FakeRegistries::resolved_item_id(item)?),
+                .max_stack_size(&FakeRegistries::resolved_item_id(item)?),
         )
     }
     fn max_damage(&self, item: crate::ItemKey) -> Option<u32> {
         let id = FakeRegistries::resolved_item_id(item)?;
         match self
             .registries
-            .default_component(id, "minecraft:max_damage")
+            .default_component(&id, "minecraft:max_damage")
         {
             Some(Tag::Int(damage)) => u32::try_from(damage).ok(),
             None => Some(0),
@@ -965,9 +1030,11 @@ pub fn with_controller_tables<R>(
     f: impl FnOnce() -> R,
 ) -> R {
     let controllers: Vec<ControllerInfo> = controllers.into_iter().map(Into::into).collect();
-    let controllers: &'static [_] = Box::leak(controllers.into_boxed_slice());
+    let controllers: std::sync::Arc<[ControllerInfo]> =
+        std::sync::Arc::from(controllers.into_boxed_slice());
     let _poses = crate::client::arm_pose::test_table(poses.into_iter().map(Into::into).collect());
-    let _controllers = RestoreControllers(TEST_CONTROLLERS.replace(Some(controllers)));
+    let previous = TEST_CONTROLLERS.with_borrow_mut(|current| current.replace(controllers));
+    let _controllers = RestoreControllers(previous);
     f()
 }
 

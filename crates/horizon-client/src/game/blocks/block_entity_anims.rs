@@ -483,7 +483,7 @@ impl Game<'_> {
                     let target = self.conduit_target(pos);
                     let world = &self.world;
                     let facts = self.res.facts();
-                    let registry = self.pack.assets.registry;
+                    let registry = self.pack.assets.registry.clone();
                     let is_water = |p: [i32; 3]| {
                         facts.get(world.block(p[0], p[1], p[2])).fluid
                             == horizon_client::blocks::Fluid::Water
@@ -594,7 +594,7 @@ impl Game<'_> {
         let check = {
             let world = &self.world;
             let facts = self.res.facts();
-            let registry = self.pack.assets.registry;
+            let registry = self.pack.assets.registry.clone();
             let frames = self
                 .res
                 .items()

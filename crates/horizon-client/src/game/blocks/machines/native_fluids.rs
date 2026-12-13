@@ -94,12 +94,16 @@ fn game_holds(fluid: &FluidStack, at: &FluidAt) -> bool {
     match at {
         FluidAt::Mod(_) => {
             !fluid.has_components()
-                && fluid.key().and_then(mod_api::__private::fluid_id) != Some("minecraft:empty")
+                && fluid
+                    .key()
+                    .and_then(mod_api::__private::fluid_id)
+                    .as_deref()
+                    != Some("minecraft:empty")
         }
         FluidAt::Cauldron(cauldron) => fluid
             .key()
             .and_then(mod_api::__private::fluid_id)
-            .is_some_and(|id| cauldron.contents.of_fluid(id).is_some()),
+            .is_some_and(|id| cauldron.contents.of_fluid(&id).is_some()),
     }
 }
 
@@ -337,7 +341,7 @@ impl Game<'_> {
             Some(FluidAt::Cauldron(cauldron)) if tank == 0 => fluid
                 .key()
                 .and_then(mod_api::__private::fluid_id)
-                .and_then(|id| cauldron.contents.of_fluid(id))
+                .and_then(|id| cauldron.contents.of_fluid(&id))
                 .map_or(0, |(_, content)| content.total),
             _ => 0,
         }
@@ -394,7 +398,7 @@ impl Game<'_> {
                 add
             }
             Some(FluidAt::Cauldron(cauldron)) if tank == 0 => match cauldron.fill(
-                mod_api::__private::fluid_id(fluid.key().expect("validated cauldron fluid"))
+                &mod_api::__private::fluid_id(fluid.key().expect("validated cauldron fluid"))
                     .expect("resolved fluid key"),
                 amount,
             ) {
@@ -696,7 +700,7 @@ mod tests {
                 // and water and lava keep theirs.
                 let (contents, refusals) =
                     super::super::super::mods::collect_cauldron_fluid_contents(
-                        game.pack.assets.registry,
+                        &game.pack.assets.registry,
                     );
                 assert_eq!(refusals.len(), 3, "{refusals:?}");
                 for (refusal, named) in refusals.iter().zip([
@@ -1164,12 +1168,12 @@ mod tests {
                 disk.enable_trusted_fluid_load();
                 disk.save(
                     &[Arc::new(saved)],
-                    game.pack.assets.registry,
+                    &game.pack.assets.registry,
                     game.res.biomes(),
                 )
                 .unwrap();
                 let loaded = disk
-                    .load(0, 0, game.pack.assets.registry, game.res.biomes())
+                    .load(0, 0, &game.pack.assets.registry, game.res.biomes())
                     .unwrap();
                 let BlockEntity::Mod(loaded) = &loaded.block_entities[0].1 else {
                     panic!("saved mod tank")

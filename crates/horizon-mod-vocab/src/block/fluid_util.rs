@@ -132,8 +132,8 @@ pub fn trigger_sound_and_game_event(
         .key()
         .and_then(crate::content::registry_keys::fluid_id);
     let sound = id.and_then(|id| match pickup {
-        true => host.fluid_pickup_sound(id),
-        false => host.fluid_empty_sound(id),
+        true => host.fluid_pickup_sound(&id),
+        false => host.fluid_empty_sound(&id),
     });
     if let Some(sound) = sound {
         level.play_sound(host, sound, at, SoundSource::Blocks, 1.0, 1.0);

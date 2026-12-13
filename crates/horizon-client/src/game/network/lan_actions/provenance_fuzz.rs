@@ -1934,10 +1934,10 @@ impl Fuzz {
         game.publish_provenance_census(Pass::Save, &census);
         let resident = game.world.chunks.get(&(0, 0)).unwrap();
         let chunks = game.with_entities([resident]);
-        let (registry, biomes) = (game.pack.assets.registry, game.res.biomes());
-        game.save.save(&chunks, registry, biomes).unwrap();
+        let (registry, biomes) = (game.pack.assets.registry.clone(), game.res.biomes());
+        game.save.save(&chunks, &registry, biomes).unwrap();
         self.dirty = true;
-        let mut loaded = game.save.load(0, 0, registry, biomes).unwrap();
+        let mut loaded = game.save.load(0, 0, &registry, biomes).unwrap();
         game.world.block_entities.clear();
         game.world.install_chunk_block_entities(&mut loaded);
         game.world.chunks.insert((0, 0), Arc::new(loaded));

@@ -17,9 +17,7 @@ fn structure_biome_checks_read_the_region_at_their_own_quart() {
         eprintln!("skipping: no worldgen bundle at {}", root.display());
         return;
     }
-    let registry = Box::leak(Box::new(
-        crate::level::data::load_registry(&root).expect("registry"),
-    ));
+    let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
     let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
     // One point over every climate: a region's quarts are all its one biome.
     let region = |id: &str, biome: &str| LayoutRegion {

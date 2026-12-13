@@ -63,7 +63,7 @@ impl Game<'_> {
         let Some(id) = mod_api::__private::item_key_id(material) else {
             return false;
         };
-        let Some(item) = self.items().get(id) else {
+        let Some(item) = self.items().get(&id) else {
             return false;
         };
         let material = ItemStack {
@@ -91,7 +91,7 @@ impl Game<'_> {
         component: &str,
     ) -> Option<Tag> {
         let item = mod_api::__private::item_key_id(item)?;
-        let prototype = self.pack.item_renderer.models.prototypes.get(item)?;
+        let prototype = self.pack.item_renderer.models.prototypes.get(&item)?;
         Some(horizon_client::scoreboard::json_to_tag(
             prototype.get(component)?,
         ))
@@ -101,14 +101,14 @@ impl Game<'_> {
     /// @API:item_components@.
     pub(super) fn item_burn_time(&self, item: mod_api::ItemKey) -> Option<i32> {
         let item = mod_api::__private::item_key_id(item)?;
-        let (time, _) = self.items().get(item)?.fuel.as_ref()?;
+        let (time, _) = self.items().get(&item)?.fuel.as_ref()?;
         Some(self.res.providers().int_value(time))
     }
     /// Item `item`'s chance to raise a composter's level (its `compostable` component's layers provider
     /// resolved), None where it is not compostable. API @API:item_components@.
     pub(super) fn item_compost_chance(&self, item: mod_api::ItemKey) -> Option<f32> {
         let item = mod_api::__private::item_key_id(item)?;
-        let layers = self.items().get(item)?.compostable.as_ref()?;
+        let layers = self.items().get(&item)?.compostable.as_ref()?;
         Some(self.res.providers().layer_chance(layers))
     }
     /// The slot `stack` is equipped to (`Equippable.slot`) after its component patch, behind
@@ -309,10 +309,7 @@ impl Game<'_> {
         // the next ask for a stack the same in every field takes it.
         if let Some(kept) = horizon_client::stack_memo::strike::kept(stack) {
             debug_assert!(
-                horizon_client::stack_memo::same_stack(
-                    &kept,
-                    &self.item_combat_stack_built(stack)
-                ),
+                horizon_client::stack_memo::same_stack(&kept, &self.item_combat_stack_built(stack)),
                 "the kept combat view differs from a built one"
             );
             return kept;

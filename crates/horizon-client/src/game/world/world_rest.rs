@@ -31,9 +31,9 @@ pub(super) fn load_world_rest(
     let facts = resources.facts();
     let biomes = resources.biomes();
     let threads = resources.threads();
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     // The world tables of this root tick this registry: it takes the root's own mod owners.
-    crate::game::code_block_owners::bind(registry, root);
+    crate::game::code_block_owners::bind(&registry, root);
     let files = content_files(resource_root.data_changes());
     let inventory = horizon_mod_package::enabled::EnabledMods::read(root)?;
     let conditions = horizon_world::conditions::LoadConditions::new(inventory.server_ids());
@@ -47,7 +47,7 @@ pub(super) fn load_world_rest(
     // allow. Only the recipes and the stations read another table: the items.
     let load_items = || -> Result<_> {
         let mut items = startup::time("rest.items", || {
-            Items::load(root, registry, facts, overlay, resources.item_defaults())
+            Items::load(root, &registry, facts, overlay, resources.item_defaults())
         })?;
         items.bind_component_damage_catalog(&resources.motion().health.damage);
         api_values::resolve_item_registry(&items)?;
@@ -83,14 +83,14 @@ pub(super) fn load_world_rest(
         startup::time("rest.behaviours", || {
             match behaviour_sources {
                 Some((behaviour_json, gameplay_projection)) => Behaviours::load_with_gameplay(
-                    registry,
+                    registry.clone(),
                     root,
                     behaviour_json,
                     gameplay_projection,
                 ),
                 // The block facts came from their snapshot: the behaviours
                 // take theirs, or read the sources themselves.
-                None => Behaviours::load(registry, root),
+                None => Behaviours::load(registry.clone(), root),
             }
         })
     };
@@ -101,14 +101,14 @@ pub(super) fn load_world_rest(
         }
         let mut renderer = BlockEntityRenderer::load_with_visibility(
             resource_root,
-            registry,
+            &registry,
             visibility,
             resources.item_defaults(),
         )?;
-        renderer.add_mod_signs(facts, registry);
+        renderer.add_mod_signs(facts, &registry);
         Ok(renderer)
     };
-    let load_animate = || resource_tables::load_animate_tables(root, registry, draws, biomes);
+    let load_animate = || resource_tables::load_animate_tables(root, &registry, draws, biomes);
     let load_mobs = || -> Result<_> {
         let _step = startup::step("rest.mobs");
         let catalog = &resources.motion().attributes;
@@ -129,7 +129,8 @@ pub(super) fn load_world_rest(
         // the live attribute map's catalog took in core (the template's with
         // the declared set on top) — as their attribute map and spawn
         // fields, so a mob of the type spawns with what the map answers.
-        for declaration in mod_api::__private::entity_attribute_declarations() {
+        let declarations = mod_api::__private::entity_attribute_declarations();
+        for declaration in &*declarations {
             let row = catalog.entity_row(&declaration.id).map(std::sync::Arc::new);
             match (types.types.get_mut(&declaration.id), row) {
                 (Some(kind), Some(row)) => kind.take_attribute_row(row, catalog),
@@ -145,11 +146,8 @@ pub(super) fn load_world_rest(
         }
         // arismoko/horizon#846: the types mods added attributes to take their grown rows the
         // same way, so a new mob of the type spawns with them.
-        resource_load::take_modified_attribute_rows(
-            &mut types.types,
-            catalog,
-            mod_api::__private::entity_attribute_modifications(),
-        );
+        let modifications = mod_api::__private::entity_attribute_modifications();
+        resource_load::take_modified_attribute_rows(&mut types.types, catalog, &modifications);
         let mob_types: HashMap<_, _> = types
             .types
             .into_iter()
@@ -159,7 +157,8 @@ pub(super) fn load_world_rest(
         // arismoko/horizon#847: the mods' spawn rules (`RegisterSpawnPlacementsEvent`) take
         // their types' placement, heightmap and predicate here, once, so a
         // spawn check reads one table with no pass over the mods.
-        for declaration in mod_api::__private::spawn_placement_declarations() {
+        let placements = mod_api::__private::spawn_placement_declarations();
+        for declaration in &*placements {
             if !mob_types.contains_key(&declaration.id) {
                 return Err(format!(
                     "mod spawn placement of {} names no loaded entity type",
@@ -182,7 +181,7 @@ pub(super) fn load_world_rest(
     };
     let load_transformers = || -> Result<_> {
         let _step = startup::step("rest.transformers_models");
-        let transformers = horizon_client::block_transform::Transformers::load(root, registry)?;
+        let transformers = horizon_client::block_transform::Transformers::load(root, &registry)?;
         // A dedicated server draws no player, arm or riptide model: without the
         // client's parsed document each of them read `entity-models.json` anew.
         if !draws {

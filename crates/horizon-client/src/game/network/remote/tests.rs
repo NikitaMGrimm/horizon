@@ -221,10 +221,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
                 .lock()
                 .unwrap()
                 .push(event.current.title.map(|title| title.plain()));
-            self.armed
-                .lock()
-                .unwrap()
-                .then_some(ScreenOpening::Cancel)
+            self.armed.lock().unwrap().then_some(ScreenOpening::Cancel)
         }
     }
 
@@ -665,7 +662,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
         game.mobs.push(Mob::new(66, kind, authoritative, 0.0));
         game.streaming
             .insert_remote(&mut game.world, Chunk::empty(0, 0));
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let air = registry.default_state("minecraft:air").unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
 
@@ -2488,7 +2485,7 @@ fn client_handle_reads_answer_from_the_clients_copy() {
                 mod_api::__private::item_key_id(held.item()).unwrap(),
                 held.count()
             ),
-            ("minecraft:stone", 3)
+            ("minecraft:stone".to_owned(), 3)
         );
         assert_eq!(living.equipment(game, EquipmentSlot::Head), None);
         assert_eq!(living.hand_item(game, Hand::Off), None);
@@ -2507,7 +2504,7 @@ fn client_handle_reads_answer_from_the_clients_copy() {
             level
                 .block(game, at)
                 .and_then(mod_api::__private::block_key_id),
-            Some("minecraft:stone")
+            Some("minecraft:stone".to_owned())
         );
         assert!(level.block_state(game, at).is_some());
         assert_eq!(level.block(game, [160, 64, 0]), None);
@@ -5459,8 +5456,8 @@ fn placement_preview_checks_obstruction_without_changing_the_level() {
     if !resources.join("block-behaviours.json").exists() {
         return;
     }
-    let registry = load_registry(&resources).unwrap();
-    let behaviours = Behaviours::load(&registry, &resources).unwrap();
+    let registry = std::sync::Arc::new(load_registry(&resources).unwrap());
+    let behaviours = Behaviours::load(registry.clone(), &resources).unwrap();
     let mut base = Level {
         air: registry.default_state("minecraft:air").unwrap(),
         stone: registry.default_state("minecraft:stone").unwrap(),
@@ -5641,8 +5638,8 @@ fn a_rocket_used_while_gliding_ends_the_click() {
         eprintln!("skipping: no prepared resources in {}", root.display());
         return;
     }
-    let registry = horizon_world::level::data::load_registry(&root).unwrap();
-    let facts = horizon_client::blocks::BlockFacts::load(&root, &registry).unwrap();
+    let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
+    let facts = horizon_client::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
     let defaults = horizon_world::item_defaults::read(&root).unwrap();
     let items = horizon_client::items::Items::load(
         &root,
@@ -6169,7 +6166,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
                 break;
             }
         }
-        assert!(got_click, "expected ContainerClick with inventory state_id 42");
+        assert!(
+            got_click,
+            "expected ContainerClick with inventory state_id 42"
+        );
     });
 }
 

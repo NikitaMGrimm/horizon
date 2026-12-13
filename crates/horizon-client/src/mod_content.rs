@@ -851,8 +851,8 @@ fn vanilla_collisions(
     if states.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let registry = horizon_world::level::data::load_registry(base)?;
-    let file = BlockTableFile::open(&base.join("cached-collision.nbt"), &registry)?;
+    let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(base)?);
+    let file = BlockTableFile::open(&base.join("cached-collision.nbt"), registry.clone())?;
     let cached = CachedCollisionRegistry::from_table(file.table("collision")?)?;
     let mut out = BTreeMap::new();
     for &state in states {

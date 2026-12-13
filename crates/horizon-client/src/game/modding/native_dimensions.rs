@@ -370,7 +370,10 @@ mod tests {
             fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {
                 assert_eq!(chunk.level(), "test:pocket");
                 let state = chunk.state(self.0);
-                assert_eq!(chunk.metadata().name(state.block()), Ok("minecraft:stone"));
+                assert_eq!(
+                    chunk.metadata().name(state.block()),
+                    Ok("minecraft:stone".to_owned())
+                );
                 assert!(chunk.set_block([1, chunk.min_y(), 2], state));
                 let invalid =
                     mod_api::BlockState::from(mod_api::BlockStateRecord::new(self.0, u16::MAX));

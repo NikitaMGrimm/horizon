@@ -10,7 +10,7 @@ use std::{
     sync::OnceLock,
 };
 pub(super) struct Fixture {
-    pub(super) registry: BlockRegistry,
+    pub(super) registry: std::sync::Arc<BlockRegistry>,
     pub(super) behaviours: Behaviours,
 }
 pub(super) fn fixture() -> Option<&'static Fixture> {
@@ -28,8 +28,8 @@ pub(super) fn fixture() -> Option<&'static Fixture> {
                 eprintln!("skipping level tests: no resources at {}", root.display());
                 return None;
             }
-            let registry = data::load_registry(&root).expect("registry");
-            let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
+            let registry = std::sync::Arc::new(data::load_registry(&root).expect("registry"));
+            let behaviours = Behaviours::load(registry.clone(), &root).expect("behaviours");
             Some(Fixture {
                 registry,
                 behaviours,

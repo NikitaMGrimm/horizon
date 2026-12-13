@@ -3386,9 +3386,8 @@ mod tests {
                     ctx.entity.map(|(id, kind)| (id, kind.to_owned())),
                     ctx.player,
                     ctx.used,
-                    ctx.tool.and_then(|tool| {
-                        mod_api::__private::item_key_id(tool.item()).map(str::to_owned)
-                    }),
+                    ctx.tool
+                        .and_then(|tool| mod_api::__private::item_key_id(tool.item())),
                 ));
             }
         }

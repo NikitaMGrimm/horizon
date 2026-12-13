@@ -4613,7 +4613,7 @@ mod tests {
                     };
                     assert_eq!(
                         mod_api::__private::item_key_id(item.item()),
-                        Some("minecraft:stone")
+                        Some("minecraft:stone".to_owned())
                     );
                     assert_eq!(item.count(), 1);
                     assert!(item.components().is_some(), "command components retained");
@@ -5615,7 +5615,7 @@ pub(super) mod fake_action_tests {
             assert_eq!(
                 game.level_block(level, [0, 64, 0])
                     .and_then(mod_api::__private::block_key_id),
-                Some("minecraft:water")
+                Some("minecraft:water".to_owned())
             );
             assert_eq!(
                 held(game, 2).map(|s| s.item.to_string()).as_deref(),
@@ -5836,7 +5836,7 @@ pub(super) mod fake_action_tests {
             assert_eq!(
                 game.level_block(level, [2, 64, 2])
                     .and_then(mod_api::__private::block_key_id),
-                Some("minecraft:water")
+                Some("minecraft:water".to_owned())
             );
             place(game, [1, 64, 0], "minecraft:chest");
             let result = game
@@ -5865,7 +5865,7 @@ pub(super) mod fake_action_tests {
             assert_eq!(
                 game.level_block(level, [1, 65, 0])
                     .and_then(mod_api::__private::block_key_id),
-                Some("minecraft:oak_log")
+                Some("minecraft:oak_log".to_owned())
             );
             assert_eq!(
                 game.player_perform_action_scoped(
@@ -6060,7 +6060,7 @@ pub(super) mod fake_action_tests {
                     assert_eq!(
                         game.level_block(level, [1, 64, 0])
                             .and_then(mod_api::__private::block_key_id),
-                        Some("minecraft:air")
+                        Some("minecraft:air".to_owned())
                     );
                     assert_eq!(held(game, 2), Some(ItemStack::new("minecraft:diamond", 1)));
                 });
@@ -6393,7 +6393,7 @@ pub(super) mod fake_action_tests {
             );
             assert_eq!(
                 level_block(game, pos).and_then(mod_api::__private::block_key_id),
-                Some("minecraft:air")
+                Some("minecraft:air".to_owned())
             );
             // Air breaks nothing; bedrock, which no digging breaks (destroy time -1), stays;
             // ten blocks off is out of reach.
@@ -6408,7 +6408,7 @@ pub(super) mod fake_action_tests {
             );
             assert_eq!(
                 level_block(game, [-1, 63, 0]).and_then(mod_api::__private::block_key_id),
-                Some("minecraft:bedrock")
+                Some("minecraft:bedrock".to_owned())
             );
             place(game, [3, 64, 3], "minecraft:stone");
             game.lan.as_mut().unwrap().hub.guests.update_all(|g| {
@@ -6429,7 +6429,7 @@ pub(super) mod fake_action_tests {
             );
             assert_eq!(
                 level_block(game, [1, 63, 0]).and_then(mod_api::__private::block_key_id),
-                Some("minecraft:air")
+                Some("minecraft:air".to_owned())
             );
         });
         // Adventure mode can't break a block (blockActionRestricted), and a sword in creative
@@ -6445,7 +6445,7 @@ pub(super) mod fake_action_tests {
                 );
                 assert_eq!(
                     level_block(game, pos).and_then(mod_api::__private::block_key_id),
-                    Some("minecraft:stone")
+                    Some("minecraft:stone".to_owned())
                 );
             });
         }
@@ -6533,7 +6533,7 @@ pub(super) mod fake_action_tests {
             assert_eq!(
                 game.level_block(level, [1, 64, 0])
                     .and_then(mod_api::__private::block_key_id),
-                Some("minecraft:oak_sign")
+                Some("minecraft:oak_sign".to_owned())
             );
         });
         // Boarding (native_may_board, every boarding path's gate): refused for the fake only.

@@ -25,13 +25,13 @@ fn generated_chunks_survive_restart_substitution_added_regions_and_adoption() {
     let resources = TerrainResources {
         data: None,
         dir: &root.join("worldgen"),
-        registry: assets.registry,
+        registry: assets.registry.clone(),
         biomes: &biomes,
         item_data: &items,
     };
     let make = |layout| {
         VanillaTerrain::for_world_with_settings(
-            resources,
+            resources.clone(),
             &WorldgenOverrides::default(),
             12345,
             "minecraft:normal",
@@ -81,7 +81,7 @@ fn generated_chunks_survive_restart_substitution_added_regions_and_adoption() {
             .all(|biome| biome == "minecraft:ice_spikes")
     );
     let save = super::super::SaveDir::new(world.to_path_buf(), super::super::LevelShape::OVERWORLD);
-    save.save(&[Arc::new(old)], assets.registry, &biomes)
+    save.save(&[Arc::new(old)], &assets.registry, &biomes)
         .unwrap();
     let protos = (1..=2)
         .map(|x| {
@@ -91,7 +91,8 @@ fn generated_chunks_survive_restart_substitution_added_regions_and_adoption() {
             saved
         })
         .collect();
-    save.save_protos(protos, assets.registry, &biomes).unwrap();
+    save.save_protos(protos, assets.registry.clone(), &biomes)
+        .unwrap();
     save.flush().unwrap();
     drop(save);
     drop(terrain);
@@ -136,7 +137,9 @@ fn generated_chunks_survive_restart_substitution_added_regions_and_adoption() {
     let reopened =
         super::super::SaveDir::new(world.to_path_buf(), super::super::LevelShape::OVERWORLD);
     for (x, decorated) in [(1, false), (2, true)] {
-        let saved = reopened.load_proto(x, 0, assets.registry, &biomes).unwrap();
+        let saved = reopened
+            .load_proto(x, 0, &assets.registry, &biomes)
+            .unwrap();
         assert_eq!(saved.decorated, decorated);
         assert!(
             fingerprint(&saved.column)
@@ -166,7 +169,7 @@ fn generated_chunks_survive_restart_substitution_added_regions_and_adoption() {
             }
         }
     }
-    let loaded = reopened.load(0, 0, assets.registry, &biomes).unwrap();
+    let loaded = reopened.load(0, 0, &assets.registry, &biomes).unwrap();
     assert_eq!(fingerprint(&loaded), old_biomes);
     assert_eq!(std::fs::read(&saved_file).unwrap(), before);
 }

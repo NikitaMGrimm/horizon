@@ -1466,12 +1466,12 @@ impl Behaviours {
     }
 
     /// Load from a prepared client resource directory (`.local/horizon-client/<version>`).
-    pub fn load(registry: &BlockRegistry, resources_dir: &Path) -> io::Result<Self> {
+    pub fn load(registry: std::sync::Arc<BlockRegistry>, resources_dir: &Path) -> io::Result<Self> {
         data::load(registry, resources_dir)
     }
     /// Reuse the client's typed gameplay projection while it is borrowed from the JSON bytes.
     pub fn load_with_gameplay<G: GameplayStateSource>(
-        registry: &BlockRegistry,
+        registry: std::sync::Arc<BlockRegistry>,
         resources_dir: &Path,
         behaviour: &serde_json::Value,
         gameplay: &[G],
@@ -1480,7 +1480,7 @@ impl Behaviours {
     }
 
     pub fn load_with_behaviour_json(
-        registry: &BlockRegistry,
+        registry: std::sync::Arc<BlockRegistry>,
         resources_dir: &Path,
         behaviour: &serde_json::Value,
     ) -> io::Result<Self> {

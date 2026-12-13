@@ -213,6 +213,14 @@ pub fn push_sprite(out: &mut String, id: &str) {
     out.push_str("mob_effect/");
     out.push_str(path);
 }
+/// Owned [`namespaced`] for a runtime effect id; a mod's id already is namespaced.
+pub fn namespaced_string(id: &str) -> String {
+    let key = id.strip_prefix("minecraft:").unwrap_or(id);
+    match EFFECTS.iter().find(|e| e.id == key) {
+        Some(_) => format!("minecraft:{key}"),
+        None => id.to_owned(),
+    }
+}
 /// Namespaced effect ids for mob effect storage; a mod's id already is.
 pub fn namespaced(id: &'static str) -> &'static str {
     static IDS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();

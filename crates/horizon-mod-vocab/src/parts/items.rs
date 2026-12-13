@@ -55,8 +55,10 @@ impl crate::TooltipAppender for TooltipAppenderPart {
 }
 
 /// The tooltip appenders the mods registered, in registration order.
-pub fn tooltip_appenders() -> &'static [TooltipAppenderPart] {
-    installed().map_or(&[], |installed| &installed.keys.tooltip_appenders)
+pub fn tooltip_appenders() -> InstalledRef<[TooltipAppenderPart]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.keys.tooltip_appenders)
+    })
 }
 /// What answers an item capability for one item: given where the stack lives, its handler, or
 /// none to leave it to the next provider. A closure is one.
@@ -88,9 +90,9 @@ pub struct ItemKeyError {
 }
 
 impl HookParts {
-    pub(crate) fn item<'k>(
+    pub(crate) fn item<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn ItemPart>] {
         attached(&self.items, id)
     }
@@ -157,7 +159,8 @@ pub fn prepare_equip_parts(
         return Ok(Vec::new());
     };
     let mut leases = Vec::new();
-    for part in table.item(|| crate::content::registry_keys::item_id(stack.item())) {
+    let item_name = crate::content::registry_keys::item_id(stack.item());
+    for part in table.item(|| item_name.as_deref()) {
         if !crate::mod_index_on(part.mod_index) {
             continue;
         }
@@ -239,12 +242,14 @@ impl ItemsCapabilityProviders for InstalledProviders {
         item: crate::ItemKey,
         index: &mut u32,
     ) -> Option<(ItemProviderOf, &'static str, bool)> {
-        let item = crate::content::registry_keys::item_id(item)?;
-        next(&installed()?.keys.item_capabilities, name, item, index)
+        let installed = installed()?;
+        let item_name = crate::content::registry_keys::item_id(item)?;
+        next(&installed.keys.item_capabilities, name, &item_name, index)
     }
 
     fn place_provider(&self, name: &str) -> Option<(Arc<dyn PlaceProvider>, &'static str)> {
-        let part = installed()?.keys.place_providers.get(name)?;
+        let installed = installed()?;
+        let part = installed.keys.place_providers.get(name)?;
         crate::mod_index_on(part.mod_index).then(|| (part.provider.clone(), part.mod_id))
     }
 }

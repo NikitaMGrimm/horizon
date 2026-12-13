@@ -17,7 +17,7 @@ fn a_falling_part_hears_each_airborne_tick_and_not_the_landing() {
         game.world
             .chunks
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         game.world.set(0, 60, 0, stone).unwrap();
         let sand = registry.default_state("minecraft:sand").unwrap();

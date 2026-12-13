@@ -74,7 +74,7 @@ fn tick_blocks(game: &mut Game<'_>, n: u32) {
 fn a_leaf_tilts_under_a_mob_an_item_a_boat_a_minecart_and_a_trident() {
     let mut resources = None;
     let mut game = test_game(&mut resources);
-    let registry = game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let clay = registry.default_state("minecraft:clay").unwrap();
     let leaf = registry.default_state("minecraft:big_dripleaf").unwrap();
     // Six leaves on a clay floor at y 63; the fifth has nothing on it.
@@ -178,7 +178,7 @@ fn a_leaf_tilts_under_a_mob_an_item_a_boat_a_minecart_and_a_trident() {
 fn a_leaf_stays_flat_under_an_entity_that_cannot_tilt_it() {
     let mut resources = None;
     let mut game = test_game(&mut resources);
-    let registry = game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let clay = registry.default_state("minecraft:clay").unwrap();
     let leaf = registry.default_state("minecraft:big_dripleaf").unwrap();
     let xs = [0, 2, 4];

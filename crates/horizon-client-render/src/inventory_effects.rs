@@ -92,7 +92,7 @@ pub fn panels<'a>(
         .into_iter()
         .enumerate()
         .map(|(i, (effect, icon))| {
-            let mut name = translate(&horizon_client_core::potions::description_id(effect.id))
+            let mut name = translate(&horizon_client_core::potions::description_id(&effect.id))
                 .unwrap_or_else(|| effect.id.to_owned());
             if (1..=9).contains(&effect.amplifier) {
                 let level = effect.amplifier + 1;

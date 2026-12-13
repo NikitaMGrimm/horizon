@@ -407,7 +407,7 @@ impl Game<'_> {
         };
         self.load_raids();
         self.load_raid_omen_position();
-        match e.id {
+        match e.id.as_str() {
             "bad_omen" => {
                 if self.difficulty_id() != 0
                     && sections_to_village(&self.village_centers(), section(pos)) <= 1
@@ -1570,7 +1570,7 @@ impl Game<'_> {
                 m,
                 uuid,
                 self.persist.raw.get(&m.id),
-                Some(self.pack.assets.registry),
+                Some(&self.pack.assets.registry),
                 |other| self.persist.uuid_of(other),
             );
             Ok(json!({"uuid":uuid,"type":m.kind.id,"health":m.health,

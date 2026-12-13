@@ -138,7 +138,7 @@ fn a_lingering_potion_of_custom_effects_makes_its_cloud() {
         "a cloud for custom-only contents"
     );
     let cloud = game.breath_clouds[0].potion.as_ref().unwrap();
-    assert_eq!(cloud.effects, vec![("poison", 900, 0)]);
+    assert_eq!(cloud.effects, vec![("poison".to_owned(), 900, 0)]);
     assert_eq!(cloud.settings.duration_scale, 1.0);
     let particle = cloud.particle();
     assert_eq!(particle.ty, ParticleType::EntityEffect);
@@ -382,7 +382,11 @@ fn a_lingering_cloud_skips_a_player_no_effect_can_affect() {
         "the mob is dosed"
     );
     let victims = &game.breath_clouds[0].potion.as_ref().unwrap().victims;
-    assert_eq!(victims.len(), 1, "only one victim takes a reapplication slot");
+    assert_eq!(
+        victims.len(),
+        1,
+        "only one victim takes a reapplication slot"
+    );
     assert!(
         matches!(victims[0].0, Victim::Mob(9001)),
         "the mob is the victim, not the denied player"

@@ -346,10 +346,10 @@ impl VillagerLevel for Game<'_> {
             at.z.floor() as i32,
         ];
         let facts = self.res.facts();
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let mut level = crate::health::DamageLevel::of(
             &mut self.world,
-            registry,
+            &registry,
             None,
             None,
             &crate::health::DamageHooks::NONE,
@@ -362,7 +362,8 @@ impl VillagerLevel for Game<'_> {
                 for z in -1..=1 {
                     let p = [center[0] + x, center[1] + y, center[2] + z];
                     let state = level.block(p);
-                    if villager::crop_at(facts, state) && !villager::ripe_at(facts, registry, state)
+                    if villager::crop_at(facts, state)
+                        && !villager::ripe_at(facts, &registry, state)
                     {
                         valids.push(p);
                     }

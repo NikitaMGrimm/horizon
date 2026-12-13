@@ -146,7 +146,7 @@ mod tests {
         crate::game::api_values::install_parts(&mods).unwrap();
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let transforms = game.state_transforms().unwrap();
                 // A server resolves its parts against its tags and publishes them.
                 game.options.dedicated = Some(Vec::new());
@@ -168,7 +168,7 @@ mod tests {
                 // then a clockwise quarter turn makes it west.
                 let place = |name: &str| {
                     let mirrored =
-                        transforms.mirror(facing(registry, name, "north"), Mirror::LeftRight);
+                        transforms.mirror(facing(&registry, name, "north"), Mirror::LeftRight);
                     let table = transforms.rotate(mirrored, Rotation::Clockwise90);
                     (
                         rotate(mirrored, [4, 64, 2], Rotation::Clockwise90, table),
@@ -176,25 +176,25 @@ mod tests {
                     )
                 };
                 let (blast, table) = place("minecraft:blast_furnace");
-                assert_eq!(blast, facing(registry, "minecraft:blast_furnace", "west"));
+                assert_eq!(blast, facing(&registry, "minecraft:blast_furnace", "west"));
                 assert_eq!(blast, table);
                 let (furnace, _) = place("minecraft:furnace");
-                assert_eq!(furnace, facing(registry, "minecraft:furnace", "north"));
+                assert_eq!(furnace, facing(&registry, "minecraft:furnace", "north"));
                 let asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let south = index
-                    .to_api(facing(registry, "minecraft:furnace", "south"))
+                    .to_api(facing(&registry, "minecraft:furnace", "south"))
                     .unwrap();
                 assert_eq!(asked, [south]);
                 // A state of another block, and a panicking part, keep the game's state.
                 let (smoker, table) = place("minecraft:smoker");
                 assert_eq!(
                     (smoker, table),
-                    (table, facing(registry, "minecraft:smoker", "west"))
+                    (table, facing(&registry, "minecraft:smoker", "west"))
                 );
                 let (lectern, table) = place("minecraft:lectern");
                 assert_eq!(
                     (lectern, table),
-                    (table, facing(registry, "minecraft:lectern", "west"))
+                    (table, facing(&registry, "minecraft:lectern", "west"))
                 );
             });
         });

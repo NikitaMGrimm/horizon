@@ -22,8 +22,10 @@ impl BiomeRegionDeclaration {
 
 /// The biome regions mods declared, sorted by declaring mod id, then region id: the same mods
 /// give the same list whatever order they load in.
-pub fn biome_region_declarations() -> &'static [BiomeRegionDeclaration] {
-    installed().map_or(&[], |installed| &installed.biome_regions)
+pub fn biome_region_declarations() -> InstalledRef<[BiomeRegionDeclaration]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.biome_regions)
+    })
 }
 
 /// Registrar operations for biome regions.

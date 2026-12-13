@@ -176,7 +176,7 @@ fn declared_growing_plant_pairs_survive_and_pop_in_both_directions() {
                 .join("../../.local/horizon-client")
                 .join(horizon_core::VANILLA_VERSION)
         });
-    let mut b = Behaviours::load(&f.registry, &root).expect("behaviours");
+    let mut b = Behaviours::load(f.registry.clone(), &root).expect("behaviours");
     let id = |name: &str| b.block(f.registry.default_state(name).expect(name));
     let stone = f.registry.default_state("minecraft:stone").unwrap();
     let air = b.air();

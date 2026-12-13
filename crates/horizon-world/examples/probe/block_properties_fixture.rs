@@ -35,8 +35,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let collisions = CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let collisions =
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?;
     let data = read("block-properties.nbt")?;
     let properties = BlockPropertiesRegistry::from_nbt(&data, &collisions)?;
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);

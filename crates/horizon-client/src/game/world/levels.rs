@@ -2515,7 +2515,7 @@ mod tests {
         );
         let save = SaveDir::new(dimension_dir(&world, Dim::Nether.id()), LevelShape::NETHER);
         let read_back = save
-            .load(0, 0, game.pack.assets.registry, world_biomes!(game))
+            .load(0, 0, &game.pack.assets.registry, world_biomes!(game))
             .expect("the closed level's chunk is not in the region file");
         assert_eq!(
             read_back.block(1, 70, 2),
@@ -2601,7 +2601,7 @@ mod tests {
         game.close_parked_level(Dim::Nether).unwrap();
         let save = SaveDir::new(dimension_dir(&world, Dim::Nether.id()), LevelShape::NETHER);
         let read_back = save
-            .load(0, 0, game.pack.assets.registry, world_biomes!(game))
+            .load(0, 0, &game.pack.assets.registry, world_biomes!(game))
             .expect("the closed level's chunk is not in the region file");
         assert_eq!(
             read_back.block(1, 70, 2),
@@ -2690,7 +2690,7 @@ mod tests {
         game.close_parked_level(Dim::Nether).unwrap();
         let save = SaveDir::new(dimension_dir(&world, Dim::Nether.id()), LevelShape::NETHER);
         let read_back = save
-            .load(0, 0, game.pack.assets.registry, world_biomes!(game))
+            .load(0, 0, &game.pack.assets.registry, world_biomes!(game))
             .expect("the closed level's chunk is not in the region file");
         assert_eq!(
             read_back.block(1, 70, 2),
@@ -2963,7 +2963,12 @@ mod tests {
         let _ = save
             .tables
             .get_or_init(|| Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets)));
-        save.load(key.0, key.1, game.pack.assets.registry, world_biomes!(game))
+        save.load(
+            key.0,
+            key.1,
+            &game.pack.assets.registry,
+            world_biomes!(game),
+        )
     }
 
     /// The block ticks a saved chunk holds, with the delays it was written with.

@@ -89,7 +89,7 @@ mod tests {
     #[ignore = "daily"]
     fn block_state_reads_answer_vanillas_facts_through_the_host() {
         with_guests(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| -> BlockState {
                 registry
                     .default_state(name)
@@ -201,7 +201,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             game.world
                 .set(5, 64, 5, registry.default_state("minecraft:stone").unwrap())
                 .unwrap();

@@ -1646,7 +1646,6 @@ impl Drop for Finished {
     }
 }
 
-
 /// `BanIpCommands.banIp`'s `commands.banip.info`: the count of affected players and
 /// `EntitySelector.joinNames` of them (their `Player.getDisplayName`, a gray ", " between
 /// them). None when no one is affected, as vanilla sends no line then.
@@ -2195,10 +2194,14 @@ impl Game<'_> {
             .and_then(|v| v.trim().parse::<i32>().ok())
             .unwrap_or(0)
             .max(0);
-        let (registry, biomes) = (self.pack.assets.registry, self.res.biomes().clone());
+        let (registry, biomes) = (self.pack.assets.registry.clone(), self.res.biomes().clone());
         if let Some(host) = self.lan.as_mut() {
             if far > host.hub.config.view_distance {
-                host.hub.far = Some(horizon_client::lan::far::Far::new(far, registry, biomes));
+                host.hub.far = Some(horizon_client::lan::far::Far::new(
+                    far,
+                    registry.clone(),
+                    biomes,
+                ));
                 log(
                     "INFO",
                     &format!("Sending saved chunks up to {far} chunks away (max_view_distance)"),

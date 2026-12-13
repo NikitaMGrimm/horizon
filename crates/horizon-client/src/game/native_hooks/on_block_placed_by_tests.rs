@@ -87,7 +87,7 @@ impl ItemPart for Probe {
             "minecraft:red_bed" => {
                 assert_eq!(
                     event.state.property(&host.block_states(), "part").unwrap(),
-                    Some("foot")
+                    Some("foot".to_owned())
                 );
                 let [x, y, z] = event.pos;
                 let head = level
@@ -96,7 +96,7 @@ impl ItemPart for Probe {
                 assert_eq!(head.block(), event.state.block());
                 assert_eq!(
                     head.property(&host.block_states(), "part").unwrap(),
-                    Some("head")
+                    Some("head".to_owned())
                 );
             }
             "minecraft:shulker_box" => {
@@ -106,7 +106,7 @@ impl ItemPart for Probe {
                         .state
                         .property(&host.block_states(), "facing")
                         .unwrap(),
-                    Some("north")
+                    Some("north".to_owned())
                 );
                 let entity = host
                     .block_entity(level, event.pos)

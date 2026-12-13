@@ -344,7 +344,7 @@ impl Game<'_> {
                         self.saved_refuses_damage(orb_id, "minecraft:lava", false),
                         self.saved_refuses_damage(orb_id, "minecraft:on_fire", false),
                     ];
-                    let registry = self.pack.assets.registry;
+                    let registry = self.pack.assets.registry.clone();
                     let tags = world_items!(self);
                     let block_registries = &self.pack.block_registries;
                     let hooks = &self.damage_hooks;
@@ -388,7 +388,7 @@ impl Game<'_> {
                                 };
                                 horizon_client::health::DamageLevel::of(
                                     world,
-                                    registry,
+                                    &registry,
                                     Some(tags),
                                     Some(block_registries),
                                     hooks,

@@ -159,17 +159,143 @@ pub(crate) struct TagParts {
 mod registration_state;
 pub(crate) use registration_state::Installed;
 
-pub(crate) fn requested_keys() -> &'static horizon_mod_runtime::registry_keys::Requests {
+/// A reference to one field of the installed Parts state: the process-wide
+/// install's field, a test install's field kept alive by its owning handle, or
+/// an owned value (a search result). Dereferences to the field, so callers read
+/// it transiently and keep the handle while they hold the borrow.
+// hidden: the game's installed-parts lookups return it; not part of the mod surface
+#[doc(hidden)]
+// exhaustive: its field is private, so callers cannot build or destructure it
+// no wire: process-local handle to an install's field; never serialized.
+pub struct InstalledRef<T: ?Sized + 'static>(InstalledRefInner<T>);
+
+enum InstalledRefInner<T: ?Sized + 'static> {
+    Static(&'static T),
+    Test(Arc<Installed>, fn(&Installed) -> &T),
+    Owned(Arc<T>),
+}
+
+impl<T: ?Sized + 'static> InstalledRef<T> {
+    /// The process-wide installation's field.
+    pub(crate) fn static_ref(field: &'static T) -> Self {
+        Self(InstalledRefInner::Static(field))
+    }
+
+    /// A test installation's field, with the field accessor.
+    pub(crate) fn test_ref(installed: Arc<Installed>, field: fn(&Installed) -> &T) -> Self {
+        Self(InstalledRefInner::Test(installed, field))
+    }
+
+    /// An owned field value.
+    pub(crate) fn owned(field: Arc<T>) -> Self {
+        Self(InstalledRefInner::Owned(field))
+    }
+}
+
+impl<T: ?Sized + 'static> Clone for InstalledRef<T> {
+    fn clone(&self) -> Self {
+        match &self.0 {
+            InstalledRefInner::Static(field) => Self::static_ref(field),
+            InstalledRefInner::Test(installed, field) => Self::test_ref(installed.clone(), *field),
+            InstalledRefInner::Owned(field) => Self::owned(field.clone()),
+        }
+    }
+}
+
+impl<T: ?Sized + 'static + std::fmt::Debug> std::fmt::Debug for InstalledRef<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, formatter)
+    }
+}
+
+impl<T: ?Sized + 'static> std::ops::Deref for InstalledRef<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match &self.0 {
+            InstalledRefInner::Static(field) => field,
+            InstalledRefInner::Test(installed, field) => field(installed),
+            InstalledRefInner::Owned(field) => field,
+        }
+    }
+}
+
+/// The installed Parts state one thread reads: the process-wide install, or
+/// this thread's owning test install. Cloning a test handle keeps its table
+/// alive; dropping the last handle frees it.
+pub(crate) enum InstalledHandle {
+    Static(&'static Installed),
+    Test(Arc<Installed>),
+}
+
+impl Clone for InstalledHandle {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Static(installed) => Self::Static(installed),
+            Self::Test(installed) => Self::Test(installed.clone()),
+        }
+    }
+}
+
+impl std::ops::Deref for InstalledHandle {
+    type Target = Installed;
+    fn deref(&self) -> &Installed {
+        match self {
+            Self::Static(installed) => installed,
+            Self::Test(installed) => installed,
+        }
+    }
+}
+
+impl InstalledHandle {
+    /// A reference to one field of this install (see [`InstalledRef`]).
+    pub(crate) fn ref_of<T: ?Sized>(self, field: fn(&Installed) -> &T) -> InstalledRef<T> {
+        match self {
+            Self::Static(installed) => InstalledRef::static_ref(field(installed)),
+            Self::Test(installed) => InstalledRef::test_ref(installed, field),
+        }
+    }
+
+    /// The owning test install, or none for the process-wide install.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn into_test_arc(self) -> Option<Arc<Installed>> {
+        match self {
+            Self::Static(_) => None,
+            Self::Test(installed) => Some(installed),
+        }
+    }
+}
+
+/// The next Parts epoch: monotonic, so interning identities are never recycled
+/// after an install is freed.
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_parts_epoch() -> u64 {
+    NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn requested_keys() -> InstalledRef<horizon_mod_runtime::registry_keys::Requests> {
     static EMPTY: LazyLock<horizon_mod_runtime::registry_keys::Requests> =
         LazyLock::new(Default::default);
-    installed().map_or(&EMPTY, |installed| &installed.registry_keys)
+    installed().map_or(InstalledRef::static_ref(&EMPTY), |handle| {
+        handle.ref_of(|installed| &installed.registry_keys)
+    })
 }
 
 pub(crate) static INSTALLED: OnceLock<Installed> = OnceLock::new();
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// Tests install their own parts per thread, as they do their mods (`TEST_MODS`).
-    pub(crate) static TEST_PARTS: Cell<Option<&'static Installed>> = const { Cell::new(None) };
+    /// The previous install is freed when a scope restores or replaces it and no
+    /// handle from it is outstanding.
+    pub(crate) static TEST_PARTS: RefCell<Option<Arc<Installed>>> = const { RefCell::new(None) };
+}
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn test_installed() -> Option<Arc<Installed>> {
+    TEST_PARTS.with_borrow(|parts| parts.clone())
+}
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn replace_test_installed(installed: Option<Arc<Installed>>) -> Option<Arc<Installed>> {
+    TEST_PARTS.with_borrow_mut(|parts| std::mem::replace(parts, installed))
 }
 #[cfg(test)]
 thread_local! {
@@ -190,12 +316,12 @@ thread_local! {
     }) };
 }
 
-pub(crate) fn installed() -> Option<&'static Installed> {
+pub(crate) fn installed() -> Option<InstalledHandle> {
     #[cfg(any(test, feature = "testing"))]
-    if let Some(installed) = TEST_PARTS.get() {
-        return Some(installed);
+    if let Some(installed) = test_installed() {
+        return Some(InstalledHandle::Test(installed));
     }
-    INSTALLED.get()
+    INSTALLED.get().map(InstalledHandle::Static)
 }
 
 /// Whether any installed part subscribes to a scoped hook.
@@ -219,6 +345,21 @@ pub enum PartsRef {
     Game(Rc<Parts>),
     /// The table the server published for its world generation, as this thread holds it.
     Worldgen(Arc<Parts>),
+    /// This thread's test install's key table, kept alive by its owning handle.
+    Installed(InstalledParts),
+}
+
+/// A test install owning its key Parts table (see [`PartsRef::Installed`]).
+// hidden: reached only through `PartsRef::Installed`; not part of the mod surface
+#[doc(hidden)]
+// exhaustive: wraps the runtime-owned install and exposes no fields.
+// no wire: process-local owning handle to a Parts install; never serialized.
+pub struct InstalledParts(Arc<Installed>);
+
+impl InstalledParts {
+    pub(crate) fn new(installed: Arc<Installed>) -> Self {
+        Self(installed)
+    }
 }
 
 impl std::ops::Deref for PartsRef {
@@ -228,6 +369,7 @@ impl std::ops::Deref for PartsRef {
             Self::Shared(parts) => parts,
             Self::Game(parts) => parts,
             Self::Worldgen(parts) => parts,
+            Self::Installed(installed) => &installed.0.keys,
         }
     }
 }
@@ -368,7 +510,10 @@ pub(crate) fn try_parts(
                 .to_owned(),
         });
     }
-    Ok(PartsRef::Shared(&installed.keys))
+    Ok(match installed {
+        InstalledHandle::Static(installed) => PartsRef::Shared(&installed.keys),
+        InstalledHandle::Test(installed) => PartsRef::Installed(InstalledParts::new(installed)),
+    })
 }
 
 /// Enter a worldless game context, discarding the previous world's table.
@@ -596,14 +741,15 @@ pub(crate) fn next_provider<P: Clone>(
     None
 }
 
-pub(crate) fn attached<'a, 'k, P: ?Sized>(
-    table: &'a HashMap<Box<str>, Vec<Attached<P>>>,
-    id: impl FnOnce() -> Option<&'k str>,
-) -> &'a [Attached<P>] {
+pub(crate) fn attached<P: ?Sized, S: AsRef<str>>(
+    table: &HashMap<Box<str>, Vec<Attached<P>>>,
+    id: impl FnOnce() -> Option<S>,
+) -> &[Attached<P>] {
     if table.is_empty() {
         return &[];
     }
-    id().and_then(|id| table.get(id)).map_or(&[], Vec::as_slice)
+    id().and_then(|id| table.get(id.as_ref()))
+        .map_or(&[], Vec::as_slice)
 }
 
 #[cfg(test)]

@@ -391,7 +391,7 @@ impl Game<'_> {
             Target::Trident(id) => {
                 let uuid = self.uuid_for(id);
                 let t = self.tridents.iter().find(|t| t.id == id)?;
-                t.to_nbt(uuid, self.pack.assets.registry, self.persist.raw.get(&id))
+                t.to_nbt(uuid, &self.pack.assets.registry, self.persist.raw.get(&id))
             }
             Target::Spawner(id) => {
                 let s = self.ominous_spawners.iter().find(|s| s.id == id)?;
@@ -495,7 +495,7 @@ impl Game<'_> {
                     &tag,
                     self.res.mob_types(),
                     id,
-                    Some(self.pack.assets.registry),
+                    Some(&self.pack.assets.registry),
                 )
                 .ok_or_else(stale)?;
                 new.clean_saved_stacks(&tag, &self.items().component_defaults);
@@ -773,7 +773,7 @@ impl Game<'_> {
                 let uuid = self.uuid_for(id);
                 let block_state = tag
                     .get("block_state")
-                    .and_then(|v| entity_nbt::state_from_nbt(self.pack.assets.registry, v));
+                    .and_then(|v| entity_nbt::state_from_nbt(&self.pack.assets.registry, v));
                 let tnt = self
                     .tnts
                     .iter_mut()
@@ -829,7 +829,7 @@ impl Game<'_> {
                     .iter_mut()
                     .find(|trident| trident.id == id)
                     .ok_or_else(stale)?;
-                trident.load_nbt(loaded, &tag, self.pack.assets.registry);
+                trident.load_nbt(loaded, &tag, &self.pack.assets.registry);
                 trident.read_loyalty(&world_stations!(self).enchantments, &mut self.world.random);
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
@@ -2186,8 +2186,8 @@ mod loot_table_tests {
     fn saved_and_reloaded(game: &Game<'_>, pos: (i32, i32, i32)) -> (Tag, Vec<Option<ItemStack>>) {
         let live = game.world.chunks.get(&(0, 0)).unwrap().clone();
         let chunk = game.with_entities([&live]).remove(0);
-        let registry = game.pack.assets.registry;
-        let encoded = save::encode(&chunk, registry, game.res.biomes());
+        let registry = game.pack.assets.registry.clone();
+        let encoded = save::encode(&chunk, &registry, game.res.biomes());
         let Some(Tag::List(list)) = encoded.tag.get("block_entities") else {
             panic!("no block entities");
         };
@@ -2196,7 +2196,7 @@ mod loot_table_tests {
             .find(|t| save::number(t.get("x")) == Some(i64::from(pos.0)))
             .unwrap()
             .clone();
-        let reloaded = save::decode(&encoded, registry, game.res.biomes()).unwrap();
+        let reloaded = save::decode(&encoded, &registry, game.res.biomes()).unwrap();
         let (_, BlockEntity::Chest(slots)) = reloaded
             .block_entities
             .iter()

@@ -30,8 +30,8 @@ use {
     },
 };
 struct World<'a, W> {
-    support: &'a BlockSupportRegistry<'a>,
-    survival: &'a BlockSurvivalRegistry<'a>,
+    support: &'a BlockSupportRegistry,
+    survival: &'a BlockSurvivalRegistry,
     out: &'a mut W,
     fallback: BlockStateId,
     biome: BiomeId,
@@ -213,10 +213,10 @@ impl<W: Write> PlacementContext for World<'_, W> {
 }
 fn fixture(
     f: &Value,
-    bindings: &StateProviderBindings<'_>,
+    bindings: &StateProviderBindings,
     catalog: &StateProviderCatalog,
     tags: &BTreeMap<String, BTreeSet<BlockStateId>>,
-    support: (&BlockSupportRegistry<'_>, &BlockSurvivalRegistry<'_>),
+    support: (&BlockSupportRegistry, &BlockSurvivalRegistry),
     mut random: impl RandomSource,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -295,11 +295,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).expect("private fixture directory");
     let dir = Path::new(&arg);
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         ("states", tag(&facts["states"])),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let integers = facts["integers"]
         .as_array()
         .unwrap()
@@ -362,8 +362,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?
     .0
     .tag;
-    let collision =
-        horizon_world::collision::CachedCollisionRegistry::from_nbt(&collision_tag, &registry)?;
+    let collision = horizon_world::collision::CachedCollisionRegistry::from_nbt(
+        &collision_tag,
+        registry.clone(),
+    )?;
     let properties_tag = horizon_core::nbt::read_named(
         &fs::read(dir.join("block-properties.nbt"))?,
         horizon_core::nbt::Limits::default(),
@@ -380,7 +382,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?
     .0
     .tag;
-    let support = Arc::new(BlockSupportRegistry::from_nbt(&support_tag, &registry)?);
+    let support = Arc::new(BlockSupportRegistry::from_nbt(
+        &support_tag,
+        registry.clone(),
+    )?);
     let survival_definitions: BTreeMap<String, String> =
         serde_json::from_str(&fs::read_to_string(dir.join("survival-rules.json"))?)?;
     let survival_definitions = survival_definitions
@@ -454,7 +459,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         fence_gates: serde_json::from_value(extra["fence_gates"].clone())?,
     };
     let survival = BlockSurvivalRegistry::new(
-        &registry,
+        registry.clone(),
         &properties,
         Arc::clone(&support),
         collision,
@@ -465,7 +470,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         // and the ground question changes nothing here.
         BTreeSet::new(),
     )?;
-    let bindings = StateProviderBindings::new(&registry, integers, &built.tags)?
+    let bindings = StateProviderBindings::new(registry.clone(), integers, &built.tags)?
         .with_block_properties(&properties)?
         .with_fluid_tags(&fluid_tags.tags)?
         .with_biomes(biomes);

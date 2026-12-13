@@ -306,7 +306,8 @@ mod tests {
             return;
         }
         let registry = data::load_registry(&root).unwrap();
-        let facts = BlockFacts::load(&root, &registry).unwrap();
+        let registry = std::sync::Arc::new(registry);
+        let facts = BlockFacts::load(&root, registry.clone()).unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let mut world = World::new(facts.air, 0);
         world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -382,7 +383,8 @@ mod tests {
             return;
         }
         let registry = data::load_registry(&root).unwrap();
-        let facts = BlockFacts::load(&root, &registry).unwrap();
+        let registry = std::sync::Arc::new(registry);
+        let facts = BlockFacts::load(&root, registry.clone()).unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let mut world = World::new(facts.air, 0);
         world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));

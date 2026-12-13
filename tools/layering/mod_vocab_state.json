@@ -115,9 +115,9 @@
     "reason": "Immutable empty lookup result before installation."
   },
   "parts/shared.rs::TEST_PARTS": {
-    "type": "Cell<Option<&'staticInstalled>>",
+    "type": "RefCell<Option<Arc<Installed>>>",
     "category": "Parts lookup table",
-    "reason": "Per-thread installed lookup inventory for isolated engine tests."
+    "reason": "Per-thread installed lookup inventory for isolated engine tests; replaced installs are freed."
   },
   "parts/shared.rs::WORLDGEN_PARTS": {
     "type": "RwLock<(u64,Option<Arc<Parts>>)>",

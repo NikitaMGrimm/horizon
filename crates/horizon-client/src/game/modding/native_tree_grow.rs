@@ -156,7 +156,7 @@ mod tests {
 
     /// Publish `parts` resolved against `tags` with `registry`'s index, and an empty worldgen
     /// context.
-    fn publish(registry: &'static BlockRegistry, tags: &[(&str, &[&str])]) {
+    fn publish(registry: &Arc<BlockRegistry>, tags: &[(&str, &[&str])]) {
         let tags = tags
             .iter()
             .map(|(tag, members)| {
@@ -176,7 +176,7 @@ mod tests {
         native_worldgen_parts::publish(
             parts.as_ref(),
             &block_state::current().unwrap(),
-            registry,
+            registry.clone(),
             Arc::default(),
         );
         let root = std::env::temp_dir().join("horizon-tree-grow-no-settings");
@@ -195,11 +195,9 @@ mod tests {
         let mut trunk = Trunk::default();
         let answer = mod_platform::testing::with_mods(mods.clone(), || {
             crate::game::api_values::install_parts(&mods).unwrap();
-            let registry: &'static BlockRegistry = Box::leak(Box::new(
-                BlockRegistry::from_facts_json(FACTS.as_bytes()).unwrap(),
-            ));
-            resolve_block_definitions(registry).unwrap();
-            publish(registry, &[]);
+            let registry = Arc::new(BlockRegistry::from_facts_json(FACTS.as_bytes()).unwrap());
+            resolve_block_definitions(&registry).unwrap();
+            publish(&registry, &[]);
             mod_api::__private::worldgen_feature(|| on_tree_grow(&mut trunk, [0, 63, 0]))
         });
         assert_eq!(answer, Some(Some(COARSE_DIRT)));
@@ -259,21 +257,19 @@ mod tests {
         let mods: Mods = vec![ModEntry::new("soils", Box::new(KeyAndTag))].into();
         mod_platform::testing::with_mods(mods.clone(), || {
             crate::game::api_values::install_parts(&mods).unwrap();
-            let registry: &'static BlockRegistry = Box::leak(Box::new(
-                BlockRegistry::from_facts_json(FACTS.as_bytes()).unwrap(),
-            ));
-            resolve_block_definitions(registry).unwrap();
+            let registry = Arc::new(BlockRegistry::from_facts_json(FACTS.as_bytes()).unwrap());
+            resolve_block_definitions(&registry).unwrap();
             let grow = || {
                 let mut trunk = Trunk::default();
                 assert_eq!(on_tree_grow(&mut trunk, [0, 63, 0]), None);
                 assert_eq!(trunk.draws, 0);
             };
-            publish(registry, &[("minecraft:dirt", &["minecraft:grass_block"])]);
+            publish(&registry, &[("minecraft:dirt", &["minecraft:grass_block"])]);
             grow();
             assert_eq!(heard(), ["key", "tag"]);
             mod_api::__private::worldgen_feature(|| {
                 // A `/reload` drops grass from the tag while the feature runs.
-                publish(registry, &[("minecraft:dirt", &[])]);
+                publish(&registry, &[("minecraft:dirt", &[])]);
                 grow();
                 assert_eq!(heard(), ["key", "tag"]);
             });

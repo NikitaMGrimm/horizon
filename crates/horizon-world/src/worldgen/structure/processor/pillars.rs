@@ -71,7 +71,7 @@ pub struct Blocks {
     liquid_blocks: BTreeSet<BlockStateId>,
 }
 impl Blocks {
-    fn decode(bindings: &FeatureBlockBindings<'_>) -> Result<Self, DecodeError> {
+    fn decode(bindings: &FeatureBlockBindings) -> Result<Self, DecodeError> {
         let block_set = |names: &[&str]| -> BTreeSet<BlockStateId> {
             names
                 .iter()
@@ -195,7 +195,7 @@ fn add(pos: [i32; 3], d: Direction) -> [i32; 3] {
 fn nested(
     v: Option<&Value>,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
 ) -> Result<Option<ProcessorList>, DecodeError> {
     match v {
         None => Ok(None),
@@ -299,7 +299,7 @@ impl Pillar {
     pub(super) fn decode(
         v: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
         state: impl Fn(&Value) -> Result<BlockStateId, DecodeError>,
     ) -> Result<Self, DecodeError> {
         let triggers = v["pillar_trigger_and_replacements"]
@@ -400,7 +400,7 @@ impl BottomPillar {
     pub(super) fn decode(
         v: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         Ok(Self {
             list: nested(v.get("pillar_processor_list"), resources, bindings)?,
@@ -479,7 +479,7 @@ impl CloseOffFluidSources {
     pub(super) fn decode(
         v: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         let replacements = weighted_blocks(v, resources)?;
         Ok(Self {
@@ -538,7 +538,7 @@ impl CloseOffAirSources {
     pub(super) fn decode(
         v: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         Ok(Self {
             replacements: weighted_blocks(v, resources)?,
@@ -694,7 +694,7 @@ pub struct YungPillar {
 impl YungPillar {
     pub(super) fn decode(
         v: &Value,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
         state: impl Fn(&Value) -> Result<BlockStateId, DecodeError>,
     ) -> Result<Self, DecodeError> {
         let target = state(&v["target_block"])?;
@@ -761,7 +761,7 @@ impl StairPillar {
     pub(super) fn decode(
         v: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         let id = |v: &Value| -> Result<String, DecodeError> {
             let name = v.as_str().ok_or(DecodeError::Field("stair_pillar block"))?;
@@ -791,7 +791,7 @@ impl StairPillar {
         from: &crate::chunk::BlockProperties,
         facing: Option<&str>,
     ) -> Option<BlockStateId> {
-        let registry = resources.registry;
+        let registry = &resources.registry;
         let mut state = registry.state(registry.default_state(block)?)?.clone();
         for key in ["facing", "half", "shape"] {
             let value = match (key, facing) {

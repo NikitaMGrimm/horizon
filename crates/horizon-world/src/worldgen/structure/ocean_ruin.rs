@@ -60,7 +60,7 @@ pub struct OceanRuinConfig {
 }
 pub(super) fn processors(
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     integrity: f32,
     warm: bool,
 ) -> std::result::Result<Arc<ProcessorList>, DecodeError> {
@@ -96,7 +96,7 @@ pub(super) fn processors(
 #[allow(clippy::too_many_arguments)]
 fn piece(
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     name: &str,
     position: [i32; 3],
     rotation: Rotation,
@@ -127,7 +127,7 @@ fn piece(
 fn add_piece(
     out: &mut Vec<TemplatePiece>,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     position: [i32; 3],
     rotation: Rotation,
     random: &mut impl RandomSource,
@@ -177,7 +177,7 @@ fn add_piece(
 /// OceanRuinPieces.addPieces.
 pub fn pieces(
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     position: [i32; 3],
     rotation: Rotation,
     random: &mut impl RandomSource,
@@ -388,7 +388,7 @@ mod tests {
 
     /// Air, the water and the floor the piece is placed in, and the structure
     /// block that carries the piece's markers.
-    fn registry() -> &'static BlockRegistry {
+    fn registry() -> std::sync::Arc<BlockRegistry> {
         let rows: Vec<serde_json::Value> = [
             "minecraft:air",
             "minecraft:cave_air",
@@ -417,22 +417,22 @@ mod tests {
         .collect();
         let facts = serde_json::json!({"states": rows, "defaults": defaults});
         let registry = BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap();
-        Box::leak(Box::new(registry))
+        std::sync::Arc::new(registry)
     }
 
     /// The piece world: a solid seabed at `height` everywhere, a sea level, and
     /// every `set` recorded in call order.
     struct World {
-        registry: &'static BlockRegistry,
+        registry: std::sync::Arc<BlockRegistry>,
         floor: BlockStateId,
         height: i32,
         sea: i32,
         sets: Vec<([i32; 3], BlockStateId, i32)>,
     }
     impl World {
-        fn new(registry: &'static BlockRegistry, sea: i32) -> Self {
+        fn new(registry: std::sync::Arc<BlockRegistry>, sea: i32) -> Self {
             Self {
-                registry,
+                registry: registry.clone(),
                 floor: registry.default_state("minecraft:sandstone").unwrap(),
                 height: 77,
                 sea,
@@ -566,13 +566,13 @@ mod tests {
     fn drowned_block(sea: i32) -> String {
         let registry = registry();
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             StateTransforms::default(),
             Path::new("/nonexistent"),
             BTreeMap::new(),
             &BTreeMap::new(),
         );
-        let piece = piece(registry);
+        let piece = piece(&registry);
         let mut world = World::new(registry, sea);
         let mut blocks = Blocks;
         let mut random = LegacyRandom::new(0);

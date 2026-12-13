@@ -1,6 +1,6 @@
 //! Complete registry-bound interaction shapes for ray-face overrides.
 use horizon_core::geometry::VoxelShape;
-use std::io;
+use std::{io, sync::Arc};
 use {
     crate::{
         collision::CachedCollisionRegistry,
@@ -11,15 +11,15 @@ use {
 };
 /// The pinned implementation audit establishes that every interaction shape is
 /// static per state. The import retains native alias/canonical shape identity.
-pub struct InteractionShapes<'r> {
-    shapes: CachedCollisionRegistry<'r>,
+pub struct InteractionShapes {
+    shapes: CachedCollisionRegistry,
 }
-impl<'r> InteractionShapes<'r> {
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+impl InteractionShapes {
+    pub fn from_nbt(tag: &Tag, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         if tag.get("kind") != Some(&Tag::String("interaction".into())) {
             return Err(invalid("not an interaction shape table"));
         }
-        let shapes = CachedCollisionRegistry::from_nbt(tag, registry)?;
+        let shapes = CachedCollisionRegistry::from_nbt(tag, registry.clone())?;
         if !shapes.has_canonical_identities() || shapes.cached_state_count() != registry.len() {
             return Err(invalid(
                 "interaction shape table must bind every state with canonical identities",
@@ -27,7 +27,7 @@ impl<'r> InteractionShapes<'r> {
         }
         Ok(Self { shapes })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
+    pub fn registry(&self) -> &BlockRegistry {
         self.shapes.registry()
     }
     pub fn shape(&self, state: BlockStateId) -> io::Result<&VoxelShape> {

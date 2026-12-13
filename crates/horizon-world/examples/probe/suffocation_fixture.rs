@@ -70,10 +70,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
     let cached = Arc::new(CachedCollisionRegistry::from_nbt(
         &read("cached-collision.nbt")?,
-        &registry,
+        registry.clone(),
     )?);
     let collisions = Arc::new(BlockCollisionRegistry::new(cached)?);
     let definitions: BTreeMap<String, String> =

@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut subphases = None;
     let (facts, behaviours) = if mode == "baseline" {
         (
-            BlockFacts::load(root, assets.registry)?,
+            BlockFacts::load(root, assets.registry.clone())?,
             Behaviours::load(assets.registry, root)?,
         )
     } else if mode == "pr607" {
@@ -49,10 +49,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let parse_ms = parse_started.elapsed().as_secs_f64() * 1000.0;
         let facts_started = Instant::now();
         let (facts, gameplay) =
-            BlockFacts::load_with_projection(root, assets.registry, &json, true)?;
+            BlockFacts::load_with_projection(root, assets.registry.clone(), &json, true)?;
         let facts_ms = facts_started.elapsed().as_secs_f64() * 1000.0;
         let behaviours_started = Instant::now();
-        let behaviours = Behaviours::load_with_gameplay(assets.registry, root, &json, &gameplay)?;
+        let behaviours =
+            Behaviours::load_with_gameplay(assets.registry.clone(), root, &json, &gameplay)?;
         let behaviours_ms = behaviours_started.elapsed().as_secs_f64() * 1000.0;
         subphases = Some((parse_ms, facts_ms, behaviours_ms));
         if mode == "deferred-held" {

@@ -1,26 +1,29 @@
 use super::*;
 /// Owner-bound settings retained for the client's mod pages and typed reads.
-pub fn settings() -> &'static [(&'static str, crate::SettingSpec)] {
-    installed().map_or(&[], |installed| &installed.keys.settings)
+pub fn settings() -> InstalledRef<[(&'static str, crate::SettingSpec)]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.keys.settings)
+    })
 }
 
 /// The setting `key` mod `mod_id` registered, if any.
-pub fn setting(mod_id: &str, key: &str) -> Option<&'static crate::SettingSpec> {
-    settings()
+pub fn setting(mod_id: &str, key: &str) -> Option<InstalledRef<crate::SettingSpec>> {
+    let settings = settings();
+    settings
         .iter()
         .find(|(owner, spec)| *owner == mod_id && spec.key == key)
-        .map(|(_, spec)| spec)
+        .map(|(_, spec)| InstalledRef::owned(Arc::new(spec.clone())))
 }
 
 /// The category mod `mod_id` gave its setting `key`, if any.
-pub fn setting_category(mod_id: &str, key: &str) -> Option<&'static str> {
+pub fn setting_category(mod_id: &str, key: &str) -> Option<String> {
     installed().and_then(|installed| {
         installed
             .keys
             .setting_categories
             .iter()
             .find(|(owner, k, _)| *owner == mod_id && k.as_str() == key)
-            .map(|(_, _, category)| category.as_str())
+            .map(|(_, _, category)| category.clone())
     })
 }
 

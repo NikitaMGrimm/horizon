@@ -3,6 +3,7 @@
 //! and holds the [`TicketController`] it gets back to hold chunks with.
 
 /// What the game knows about a registered controller.
+#[derive(Clone)]
 pub(crate) struct ControllerInfo {
     /// The namespaced id, `mymod:quarry`, which the tickets are saved under.
     pub(crate) id: Box<str>,
@@ -28,8 +29,9 @@ pub struct TicketController {
 impl TicketController {
     /// The controller's namespaced id (`mymod:quarry`), as its tickets are saved under it; empty
     /// for a registration that was refused.
-    pub fn id(self) -> &'static str {
-        self.info().map_or("", |info| &info.id)
+    pub fn id(self) -> String {
+        self.info()
+            .map_or_else(String::new, |info| info.id.to_string())
     }
     /// The controller in slot `slot` of the installed table. For the game.
     // hidden: a game-side helper, not part of the mod surface
@@ -62,8 +64,10 @@ impl TicketController {
     pub fn validates(self) -> bool {
         self.info().is_some_and(|info| info.validates)
     }
-    fn info(self) -> Option<&'static ControllerInfo> {
-        controllers().get(self.slot as usize)
+    fn info(self) -> Option<crate::parts::InstalledRef<ControllerInfo>> {
+        controllers()
+            .get(self.slot as usize)
+            .map(|info| crate::parts::InstalledRef::owned(std::sync::Arc::new(info.clone())))
     }
 }
 
@@ -71,14 +75,15 @@ impl TicketController {
 thread_local! {
     /// The controllers a test's mods registered (`testing::with_dispatch`), in place of the
     /// process-wide table.
-    pub(crate) static TEST_CONTROLLERS: std::cell::Cell<Option<&'static [ControllerInfo]>> =
-        const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_CONTROLLERS:
+        std::cell::RefCell<Option<std::sync::Arc<[ControllerInfo]>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-fn controllers() -> &'static [ControllerInfo] {
+fn controllers() -> crate::parts::InstalledRef<[ControllerInfo]> {
     #[cfg(any(test, feature = "testing"))]
-    if let Some(table) = TEST_CONTROLLERS.get() {
-        return table;
+    if let Some(table) = TEST_CONTROLLERS.with_borrow(|controllers| controllers.clone()) {
+        return crate::parts::InstalledRef::owned(table);
     }
     crate::parts::installed_controllers()
 }

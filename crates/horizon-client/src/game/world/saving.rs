@@ -397,7 +397,7 @@ impl Game<'_> {
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later(
                             &chunks,
-                            self.pack.assets.registry,
+                            self.pack.assets.registry.clone(),
                             world_biomes!(self),
                         )?;
                         self.world.modified.remove(&key);
@@ -653,8 +653,11 @@ impl Game<'_> {
         }
         let chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
         self.native_full_chunk_snapshots(&chunks);
-        self.save
-            .save_later(&chunks, self.pack.assets.registry, world_biomes!(self))?;
+        self.save.save_later(
+            &chunks,
+            self.pack.assets.registry.clone(),
+            world_biomes!(self),
+        )?;
         // Prepare entities while the chunk writer runs, then use one barrier.
         if !drain {
             self.world.modified.autosaved(&keys, Instant::now());

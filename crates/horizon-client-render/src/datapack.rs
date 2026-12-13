@@ -1902,7 +1902,7 @@ mod tests {
             before, after,
             "a reopened archive invalidates the generator cache"
         );
-        let registry = Box::leak(Box::new(
+        let registry = std::sync::Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                 (
@@ -1921,7 +1921,7 @@ mod tests {
                 ),
             ]))
             .unwrap(),
-        ));
+        );
         let manager = |overrides: &WorldgenOverrides| {
             let transforms = StateTransforms::from_json(
                 r#"{"rotate":[[0,0,0],[1,1,1]],"mirror":[[0,0],[1,1]],"full_block":[false,true]}"#,
@@ -1929,7 +1929,7 @@ mod tests {
             )
             .unwrap();
             StructureResources::new(
-                registry,
+                registry.clone(),
                 transforms,
                 &scratch.0.join("unpacked-templates"),
                 BTreeMap::new(),

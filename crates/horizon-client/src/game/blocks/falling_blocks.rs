@@ -239,7 +239,7 @@ impl Game<'_> {
         let recorded = moved > 1.0e-7 || wanted.length_squared() - moved < 1.0e-7;
         let world = &self.world;
         let facts = self.res.facts();
-        let (registry, collision) = (self.pack.assets.registry, self.collision);
+        let (registry, collision) = (self.pack.assets.registry.clone(), self.collision);
         let mut tops = Vec::new();
         let stuck = horizon_client::falling_block::apply_effects_from_blocks(
             from,
@@ -253,7 +253,7 @@ impl Game<'_> {
                 if &*facts.get(world.block(p.x, p.y, p.z)).name == "minecraft:cobweb" {
                     Inside::Cobweb
                 } else if let Some(column) =
-                    horizon_client::motion::bubble_column_at(world, registry, facts, collision, p)
+                    horizon_client::motion::bubble_column_at(world, &registry, facts, collision, p)
                 {
                     Inside::BubbleColumn(column)
                 } else {

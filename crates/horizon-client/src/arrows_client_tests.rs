@@ -106,21 +106,23 @@ fn run_in(
             Tag::compound(fields)
         })
         .collect();
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-        ("states", Tag::List(states.clone())),
-        (
-            "defaults",
-            Tag::compound([
-                ("minecraft:air", Tag::Int(0)),
-                ("minecraft:stone", Tag::Int(1)),
-                ("minecraft:water", Tag::Int(2)),
-                ("minecraft:bubble_column", Tag::Int(18)),
-                ("minecraft:tnt", Tag::Int(TNT as i32)),
-            ]),
-        ),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("states", Tag::List(states.clone())),
+            (
+                "defaults",
+                Tag::compound([
+                    ("minecraft:air", Tag::Int(0)),
+                    ("minecraft:stone", Tag::Int(1)),
+                    ("minecraft:water", Tag::Int(2)),
+                    ("minecraft:bubble_column", Tag::Int(18)),
+                    ("minecraft:tnt", Tag::Int(TNT as i32)),
+                ]),
+            ),
+        ]))
+        .unwrap(),
+    );
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "horizon-client-arrow-{}-{}",
@@ -134,7 +136,7 @@ fn run_in(
     )
     .unwrap();
     let behaviours = serde_json::json!({"states":(0..states.len()).map(|id|if id==1||id==20{[63,0]}else{[0,0]}).collect::<Vec<_>>(),"blocks":(["air","stone","water","bubble_column","tnt"].iter().map(|name|serde_json::json!({"name":format!("minecraft:{name}"),"class":["Block"]})).collect::<Vec<_>>())});
-    let facts = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let facts = BlockFacts::load_with_behaviour_json(&root, registry.clone(), &behaviours).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     let table = Tag::compound([
         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -152,7 +154,7 @@ fn run_in(
         ),
     ]);
     let collision = BlockCollisionRegistry::new(Arc::new(
-        CachedCollisionRegistry::from_nbt(&table, &registry).unwrap(),
+        CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap(),
     ))
     .unwrap();
     let fluids = FluidResources::from_registry(&registry, &facts, &BTreeSet::new()).unwrap();

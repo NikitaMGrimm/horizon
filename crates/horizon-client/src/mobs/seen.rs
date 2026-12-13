@@ -115,7 +115,7 @@ pub struct Seen {
     /// `Attributes.KNOCKBACK_RESISTANCE`.
     pub knockback_resistance: f64,
     /// The active effects, without namespace (`slowness`, `poison`...).
-    pub effects: Vec<&'static str>,
+    pub effects: Vec<String>,
     /// A piglin's `HUNTED_RECENTLY` memory.
     pub hunted_recently: bool,
     /// A piglin's `HURT_BY` memory.
@@ -161,6 +161,6 @@ impl Seen {
     }
     /// `LivingEntity.hasEffect`, by id without namespace.
     pub fn has_effect(&self, effect: &str) -> bool {
-        self.effects.contains(&effect)
+        self.effects.iter().any(|e| e == effect)
     }
 }

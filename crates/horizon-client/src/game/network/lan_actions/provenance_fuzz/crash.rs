@@ -408,8 +408,8 @@ impl Fuzz {
         }
 
         // The chunk's blocks and block entities from its save.
-        let (registry, biomes) = (game.pack.assets.registry, game.res.biomes());
-        let mut loaded = game.save.load(0, 0, registry, biomes).unwrap();
+        let (registry, biomes) = (game.pack.assets.registry.clone(), game.res.biomes());
+        let mut loaded = game.save.load(0, 0, &registry, biomes).unwrap();
         game.world.block_entities.clear();
         game.world.install_chunk_block_entities(&mut loaded);
         game.world.chunks.insert((0, 0), Arc::new(loaded));

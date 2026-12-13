@@ -35,7 +35,7 @@ impl Hooks for Probe {
     ) -> mod_api::Flow {
         let mut heard = self.0.lock().unwrap();
         let id = |s: Option<&mod_api::ItemStack>| {
-            s.and_then(|s| mod_api::__private::item_key_id(s.item()).map(str::to_owned))
+            s.and_then(|s| mod_api::__private::item_key_id(s.item()))
         };
         heard.knocks.push((
             event.attacker,

@@ -384,7 +384,7 @@ mod sweep_tests {
                     .find_map(|event| match event {
                         horizon_client::motion::MotionEvent::InsideEffect {
                             id, duration, ..
-                        } => Some((*id, *duration)),
+                        } => Some((id.as_str(), *duration)),
                         _ => None,
                     })
                     .expect("the wither effect crossed to the server");
@@ -584,7 +584,7 @@ mod sweep_tests {
                     .filter_map(|event| match event {
                         horizon_client::motion::MotionEvent::InsideEffect {
                             id, duration, ..
-                        } => Some((*id, *duration)),
+                        } => Some((id.as_str(), *duration)),
                         _ => None,
                     })
                     .collect();

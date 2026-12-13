@@ -188,7 +188,7 @@ struct BlockSpace<'w, 'r> {
     world: &'w crate::world::World,
     registry: &'r horizon_world::registry::BlockRegistry,
     facts: &'w crate::blocks::BlockFacts,
-    binding: &'w horizon_world::block_collision::BlockCollisionRegistry<'r>,
+    binding: &'w horizon_world::block_collision::BlockCollisionRegistry,
     powder_walkable: bool,
 }
 impl<'w, 'r> BlockSpace<'w, 'r> {
@@ -216,7 +216,7 @@ impl<'w, 'r> BlockSpace<'w, 'r> {
             false,
         )
     }
-    fn scene(&self, m: &Mob) -> crate::collisions::SceneCollisions<'_, 'r> {
+    fn scene(&self, m: &Mob) -> crate::collisions::SceneCollisions<'_> {
         crate::collisions::SceneCollisions {
             world: self.world,
             binding: self.binding,

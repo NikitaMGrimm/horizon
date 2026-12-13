@@ -913,8 +913,8 @@ pub fn main() -> horizon_client::Result<()> {
     }
     let root = Path::new(&args[0]);
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
-    let facts = BlockFacts::load(root, registry)?;
+    let registry = assets.registry.clone();
+    let facts = BlockFacts::load(root, registry.clone())?;
     let motion = horizon_client::motion::MotionResources::load(root, &assets)?;
     let data = MobData::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -931,17 +931,17 @@ pub fn main() -> horizon_client::Result<()> {
         root.to_path_buf(),
     ))?;
     let defaults = horizon_world::item_defaults::read(root)?;
-    let items = Items::load(root, registry, &facts, &PackOverlay::NONE, &defaults)?;
-    let tables = LightTables::load(root, registry, &facts)?;
-    let collision = std::sync::Arc::new(collisions::load(root, registry)?);
+    let items = Items::load(root, &registry, &facts, &PackOverlay::NONE, &defaults)?;
+    let tables = LightTables::load(root, registry.clone(), &facts)?;
+    let collision = std::sync::Arc::new(collisions::load(root, registry.clone())?);
     let suffocation =
         horizon_client::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation)?;
     let air = registry.default_state("minecraft:air").ok_or("no air")?;
     let layers = [
-        state(registry, "minecraft:bedrock"),
-        state(registry, "minecraft:dirt"),
-        state(registry, "minecraft:dirt"),
-        state(registry, "minecraft:grass_block"),
+        state(&registry, "minecraft:bedrock"),
+        state(&registry, "minecraft:dirt"),
+        state(&registry, "minecraft:dirt"),
+        state(&registry, "minecraft:grass_block"),
     ];
     let plains = biomes.id("minecraft:plains");
     let mut out = String::new();
@@ -973,7 +973,7 @@ pub fn main() -> horizon_client::Result<()> {
         for b in &s.blocks {
             let n = |i: usize| b[i].parse::<i32>().unwrap();
             if b[0] == "block" || b[0] == "chest" {
-                world.set(n(1), n(2), n(3), state(registry, &b[4]))?;
+                world.set(n(1), n(2), n(3), state(&registry, &b[4]))?;
                 if is_hive(b) {
                     world
                         .block_entities
@@ -995,7 +995,7 @@ pub fn main() -> horizon_client::Result<()> {
                         .insert((n(1), n(2), n(3)), BlockEntity::Chest(slots));
                 }
             } else {
-                let st = state(registry, &b[7]);
+                let st = state(&registry, &b[7]);
                 for x in n(1).min(n(4))..=n(1).max(n(4)) {
                     for y in n(2).min(n(5))..=n(2).max(n(5)) {
                         for z in n(3).min(n(6))..=n(3).max(n(6)) {
@@ -1012,7 +1012,7 @@ pub fn main() -> horizon_client::Result<()> {
                 h[2].parse::<i32>().unwrap(),
                 h[3].parse::<i32>().unwrap(),
             ];
-            world.set(at[0], at[1], at[2], state(registry, &h[4]))?;
+            world.set(at[0], at[1], at[2], state(&registry, &h[4]))?;
             hearts.push((at, CreakingHeart::default()));
         }
         let mut created = 0_i64;
@@ -1229,7 +1229,7 @@ pub fn main() -> horizon_client::Result<()> {
                     professions: horizon_client::mobs::villager::profession_table(),
                     loop_context: crate::test_resources::server_loop_context(),
                     world: &world,
-                    registry,
+                    registry: &registry,
                     facts: &facts,
                     fluid_tables: &motion.fluids,
                     attributes: &motion.attributes,
@@ -1669,7 +1669,7 @@ pub fn main() -> horizon_client::Result<()> {
             let mut honey = Vec::new();
             for key in hive_keys {
                 let at = [key.0, key.1, key.2];
-                let (level, facing) = hive_state(registry, &world, at);
+                let (level, facing) = hive_state(&registry, &world, at);
                 let Some(BlockEntity::Beehive(mut hive)) = world.block_entities.remove(&key) else {
                     continue;
                 };
@@ -1829,7 +1829,7 @@ pub fn main() -> horizon_client::Result<()> {
                 }
             }
             for (at, h) in &hearts {
-                print_heart(&mut out, t, registry, &world, *at, h, test_level.random());
+                print_heart(&mut out, t, &registry, &world, *at, h, test_level.random());
             }
             for b in s.blocks.iter().filter(|b| b[0] == "chest") {
                 let n = |i: usize| b[i].parse::<i32>().unwrap();
@@ -1866,7 +1866,7 @@ pub fn main() -> horizon_client::Result<()> {
                 else {
                     continue;
                 };
-                let (level, _) = hive_state(registry, &world, [n(1), n(2), n(3)]);
+                let (level, _) = hive_state(&registry, &world, [n(1), n(2), n(3)]);
                 let bees: Vec<String> = hive
                     .bees
                     .iter()

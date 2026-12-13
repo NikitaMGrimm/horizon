@@ -170,7 +170,7 @@ impl SignalAccess for ReadLevel<'_, '_> {
     fn block_entity_signal(&self, pos: BlockPos, state: BlockStateId, _: Direction) -> i32 {
         block_entity_signal(
             &self.game.world,
-            self.game.pack.assets.registry,
+            &self.game.pack.assets.registry,
             self.game.items(),
             &self.game.lid_openers,
             pos,
@@ -238,7 +238,7 @@ impl LevelHost for ReadLevel<'_, '_> {
         value: &str,
     ) -> Option<mod_api::BlockState> {
         super::native_hooks::with_property(
-            self.game.pack.assets.registry,
+            &self.game.pack.assets.registry,
             state.try_into_engine(&()).ok()?,
             key,
             value,

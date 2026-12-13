@@ -184,10 +184,10 @@ fn rule_or_skip(
         Err(e) => Err(e),
     }
 }
-pub struct BlockSurvivalRegistry<'r> {
-    registry: &'r BlockRegistry,
-    support: Arc<BlockSupportRegistry<'r>>,
-    collision: Arc<BlockCollisionRegistry<'r>>,
+pub struct BlockSurvivalRegistry {
+    registry: Arc<BlockRegistry>,
+    support: Arc<BlockSupportRegistry>,
+    collision: Arc<BlockCollisionRegistry>,
     solid: BoundBlockProperty,
     liquid: BoundBlockProperty,
     solid_render: BoundBlockProperty,
@@ -226,20 +226,20 @@ pub struct BlockSurvivalRegistry<'r> {
     bubble_up: BTreeSet<BlockStateId>,
     bubble_down: BTreeSet<BlockStateId>,
 }
-impl<'r> BlockSurvivalRegistry<'r> {
+impl BlockSurvivalRegistry {
     pub fn new(
-        registry: &'r BlockRegistry,
-        properties: &BlockPropertiesRegistry<'r>,
-        support: Arc<BlockSupportRegistry<'r>>,
-        collision: Arc<BlockCollisionRegistry<'r>>,
+        registry: Arc<BlockRegistry>,
+        properties: &BlockPropertiesRegistry,
+        support: Arc<BlockSupportRegistry>,
+        collision: Arc<BlockCollisionRegistry>,
         definitions: &SurvivalDefinitions,
         tags: &BTreeMap<String, Vec<String>>,
         fluid_tags: &BTreeMap<String, Vec<String>>,
         asks_their_ground: BTreeSet<BlockStateId>,
     ) -> io::Result<Self> {
-        if !std::ptr::eq(registry, properties.registry())
-            || !std::ptr::eq(registry, support.registry())
-            || !std::ptr::eq(registry, collision.registry())
+        if !std::ptr::eq(&*registry, properties.registry())
+            || !std::ptr::eq(&*registry, support.registry())
+            || !std::ptr::eq(&*registry, collision.registry())
         {
             return Err(invalid("survival inputs use different registries"));
         }
@@ -508,7 +508,7 @@ impl<'r> BlockSurvivalRegistry<'r> {
                 })
         };
         Ok(Self {
-            registry,
+            registry: registry.clone(),
             support,
             collision,
             solid: properties.bind(BlockProperty::Solid),
@@ -1398,7 +1398,7 @@ mod part_hook_tests {
         collections::{BTreeMap, BTreeSet},
         io,
         sync::{
-            Mutex, OnceLock, PoisonError,
+            Arc, Mutex, OnceLock, PoisonError,
             atomic::{AtomicUsize, Ordering},
         },
     };
@@ -1441,7 +1441,7 @@ mod part_hook_tests {
     const GROUND: [i32; 3] = [7, 69, 7];
 
     /// The blocks, defaulted and stateless, as the game's registry describes them.
-    fn registry() -> &'static BlockRegistry {
+    fn registry() -> Arc<BlockRegistry> {
         let states = NAMES
             .iter()
             .map(|name| Tag::String((*name).into()))
@@ -1450,14 +1450,14 @@ mod part_hook_tests {
             .iter()
             .enumerate()
             .map(|(id, name)| (*name, Tag::Int(id as i32)));
-        Box::leak(Box::new(
+        Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
                 ("states", Tag::List(states)),
                 ("defaults", Tag::compound(defaults)),
             ]))
             .unwrap(),
-        ))
+        )
     }
 
     /// A collision table of one empty shape for every state, and — with `kind` — the
@@ -1572,26 +1572,28 @@ mod part_hook_tests {
     /// The survival table of `registry` over the empty tables these rules never read
     /// further.
     fn table(
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         names: &[&str],
         definitions: &SurvivalDefinitions,
         tags: &BTreeMap<String, Vec<String>>,
         asks_their_ground: BTreeSet<BlockStateId>,
-    ) -> BlockSurvivalRegistry<'static> {
-        let collisions = CachedCollisionRegistry::from_nbt(&shapes_tag(registry, None), registry)
-            .expect("collision table");
+    ) -> BlockSurvivalRegistry {
+        let collisions =
+            CachedCollisionRegistry::from_nbt(&shapes_tag(&registry, None), registry.clone())
+                .expect("collision table");
         let properties = BlockPropertiesRegistry::from_nbt(
-            &properties_tag(shapes_tag(registry, None), names),
+            &properties_tag(shapes_tag(&registry, None), names),
             &collisions,
         )
         .expect("property table");
-        let properties: &'static BlockPropertiesRegistry<'static> = Box::leak(Box::new(properties));
-        let support =
-            BlockSupportRegistry::from_nbt(&shapes_tag(registry, Some("block_support")), registry)
-                .expect("support table");
+        let support = BlockSupportRegistry::from_nbt(
+            &shapes_tag(&registry, Some("block_support")),
+            registry.clone(),
+        )
+        .expect("support table");
         BlockSurvivalRegistry::new(
             registry,
-            properties,
+            &properties,
             std::sync::Arc::new(support),
             std::sync::Arc::new(
                 BlockCollisionRegistry::new(std::sync::Arc::new(collisions))
@@ -1606,7 +1608,7 @@ mod part_hook_tests {
     }
 
     /// The table under test over [`NAMES`].
-    fn survival(tags: &BTreeMap<String, Vec<String>>) -> BlockSurvivalRegistry<'static> {
+    fn survival(tags: &BTreeMap<String, Vec<String>>) -> BlockSurvivalRegistry {
         table(
             registry(),
             &NAMES,
@@ -1641,7 +1643,7 @@ mod part_hook_tests {
     const TALL_UPPER: BlockStateId = BlockStateId(6);
 
     /// The registry of [`HALVES`], each state carrying the `half` its template reads.
-    fn halves_registry() -> &'static BlockRegistry {
+    fn halves_registry() -> Arc<BlockRegistry> {
         let states = HALVES
             .iter()
             .map(|(name, half)| {
@@ -1662,20 +1664,20 @@ mod part_hook_tests {
             .iter()
             .enumerate()
             .map(|(id, (name, _))| (*name, Tag::Int(id as i32)));
-        Box::leak(Box::new(
+        Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
                 ("states", Tag::List(states)),
                 ("defaults", Tag::compound(defaults)),
             ]))
             .expect("half plant registry"),
-        ))
+        )
     }
 
     /// The table under test for the two half plants: both tags hold grass, and no state of
     /// this registry asks its ground through the behaviour tables, which these two rules do
     /// not read.
-    fn halves() -> BlockSurvivalRegistry<'static> {
+    fn halves() -> BlockSurvivalRegistry {
         let definitions = SurvivalDefinitions {
             rules: BTreeMap::from([
                 (
@@ -1760,7 +1762,7 @@ mod part_hook_tests {
 
     /// The table's own answer for the plant at [`PLANT`].
     fn survives(
-        survival: &BlockSurvivalRegistry<'_>,
+        survival: &BlockSurvivalRegistry,
         world: &mut TestWorld,
         plant: BlockStateId,
     ) -> bool {

@@ -4,7 +4,9 @@
 use super::Game;
 use super::native_level_refs::{calling_mod_owns, chunk_in_world};
 use horizon_client::mod_chunk_tickets::TransientTicket;
-use mod_api::{ChunkRef, ChunkRequestTicket, ChunkTicketState, Heightmap, LevelRef, TicketController};
+use mod_api::{
+    ChunkRef, ChunkRequestTicket, ChunkTicketState, Heightmap, LevelRef, TicketController,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -173,7 +175,10 @@ impl Game<'_> {
     }
 
     /// `chunk_request_ticket_state`.
-    pub(super) fn chunk_request_ticket_state(&self, ticket: ChunkRequestTicket) -> Option<ChunkTicketState> {
+    pub(super) fn chunk_request_ticket_state(
+        &self,
+        ticket: ChunkRequestTicket,
+    ) -> Option<ChunkTicketState> {
         let request = self.chunk_request_of(ticket)?;
         if !self.is_logical_server() {
             return None;
@@ -278,11 +283,11 @@ mod tests {
     fn saved_chunks_have_a_timestamp_and_a_backup_precedes_the_erase() {
         with_game(|game| {
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let mut saved = Chunk::empty(3, 3);
             saved.lit = true;
             game.save
-                .save(&[Arc::new(saved)], registry, game.res.biomes())
+                .save(&[Arc::new(saved)], &registry, game.res.biomes())
                 .unwrap();
             game.save.flush().unwrap();
             let stamp = game.level_saved_chunk_modified(level, [3, 3]).unwrap();
@@ -303,7 +308,7 @@ mod tests {
                 .unwrap();
             assert!(copy.path().join("region/r.0.0.mca").is_file());
             game.save.flush().unwrap();
-            assert!(game.save.load(3, 3, registry, game.res.biomes()).is_none());
+            assert!(game.save.load(3, 3, &registry, game.res.biomes()).is_none());
             assert_eq!(game.level_saved_chunk_modified(level, [3, 3]), None);
         });
     }

@@ -41,7 +41,7 @@ fn fluid_visual(stack: &FluidStack) -> Option<(&'static str, u32, u8)> {
     if stack.has_components() {
         return None;
     }
-    match mod_api::__private::fluid_id(stack.key()?)? {
+    match mod_api::__private::fluid_id(stack.key()?)?.as_str() {
         "minecraft:water" => Some(("minecraft:block/water_still", 0xFF3F_76E4, 0)),
         "minecraft:lava" => Some(("minecraft:block/lava_still", 0xFFFF_FFFF, 15)),
         _ => None,

@@ -65,7 +65,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            mod_vocab::__private::particle_name(keys[0]),
+            mod_vocab::__private::particle_name(keys[0]).as_deref(),
             Some("test:spark")
         );
         assert_eq!(mod_vocab::__private::particle_vanilla_key(5), Some(keys[1]));

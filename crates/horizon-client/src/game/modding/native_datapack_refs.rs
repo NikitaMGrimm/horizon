@@ -88,8 +88,9 @@ mod tests {
                     game.install_live_features();
                     let level = game.level(game.dim.id()).unwrap();
                     let candidate = || {
+                        let declarations = mod_api::__private::datapack_registry_declarations();
                         DatapackCandidate::build(
-                            mod_api::__private::datapack_registry_declarations(),
+                            &declarations,
                             &[(
                                 "data/addon/example/spell/fire.json".into(),
                                 vec![("pack".to_owned(), br#"{"power":7}"#.to_vec())],

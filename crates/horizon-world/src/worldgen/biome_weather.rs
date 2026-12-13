@@ -16,7 +16,7 @@ pub struct BiomeWeatherBindings {
     air: [BlockStateId; 3],
 }
 impl BiomeWeatherBindings {
-    pub fn new(bindings: &FeatureBlockBindings<'_>) -> Result<Self, DecodeError> {
+    pub fn new(bindings: &FeatureBlockBindings) -> Result<Self, DecodeError> {
         let mut liquids = BTreeSet::new();
         // WATER and LAVA are the pinned vanilla registry's LiquidBlock instances.
         for name in ["minecraft:water", "minecraft:lava"] {

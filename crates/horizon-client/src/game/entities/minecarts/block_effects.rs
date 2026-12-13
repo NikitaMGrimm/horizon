@@ -9,7 +9,7 @@ impl Game<'_> {
     pub(in crate::game) fn cart_block_effects(&self, c: &mut Minecart) {
         if c.push_by_bubble_column(
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.res.facts(),
             self.collision,
         ) {

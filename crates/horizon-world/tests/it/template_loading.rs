@@ -23,7 +23,7 @@ fn templates_read_numeric_fields_like_vanilla() {
         ),
     ]))
     .unwrap();
-    let registry = Box::leak(Box::new(registry));
+    let registry = std::sync::Arc::new(registry);
     let transforms = StateTransforms::from_json(
         r#"{"rotate":[[0,0,0],[1,1,1]],"mirror":[[0,0],[1,1]],"full_block":[false,true],"loot_containers":[],"block_entities":{}}"#,
         2,
@@ -89,7 +89,7 @@ fn templates_read_numeric_fields_like_vanilla() {
     )
     .unwrap();
     let compressed = Compression::Gzip.encode(&raw).unwrap();
-    let tree = StructureTemplate::from_nbt(&tag, registry, &transforms);
+    let tree = StructureTemplate::from_nbt(&tag, &registry, &transforms);
     let resources = StructureResources::new(
         registry,
         transforms,

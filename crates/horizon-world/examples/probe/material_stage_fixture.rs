@@ -170,7 +170,7 @@ impl<P: PositionalRandom> MaterialSurfaceQueries for Surface<P> {
     }
 }
 struct Data {
-    registry: BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     integers: BTreeSet<(String, String)>,
     properties: Vec<State>,
     carving_blocks: CarvingBlocks,
@@ -236,7 +236,7 @@ where
     let root = random.fork_positional();
     let seed = f["seed"].as_i64().unwrap();
     let legacy = f["legacy"].as_bool().unwrap();
-    let codec = BlockStateJsonCodec::new(&data.registry, data.integers.clone())?;
+    let codec = BlockStateJsonCodec::new(data.registry.clone(), data.integers.clone())?;
     let mut densities = DensityRegistry::from_json(&data.noises, &data.densities)?;
     let router = f
         .get("router")
@@ -341,7 +341,7 @@ where
         ChunkPos::new(cx, cz),
         min,
         height,
-        &data.registry,
+        data.registry.clone(),
         Properties(&data.properties),
     )?;
     for span in f["initial"].as_array().unwrap() {
@@ -666,7 +666,7 @@ impl TerrainAquifer for TracedAquifer<'_> {
     }
 }
 fn dump<B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     height: i32,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -706,7 +706,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?)?)
     };
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         (
             "states",
@@ -720,7 +720,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let biomes = read("biomes")?;
     let mut temperatures = BTreeMap::new();
     for (name, raw) in &biomes {

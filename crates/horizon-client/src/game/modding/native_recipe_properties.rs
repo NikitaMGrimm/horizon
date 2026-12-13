@@ -13,7 +13,7 @@ impl Game<'_> {
         item: mod_api::ItemKey,
     ) -> bool {
         mod_api::__private::item_key_id(item)
-            .is_some_and(|name| self.loop_context.mod_recipe_property_contains(set, name))
+            .is_some_and(|name| self.loop_context.mod_recipe_property_contains(set, &name))
     }
 
     /// Publish once per owning load or server update, never from a slot read.

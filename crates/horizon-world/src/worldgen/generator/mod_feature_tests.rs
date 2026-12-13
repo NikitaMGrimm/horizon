@@ -48,7 +48,7 @@ fn generator(seed: i64) -> OverworldGenerator {
         "no worldgen bundle at {}",
         root.display()
     );
-    let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
     let mut ov = WorldgenOverrides::default();
     ov.set(
         "features",

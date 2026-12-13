@@ -68,7 +68,7 @@ OUT_DIR file checked by the generator before writing it.
 | `parts/shared.rs::INSTALLED` | `OnceLock<Installed>` | Parts lookup table | Frozen installed Parts inventory used by engine dispatch and registry lookups. |
 | `parts/shared.rs::IN_FEATURE` | `Cell<bool>` | Parts lookup table | Per-thread flag keeping a running feature's worldgen Part table stable. |
 | `parts/shared.rs::NO_PARTS` | `LazyLock<Parts>` | Parts lookup table | Immutable empty lookup result before installation. |
-| `parts/shared.rs::TEST_PARTS` | `Cell<Option<&'staticInstalled>>` | Parts lookup table | Per-thread installed lookup inventory for isolated engine tests. |
+| `parts/shared.rs::TEST_PARTS` | `RefCell<Option<Arc<Installed>>>` | Parts lookup table | Per-thread installed lookup inventory for isolated engine tests; replaced installs are freed. |
 | `parts/shared.rs::WORLDGEN_GENERATION` | `AtomicU64` | Parts lookup table | Generation of the published worldgen Part table, read without its lock. |
 | `parts/shared.rs::WORLDGEN_PARTS` | `RwLock<(u64,Option<Arc<Parts>>)>` | Parts lookup table | Part table the server published for world generation, with its generation, replaced at world open and /reload. |
 | `parts/shared.rs::WORLDGEN_TABLE` | `RefCell<Option<(u64,Option<Arc<Parts>>)>>` | Parts lookup table | Per-thread handle on the published worldgen Part table and its generation. |

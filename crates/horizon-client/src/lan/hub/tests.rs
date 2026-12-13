@@ -2400,8 +2400,8 @@ fn a_ridden_mobs_effects_go_to_its_rider_from_mounting_to_dismounting() {
         }
         packets
     };
-    let effect = |id, duration, amplifier| VehicleEffect {
-        id,
+    let effect = |id: &str, duration, amplifier| VehicleEffect {
+        id: id.to_owned(),
         amplifier,
         duration,
         flags: 6,

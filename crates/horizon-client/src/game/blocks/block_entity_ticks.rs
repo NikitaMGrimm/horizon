@@ -409,11 +409,7 @@ impl Game<'_> {
                 if this.world.block_entities.get(&pos).is_some()
                     && this.world.block_entities.warn_invalid_once(ticker)
                 {
-                    let kind_name = this
-                        .world
-                        .block_entities
-                        .get(&pos)
-                        .map_or("?", ticker_name);
+                    let kind_name = this.world.block_entities.get(&pos).map_or("?", ticker_name);
                     let state = this.world.block(pos.0, pos.1, pos.2);
                     let state_name = this
                         .pack
@@ -423,7 +419,9 @@ impl Game<'_> {
                         .map_or("?", |definition| &*definition.name);
                     log::warn!(
                         "Horizon: Block entity {kind_name} @ ({}, {}, {}) state {state_name} invalid for ticking:",
-                        pos.0, pos.1, pos.2
+                        pos.0,
+                        pos.1,
+                        pos.2
                     );
                 }
                 continue;
@@ -460,7 +458,7 @@ impl Game<'_> {
             let suppressed = !matches!(kind, TickedKind::Mod)
                 && this.native_authoritative()
                 && crate::game::code_block_owners::suppressed(
-                    this.pack.assets.registry,
+                    &this.pack.assets.registry,
                     this.world.block(pos.0, pos.1, pos.2),
                 );
             let timer = crate::game::native_profile_session::block_entity_timer();
@@ -601,7 +599,7 @@ impl Game<'_> {
     /// here. A creaking heart keeps its slot while uprooted (see
     /// `tick_creaking_heart`).
     pub(in crate::game) fn ticking_states(&self) -> Vec<Ticking> {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         (0..registry.len())
             .map(|i| {
                 let state = BlockStateId(i as u32);
@@ -1137,7 +1135,7 @@ mod add_blocks_tests {
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let state = registry.default_state(BLOCK).unwrap();
                 let level = game.level(game.dim.id()).unwrap();
                 assert!(

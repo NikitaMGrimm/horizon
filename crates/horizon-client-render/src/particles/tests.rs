@@ -10,12 +10,14 @@ fn with_empty_particle_level(test: impl FnOnce(&ParticleLevel<'_>)) {
         },
     };
     let states = || Tag::List(vec![Tag::String("minecraft:air".into())]);
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        ("states", states()),
-        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("states", states()),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    );
     let cached = CachedCollisionRegistry::from_nbt(
         &Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -23,7 +25,7 @@ fn with_empty_particle_level(test: impl FnOnce(&ParticleLevel<'_>)) {
             ("shapes", Tag::List(vec![])),
             ("cached_shapes", Tag::IntArray(vec![-1])),
         ]),
-        &registry,
+        registry.clone(),
     )
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();
@@ -848,15 +850,17 @@ fn mod_animation_advances_in_the_tick_with_and_without_curves() {
             registry::{BlockRegistry, BlockStateId},
         },
     };
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        (
-            "states",
-            Tag::List(vec![Tag::String("minecraft:air".into())]),
-        ),
-        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![Tag::String("minecraft:air".into())]),
+            ),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    );
     let cached = CachedCollisionRegistry::from_nbt(
         &Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -867,7 +871,7 @@ fn mod_animation_advances_in_the_tick_with_and_without_curves() {
             ("shapes", Tag::List(vec![])),
             ("cached_shapes", Tag::IntArray(vec![-1])),
         ]),
-        &registry,
+        registry.clone(),
     )
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();
@@ -947,15 +951,17 @@ fn mod_particle_ticks_motion_curves_and_removal() {
             registry::{BlockRegistry, BlockStateId},
         },
     };
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        (
-            "states",
-            Tag::List(vec![Tag::String("minecraft:air".into())]),
-        ),
-        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![Tag::String("minecraft:air".into())]),
+            ),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    );
     let cached = CachedCollisionRegistry::from_nbt(
         &Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -966,7 +972,7 @@ fn mod_particle_ticks_motion_curves_and_removal() {
             ("shapes", Tag::List(vec![])),
             ("cached_shapes", Tag::IntArray(vec![-1])),
         ]),
-        &registry,
+        registry.clone(),
     )
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();

@@ -3,6 +3,7 @@ use horizon_core::position::BlockPos;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, io,
+    sync::Arc,
 };
 use {
     crate::{
@@ -41,13 +42,13 @@ pub struct MovementTags {
     pub suppresses_bounce: BTreeSet<String>,
 }
 /// Definitions are private version-specific data; no runtime Java is required.
-pub struct MovementProperties<'r> {
-    registry: &'r BlockRegistry,
+pub struct MovementProperties {
+    registry: Arc<BlockRegistry>,
     definitions: BTreeMap<String, MovementCoefficients>,
 }
-impl<'r> MovementProperties<'r> {
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+impl MovementProperties {
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
     pub fn coefficients(&self, state: BlockStateId) -> io::Result<MovementCoefficients> {
         let state = self
@@ -57,11 +58,11 @@ impl<'r> MovementProperties<'r> {
         Ok(self.definitions[&state.name])
     }
 
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+    pub fn from_nbt(tag: &Tag, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         Self::from_table(BlockTable::check(tag, registry, "movement")?)
     }
-    pub fn from_table(table: BlockTable<'_, 'r>) -> io::Result<Self> {
-        let (tag, registry) = (table.tag(), table.registry());
+    pub fn from_table(table: BlockTable<'_>) -> io::Result<Self> {
+        let (tag, registry) = (table.tag(), table.registry_arc());
         if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
             return Err(invalid("movement properties DataVersion mismatch"));
         }

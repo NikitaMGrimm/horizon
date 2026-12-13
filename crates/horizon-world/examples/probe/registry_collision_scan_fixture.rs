@@ -135,9 +135,9 @@ struct MovementShapes {
     entities: Vec<VoxelShape>,
     border: Option<VoxelShape>,
 }
-struct World<'r> {
+struct World {
     movement: Option<MovementShapes>,
-    chunks: BTreeMap<(i32, i32), (TerrainChunk<'r, Properties>, Entities)>,
+    chunks: BTreeMap<(i32, i32), (TerrainChunk<Properties>, Entities)>,
     global: Entities,
     trace: SharedTrace,
 }
@@ -160,7 +160,7 @@ fn box_shape(v: &Value) -> io::Result<VoxelShape> {
     ))
     .map_err(io::Error::other)
 }
-impl FluidOccupancyWorld for World<'_> {
+impl FluidOccupancyWorld for World {
     type Error = io::Error;
     type Chunk = (i32, i32);
     fn minimum_section_y(&mut self) -> io::Result<i32> {
@@ -185,7 +185,7 @@ impl FluidOccupancyWorld for World<'_> {
         &mut self,
         chunk: Self::Chunk,
         y: i32,
-    ) -> io::Result<&horizon_world::chunk::BlockSection<'_>> {
+    ) -> io::Result<&horizon_world::chunk::BlockSection> {
         self.trace
             .borrow_mut()
             .query(format!("liquid-section {y}"))?;
@@ -203,7 +203,7 @@ impl FluidOccupancyWorld for World<'_> {
         Ok(31)
     }
 }
-impl EntityMovementWorld for World<'_> {
+impl EntityMovementWorld for World {
     type Error = io::Error;
     fn entity_collisions(
         &mut self,
@@ -260,7 +260,7 @@ where
         )
     }
 }
-impl DynamicSupportWorld for World<'_> {
+impl DynamicSupportWorld for World {
     type Error = io::Error;
     fn shulker_is_closed(&mut self, p: [i32; 3]) -> io::Result<Option<bool>> {
         self.global.shulker_is_closed(p)
@@ -269,7 +269,7 @@ impl DynamicSupportWorld for World<'_> {
         self.global.moving_piston_shape(p)
     }
 }
-impl DynamicCollisionWorld for World<'_> {
+impl DynamicCollisionWorld for World {
     fn shulker_collision_state(
         &mut self,
         p: [i32; 3],
@@ -277,7 +277,7 @@ impl DynamicCollisionWorld for World<'_> {
         self.global.shulker_collision_state(p)
     }
 }
-impl LiquidCollisionWorld for World<'_> {
+impl LiquidCollisionWorld for World {
     type Error = io::Error;
     fn entity_liquid_shape(&mut self, _: EntityIdentity) -> io::Result<VoxelShape> {
         panic!("unexpected entity query")
@@ -289,7 +289,7 @@ impl LiquidCollisionWorld for World<'_> {
         panic!("unexpected entity query")
     }
 }
-impl PowderSnowWorld for World<'_> {
+impl PowderSnowWorld for World {
     type Error = io::Error;
     fn powder_snow_entity(&mut self, _: EntityIdentity) -> io::Result<PowderSnowEntity> {
         panic!("unexpected entity query")
@@ -301,7 +301,7 @@ impl PowderSnowWorld for World<'_> {
         panic!("unexpected entity query")
     }
 }
-impl CollisionChunks for World<'_> {
+impl CollisionChunks for World {
     type Chunk = ChunkPos;
     type ChunkWorld = Entities;
     fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<ChunkPos>> {
@@ -331,10 +331,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
     let cached = Arc::new(CachedCollisionRegistry::from_nbt(
         &read("cached-collision.nbt")?,
-        &registry,
+        registry.clone(),
     )?);
     let collisions = Arc::new(BlockCollisionRegistry::new(cached)?);
     let definitions: BTreeMap<String, String> =
@@ -373,7 +373,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .cloned()
         .collect::<BTreeSet<_>>();
     let binding = SuffocationRegistry::new(collisions, &definitions, &natural)?;
-    let fluids = FluidPresence::new(&registry)?;
+    let fluids = FluidPresence::new(registry.clone())?;
     let properties = Properties(Arc::new(
         (0..registry.len())
             .map(|id| {
@@ -407,7 +407,13 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             chunks.insert(
                 (x, z),
                 (
-                    TerrainChunk::new(ChunkPos::new(x, z), -16, 48, &registry, properties.clone())?,
+                    TerrainChunk::new(
+                        ChunkPos::new(x, z),
+                        -16,
+                        48,
+                        registry.clone(),
+                        properties.clone(),
+                    )?,
                     Entities {
                         mode: f["entities"][1].as_u64().unwrap(),
                         scope: "chunk",

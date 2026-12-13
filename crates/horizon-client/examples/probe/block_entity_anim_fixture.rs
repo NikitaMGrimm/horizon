@@ -125,12 +125,12 @@ pub fn main() -> Result<()> {
         return Err("usage: block_entity_anim_fixture RESOURCES INPUTS OUTPUT".into());
     };
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
-    let facts = BlockFacts::load(root, registry)?;
+    let registry = assets.registry.clone();
+    let facts = BlockFacts::load(root, registry.clone())?;
     let defaults = horizon_world::item_defaults::read(root)?;
     let renderer = BlockEntityRenderer::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        registry,
+        registry.clone(),
         &defaults,
     )?;
     let tags = Items::tags_only(root, &PackOverlay::NONE, &defaults)?;
@@ -236,7 +236,7 @@ pub fn main() -> Result<()> {
                 }
                 let state_at = |p: [i32; 3]| {
                     find_state(
-                        registry,
+                        &registry,
                         blocks.get(&p).map_or("minecraft:air", String::as_str),
                     )
                     .unwrap_or(0)
@@ -376,7 +376,7 @@ pub fn main() -> Result<()> {
                 let c = anims.conduits.entry(pos).or_insert_with(Conduit::default);
                 let state_of = |p: [i32; 3]| -> Option<u32> {
                     find_state(
-                        registry,
+                        &registry,
                         blocks.get(&p).map_or("minecraft:air", String::as_str),
                     )
                 };

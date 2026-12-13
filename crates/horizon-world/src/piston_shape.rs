@@ -5,7 +5,7 @@ use crate::{
     registry::{BlockRegistry, BlockStateId},
 };
 use horizon_core::geometry::{Direction, ShapeError, ShapeOp, Vec3, VoxelShape};
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, sync::Arc};
 #[derive(Clone, Copy, Debug)]
 pub struct MovingPistonState {
     pub moved_state: BlockStateId,
@@ -69,14 +69,14 @@ struct Base {
     facing: Direction,
     sticky: bool,
 }
-pub struct PistonBlockBindings<'r> {
-    registry: &'r BlockRegistry,
+pub struct PistonBlockBindings {
+    registry: Arc<BlockRegistry>,
     bases: BTreeMap<BlockStateId, Base>,
     heads: [[[BlockStateId; 2]; 6]; 2],
 }
 const DIRECTION_NAMES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
-impl<'r> PistonBlockBindings<'r> {
-    pub fn new(registry: &'r BlockRegistry) -> io::Result<Self> {
+impl PistonBlockBindings {
+    pub fn new(registry: Arc<BlockRegistry>) -> io::Result<Self> {
         let mut bases = BTreeMap::new();
         for id in 0..registry.len() {
             let id = BlockStateId(id as u32);

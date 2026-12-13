@@ -1430,7 +1430,7 @@ impl MeshTables {
             section_geometry: mod_geometry::registered(),
         };
         if let Some(registered) = mod_tint::registered() {
-            tables.apply_tint_layers(assets.registry, registered, mod_tint_values)?;
+            tables.apply_tint_layers(&assets.registry, registered, mod_tint_values)?;
         } else if !tables.section_geometry.is_empty() {
             tables.mod_tints.values =
                 Some(mod_tint_values.ok_or("section geometry needs game-prepared metadata")?);
@@ -1549,7 +1549,7 @@ impl MeshTables {
             ModLayer::Source(source) => Some(
                 source.color(
                     &self.mod_tints.values().states[state.0 as usize],
-                    self.mod_tints.values().metadata,
+                    &*self.mod_tints.values().metadata,
                 ) & 0xFF_FFFF,
             ),
         }
@@ -1574,7 +1574,7 @@ impl MeshTables {
             ModLayer::Source(source) => Some(TintSource::Fixed(
                 source.color(
                     &self.mod_tints.values().states[state.0 as usize],
-                    self.mod_tints.values().metadata,
+                    &*self.mod_tints.values().metadata,
                 ) & 0xFF_FFFF,
             )),
         }

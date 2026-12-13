@@ -241,7 +241,7 @@ impl Game<'_> {
         };
         // LivingEntity.onEffectAdded: MobEffect.addAttributeModifiers.
         for effect in &m.extra.effects {
-            let (effect, amplifier) = (effect.id, effect.amplifier);
+            let (effect, amplifier) = (effect.id.clone(), effect.amplifier);
             let Some((attribute, id, amount, op)) =
                 effects::effect_modifier(effect.trim_start_matches("minecraft:"))
             else {

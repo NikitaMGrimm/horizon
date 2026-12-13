@@ -443,7 +443,7 @@ mod block_tint_color_tests {
     #[ignore = "daily"]
     fn a_tinted_face_takes_its_colour_where_it_stands() {
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let registry = game.pack.context.assets.registry;
+            let registry = game.pack.context.assets.registry.clone();
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let water = registry.default_state("minecraft:water").unwrap();
@@ -515,11 +515,12 @@ mod block_tint_color_tests {
                 &old.assets,
                 &old.render,
                 game.res.facts(),
-                horizon_client::models::load_visibility(&game.options.resources, registry).unwrap(),
+                horizon_client::models::load_visibility(&game.options.resources, registry.clone())
+                    .unwrap(),
                 None,
             )
             .unwrap()
-            .with_polytone_colormaps(&source, registry);
+            .with_polytone_colormaps(&source, &registry);
             game.pack.context = Arc::new(horizon_client::streaming::WorkerContext {
                 assets: old.assets.clone(),
                 render: old.render.clone(),

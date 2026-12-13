@@ -25,12 +25,12 @@ impl GameLevel<'_> {
         entity: Option<EntityRef>,
         roll: BlockLootRoll<'_>,
     ) -> Vec<ItemStack> {
-        let (items, registry, seed) = (self.items, self.registry, self.seed);
+        let (items, registry, seed) = (self.items, self.registry.clone(), self.seed);
         if !self.native_authoritative
             || !mod_api::__private::listened(mod_api::HookId::EnchantedBlockLoot)
         {
             let sequences = Some((&mut *self.rand_sequences, seed));
-            return items.block_drops(registry, state, roll, &mut self.world.random, sequences);
+            return items.block_drops(&registry, state, roll, &mut self.world.random, sequences);
         }
         let mut random = self.world.random.clone();
         let mut sequences = std::mem::take(&mut *self.rand_sequences);
@@ -55,7 +55,7 @@ impl GameLevel<'_> {
             ..roll
         };
         let drops = items.block_drops(
-            registry,
+            &registry,
             state,
             roll,
             &mut random,

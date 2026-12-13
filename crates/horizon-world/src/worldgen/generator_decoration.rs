@@ -66,7 +66,7 @@ pub(super) struct Decoration {
     /// Placed features of each biome's generation settings, by BiomeId: a
     /// bit per FeatureIdentity.
     biome_features: Vec<Vec<u64>>,
-    bindings: FeatureBlockBindings<'static>,
+    bindings: FeatureBlockBindings,
     weather: Option<BiomeWeatherBindings>,
     blocks: FeatureBlocks,
     catalog: FeatureCatalog,
@@ -203,7 +203,7 @@ impl Decoration {
                 .with_block_properties(&blocks.properties)?
                 .with_state_providers(
                     StateProviderBindings::new(
-                        registry,
+                        data.registry_arc(),
                         data.integers().clone(),
                         &data.block_tags,
                     )?
@@ -212,7 +212,7 @@ impl Decoration {
                     .with_biomes(biomes),
                     StateProviderCatalog::from_resources(&resources.state_providers)?,
                     BlockPlacementBindings::new(
-                        registry,
+                        data.registry_arc(),
                         &blocks.properties,
                         &blocks.double_plants,
                         &blocks.mossy_carpets,
@@ -465,7 +465,7 @@ impl Decoration {
                 center,
                 min_y,
                 16,
-                data.registry(),
+                data.registry_arc(),
                 data.block_states().clone(),
             )
             .map_err(|e| resource(e.to_string()))?;
@@ -819,7 +819,7 @@ struct World<'a> {
     starts: Vec<Arc<super::structure::start::StructureStart>>,
     biome_names: &'a [Arc<str>],
     blocks: Option<&'a BlockBehavior>,
-    region: TerrainRegion<'static, GenBlockStates>,
+    region: TerrainRegion<GenBlockStates>,
     biomes: BiomeRegion<BiomeId>,
     zone: GenerationWriteZone,
     center: ChunkPos,

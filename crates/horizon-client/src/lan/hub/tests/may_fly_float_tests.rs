@@ -12,7 +12,7 @@ use std::sync::Arc;
 #[test]
 fn a_survival_guest_that_may_fly_is_not_floating() {
     let (registry, table) = air_only();
-    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let cached = CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
     let mut world = World::new(BlockStateId(0), 0);
     for x in -1..=0 {

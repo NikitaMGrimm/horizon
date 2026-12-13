@@ -537,7 +537,13 @@ impl Game<'_> {
             sprinting: p.sprinting,
             riding: self.riding.is_some(),
             hero: self.potions.effects.get("hero_of_the_village").is_some(),
-            effects: self.potions.effects.list.iter().map(|e| e.id).collect(),
+            effects: self
+                .potions
+                .effects
+                .list
+                .iter()
+                .map(|e| e.id.clone())
+                .collect(),
             uuid: self.acting_uuid(),
             allies: std::sync::Arc::new(self.player_allies()),
             remote: false,
@@ -1555,11 +1561,11 @@ impl Game<'_> {
             self.mob_died(&m);
         }
         for mut m in corpses {
-            let names: Vec<&'static str> = m
+            let names: Vec<String> = m
                 .extra
                 .effects
                 .iter()
-                .map(|e| e.id.trim_start_matches("minecraft:"))
+                .map(|e| e.id.trim_start_matches("minecraft:").to_owned())
                 .collect();
             let bounds = m.bounds();
             self.effects_on_death(&names, bounds, m.silent, Some(m.id), Some(&mut m.random));
@@ -3209,11 +3215,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3259,11 +3263,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -4683,18 +4685,13 @@ impl Game<'_> {
         outcome.hurt
     }
     /// A status effect from a mob, arrow or splash potion (`addEffect`).
-    pub(in crate::game) fn give_player_effect(
-        &mut self,
-        effect: &'static str,
-        ticks: i32,
-        amplifier: i32,
-    ) {
+    pub(in crate::game) fn give_player_effect(&mut self, effect: &str, ticks: i32, amplifier: i32) {
         self.give_mob_effect(effect, ticks, amplifier, false);
     }
     /// A mob's effect on the player. Creative and spectator players shrug off
     /// the damaging effects here, but the nautilus's ambient Breath is plain
     /// `addEffect` and lands in every game mode.
-    fn give_mob_effect(&mut self, effect: &'static str, ticks: i32, amplifier: i32, ambient: bool) {
+    fn give_mob_effect(&mut self, effect: &str, ticks: i32, amplifier: i32, ambient: bool) {
         let immune = self.creative || self.spectator();
         if let Some(instance) = mob_effect_instance(effect, ticks, amplifier, ambient, immune) {
             self.potions.effects.add(instance);
@@ -5582,10 +5579,10 @@ impl Game<'_> {
     pub(super) fn arrow_scene<'s>(
         &'s self,
         rain: &'s dyn Fn(BlockPos) -> bool,
-    ) -> horizon_client::arrows::ArrowScene<'s, 's> {
+    ) -> horizon_client::arrows::ArrowScene<'s> {
         horizon_client::arrows::ArrowScene {
             world: &self.world,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             facts: self.res.facts(),
             collision: self.collision,
             fluids: &self.motion.fluids,
@@ -6890,12 +6887,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -8836,9 +8828,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
@@ -9363,7 +9353,7 @@ pub(super) fn from_loot(stack: &horizon_world::loot::LootStack) -> ItemStack {
 /// The instance a mob effect gives the player; `None` for a creative or
 /// spectator player (`immune`) unless it is ambient (the nautilus's Breath).
 fn mob_effect_instance(
-    effect: &'static str,
+    effect: &str,
     ticks: i32,
     amplifier: i32,
     ambient: bool,
@@ -10001,7 +9991,7 @@ mod tests {
         let e = mob_effect_instance("minecraft:breath_of_the_nautilus", 60, 0, true, true)
             .expect("applies to a creative player");
         assert_eq!(
-            (e.id, e.duration, e.amplifier),
+            (e.id.as_str(), e.duration, e.amplifier),
             ("breath_of_the_nautilus", 60, 0)
         );
         assert!(e.ambient && e.visible);
@@ -10636,8 +10626,9 @@ mod dye_mix_tests {
         if !root.join("data/minecraft/recipe").is_dir() {
             return;
         }
-        let registry = horizon_world::level::data::load_registry(&root).unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
+        let registry =
+            std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let overlay = horizon_world::loot::PackOverlay::NONE;
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items =

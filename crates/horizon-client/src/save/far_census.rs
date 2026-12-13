@@ -172,7 +172,7 @@ fn far_floating_cells_per_level() {
         ))
         .expect("biomes"),
     );
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     let item_data = crate::test_resources::item_data(
         &root,
         horizon_world::native_load_context::DataLoadOrigin::ServerDataLoad,
@@ -183,7 +183,7 @@ fn far_floating_cells_per_level() {
             crate::vanillagen::TerrainResources {
                 data: None,
                 dir: &root.join("worldgen"),
-                registry,
+                registry: registry.clone(),
                 biomes: &biomes,
                 item_data: &item_data,
             },

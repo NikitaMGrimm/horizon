@@ -73,8 +73,8 @@ pub(crate) fn registry_keys_resolve_reused_parts_and_rebind_without_changing_ide
     assert_eq!(table.block_value(value).len(), 1);
     let invalid = crate::BlockState::from(crate::BlockStateRecord::new(keys[0], u16::MAX));
     assert!(table.block_value(invalid).is_empty());
-    assert_eq!(block_id(keys[0]), Some("minecraft:stone"));
-    assert_eq!(block_id(keys[2]), Some("later:machine"));
+    assert_eq!(block_id(keys[0]).as_deref(), Some("minecraft:stone"));
+    assert_eq!(block_id(keys[2]).as_deref(), Some("later:machine"));
     assert!(mod_vocab::__private::parts_installation::validate_block_key(u32::MAX).is_err());
     assert_eq!(
         mod_vocab::__private::parts_installation::validate_block_key(
@@ -82,5 +82,5 @@ pub(crate) fn registry_keys_resolve_reused_parts_and_rebind_without_changing_ide
         ),
         Ok(keys[0])
     );
-    assert_eq!(block_id(keys[0]), Some("minecraft:stone"));
+    assert_eq!(block_id(keys[0]).as_deref(), Some("minecraft:stone"));
 }

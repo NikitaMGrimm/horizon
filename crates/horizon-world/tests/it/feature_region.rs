@@ -88,35 +88,44 @@ fn registry() -> BlockRegistry {
 }
 #[test]
 fn rejects_incompatible_regions_and_routes_negative_chunk_coordinates() {
-    let other_registry = registry();
-    let registry = registry();
+    let other_registry = std::sync::Arc::new(registry());
+    let registry = std::sync::Arc::new(registry());
     let context = WorldGenerationContext::new(0, 16, 8);
     let chunk =
         |x, min, reg| TerrainChunk::new(ChunkPos::new(x, 0), min, 16, reg, Properties).unwrap();
     assert!(TerrainRegion::<Properties>::new(vec![], context).is_err());
     assert!(
         TerrainRegion::new(
-            vec![chunk(0, 0, &registry), chunk(0, 0, &registry)],
+            vec![chunk(0, 0, registry.clone()), chunk(0, 0, registry.clone())],
             context
         )
         .is_err()
     );
     assert!(
         TerrainRegion::new(
-            vec![chunk(0, 0, &registry), chunk(1, 16, &registry)],
+            vec![
+                chunk(0, 0, registry.clone()),
+                chunk(1, 16, registry.clone())
+            ],
             context
         )
         .is_err()
     );
     assert!(
         TerrainRegion::new(
-            vec![chunk(0, 0, &registry), chunk(1, 0, &other_registry)],
+            vec![
+                chunk(0, 0, registry.clone()),
+                chunk(1, 0, other_registry.clone())
+            ],
             context
         )
         .is_err()
     );
     let mut region = TerrainRegion::new(
-        vec![chunk(-1, 0, &registry), chunk(0, 0, &registry)],
+        vec![
+            chunk(-1, 0, registry.clone()),
+            chunk(0, 0, registry.clone()),
+        ],
         context,
     )
     .unwrap();
@@ -135,8 +144,9 @@ fn rejects_incompatible_regions_and_routes_negative_chunk_coordinates() {
 /// the build range, both ways, across all-air and mixed sections.
 #[test]
 fn column_scan_matches_block_by_block_reads() {
-    let registry = registry();
-    let chunk = TerrainChunk::new(ChunkPos::new(-1, 0), -32, 64, &registry, Properties).unwrap();
+    let registry = std::sync::Arc::new(registry());
+    let chunk =
+        TerrainChunk::new(ChunkPos::new(-1, 0), -32, 64, registry.clone(), Properties).unwrap();
     let mut region =
         TerrainRegion::new(vec![chunk], WorldGenerationContext::new(-32, 64, 8)).unwrap();
     for (y, state) in [
@@ -178,8 +188,9 @@ fn column_scan_matches_block_by_block_reads() {
 }
 #[test]
 fn write_callback_controls_mutation_and_receives_all_flags() {
-    let registry = registry();
-    let mut chunk = TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, &registry, Properties).unwrap();
+    let registry = std::sync::Arc::new(registry());
+    let mut chunk =
+        TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, registry.clone(), Properties).unwrap();
     chunk.set_generation_stage(PreLightChunkStage::Terrain);
     let mut region =
         TerrainRegion::new(vec![chunk], WorldGenerationContext::new(-16, 32, 8)).unwrap();
@@ -189,7 +200,7 @@ fn write_callback_controls_mutation_and_receives_all_flags() {
     {
         let mut world = TerrainFeatureAccess::new(
             &mut region,
-            |region: &mut TerrainRegion<'_, Properties>, p, state, flag| {
+            |region: &mut TerrainRegion<Properties>, p, state, flag| {
                 flags.push(flag);
                 if flag == 2 {
                     return Ok(false);
@@ -208,14 +219,15 @@ fn write_callback_controls_mutation_and_receives_all_flags() {
 
 #[test]
 fn postprocessing_routes_to_resident_chunks_and_preserves_partial_marks() {
-    let registry = registry();
-    let chunk = TerrainChunk::new(ChunkPos::new(-1, 1), -16, 32, &registry, Properties).unwrap();
+    let registry = std::sync::Arc::new(registry());
+    let chunk =
+        TerrainChunk::new(ChunkPos::new(-1, 1), -16, 32, registry.clone(), Properties).unwrap();
     let mut region =
         TerrainRegion::new(vec![chunk], WorldGenerationContext::new(-16, 32, 8)).unwrap();
     {
         let mut world = TerrainFeatureAccess::new(
             &mut region,
-            |_: &mut TerrainRegion<'_, Properties>, _: [i32; 3], _: BlockStateId, _: i32| {
+            |_: &mut TerrainRegion<Properties>, _: [i32; 3], _: BlockStateId, _: i32| {
                 Ok::<_, RegionError>(false)
             },
         );
@@ -240,10 +252,12 @@ fn query_bindings_reject_foreign_registries_and_preserve_resolved_tag_snapshot()
     };
     use std::collections::{BTreeMap, BTreeSet};
     let foreign = registry();
-    let registry = registry();
-    let chunk = || TerrainChunk::new(ChunkPos::new(-1, 0), 0, 16, &registry, Properties).unwrap();
+    let registry = std::sync::Arc::new(registry());
+    let chunk =
+        || TerrainChunk::new(ChunkPos::new(-1, 0), 0, 16, registry.clone(), Properties).unwrap();
     let context = WorldGenerationContext::new(0, 16, 8);
-    let bindings = FeatureBlockBindings::new(&foreign, BTreeSet::new()).unwrap();
+    let bindings =
+        FeatureBlockBindings::new(std::sync::Arc::new(foreign), BTreeSet::new()).unwrap();
     assert!(matches!(
         TerrainRegion::new(vec![chunk()], context)
             .unwrap()
@@ -259,7 +273,7 @@ fn query_bindings_reject_foreign_registries_and_preserve_resolved_tag_snapshot()
     // Deliberately make the water tag contain EMPTY, not water, to catch a
     // hard-coded water-family check instead of resolved tag membership.
     let fluids = BTreeMap::from([("minecraft:water".into(), vec!["minecraft:empty".into()])]);
-    let bindings = FeatureBlockBindings::with_tags(&registry, BTreeSet::new(), &tags)
+    let bindings = FeatureBlockBindings::with_tags(registry.clone(), BTreeSet::new(), &tags)
         .unwrap()
         .with_fluid_tags(&fluids)
         .unwrap();
@@ -295,16 +309,16 @@ fn query_bindings_reject_foreign_registries_and_preserve_resolved_tag_snapshot()
 fn upgrade_height_rejects_mutations_before_callbacks_but_preserves_reads_and_ticks() {
     use horizon_world::worldgen::write_zone::{GenerationWriteZone, UpgradeWriteHeight};
     use std::cell::Cell;
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     let mut chunk =
-        TerrainChunk::new(ChunkPos::new(0, 0), -64, 128, &registry, Properties).unwrap();
+        TerrainChunk::new(ChunkPos::new(0, 0), -64, 128, registry.clone(), Properties).unwrap();
     let stone = registry.default_state("minecraft:stone").unwrap();
     chunk.set_block_worldgen(0, 0, 0, stone).unwrap();
     let mut region =
         TerrainRegion::new(vec![chunk], WorldGenerationContext::new(-64, 128, 0)).unwrap();
     let calls = Cell::new(0);
     {
-        let write = |region: &mut TerrainRegion<'_, Properties>, p, state, _| {
+        let write = |region: &mut TerrainRegion<Properties>, p, state, _| {
             calls.set(calls.get() + 1);
             region.set_block_worldgen(p, state)?;
             Ok(true)
@@ -329,7 +343,7 @@ fn upgrade_height_rejects_mutations_before_callbacks_but_preserves_reads_and_tic
     }
     assert_eq!(region.block([0, 0, 0]).unwrap(), stone);
     assert_eq!(region.chunk(0, 0).unwrap().block_ticks().count(), 1);
-    let write = |_: &mut TerrainRegion<'_, Properties>, _, _, _| {
+    let write = |_: &mut TerrainRegion<Properties>, _, _, _| {
         calls.set(calls.get() + 1);
         Ok(true)
     };
@@ -341,11 +355,11 @@ fn upgrade_height_rejects_mutations_before_callbacks_but_preserves_reads_and_tic
 #[test]
 fn live_center_upgrade_policy_observes_callback_transitions() {
     use horizon_world::{chunk_status::ChunkStatus, retrogen::BelowZeroRetrogen};
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     let mut chunks = Vec::new();
     for x in 0..2 {
         let mut chunk =
-            TerrainChunk::new(ChunkPos::new(x, 0), -64, 128, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(x, 0), -64, 128, registry.clone(), Properties).unwrap();
         chunk.set_below_zero_retrogen(Some(
             BelowZeroRetrogen::new(ChunkStatus::Features, vec![]).unwrap(),
         ));
@@ -354,7 +368,7 @@ fn live_center_upgrade_policy_observes_callback_transitions() {
     let mut region = TerrainRegion::new(chunks, WorldGenerationContext::new(-64, 128, 0)).unwrap();
     let mut calls = Vec::new();
     {
-        let write = |region: &mut TerrainRegion<'_, Properties>, p, _, flags| {
+        let write = |region: &mut TerrainRegion<Properties>, p, _, flags| {
             calls.push((p, flags));
             let center = region.chunk_mut(0, 0)?;
             match flags {
@@ -399,13 +413,14 @@ fn retained_upgrade_status_allows_old_biome_reads() {
         retrogen::BelowZeroRetrogen,
         worldgen::biome_chunk::{BiomeChunk, BiomeRegion},
     };
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     let position = ChunkPos::new(-1, 1);
     let biomes =
         BiomeRegion::new(vec![BiomeChunk::new(position, -64, 128, 7).unwrap()], 0).unwrap();
     for stage in PreLightChunkStage::ALL {
         for target in ChunkStatus::ALL.into_iter().skip(1) {
-            let mut chunk = TerrainChunk::new(position, -64, 128, &registry, Properties).unwrap();
+            let mut chunk =
+                TerrainChunk::new(position, -64, 128, registry.clone(), Properties).unwrap();
             chunk.set_generation_stage(stage);
             chunk.set_below_zero_retrogen(Some(BelowZeroRetrogen::new(target, vec![]).unwrap()));
             let mut region =
@@ -436,10 +451,10 @@ fn retained_upgrade_status_allows_old_biome_reads() {
 fn spread_out_regions_route_like_dense_ones() {
     // Chunks too far apart for a grid over their bounding box (fixtures put
     // one at the far edge of the world beside the origin's neighbours).
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     let context = WorldGenerationContext::new(0, 16, 8);
     let chunk =
-        |x, z| TerrainChunk::new(ChunkPos::new(x, z), 0, 16, &registry, Properties).unwrap();
+        |x, z| TerrainChunk::new(ChunkPos::new(x, z), 0, 16, registry.clone(), Properties).unwrap();
     for far in [4_194_304, -4_194_304] {
         let mut region = TerrainRegion::new(
             vec![chunk(0, 0), chunk(far, 0), chunk(1, -1), chunk(-1, 1)],
@@ -479,11 +494,12 @@ fn spread_out_regions_route_like_dense_ones() {
 /// surface; the maps end as when every write updates them.
 #[test]
 fn worldgen_writes_keep_heightmaps_as_updating_each_write() {
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     for stage in [PreLightChunkStage::Biomes, PreLightChunkStage::Terrain] {
         let new = || {
             let mut chunk =
-                TerrainChunk::new(ChunkPos::new(2, -3), -32, 64, &registry, Properties).unwrap();
+                TerrainChunk::new(ChunkPos::new(2, -3), -32, 64, registry.clone(), Properties)
+                    .unwrap();
             chunk.set_generation_stage(stage);
             chunk.prime_heightmaps(stage.heightmaps()).unwrap();
             chunk

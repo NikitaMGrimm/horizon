@@ -19,8 +19,8 @@ fn a_pearl_feels_the_water_its_box_touches() {
             root.to_path_buf(),
         ))
         .unwrap();
-    let registry = assets.registry;
-    let facts = horizon_client::blocks::BlockFacts::load(&root, registry).unwrap();
+    let registry = assets.registry.clone();
+    let facts = horizon_client::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
     let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
     let data = horizon_client::mobs::MobData::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -33,13 +33,14 @@ fn a_pearl_feels_the_water_its_box_touches() {
     let defaults = horizon_world::item_defaults::read(&root).unwrap();
     let items = horizon_client::items::Items::load(
         &root,
-        registry,
+        &registry,
         &facts,
         &horizon_world::loot::PackOverlay::NONE,
         &defaults,
     )
     .unwrap();
-    let collision = std::sync::Arc::new(horizon_client::collisions::load(&root, registry).unwrap());
+    let collision =
+        std::sync::Arc::new(horizon_client::collisions::load(&root, registry.clone()).unwrap());
     let suffocation =
         horizon_client::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation)
             .unwrap();
@@ -63,7 +64,7 @@ fn a_pearl_feels_the_water_its_box_touches() {
         loop_context: &crate::game::test_server_load()
             .loop_context(horizon_world::native_load_context::LoopSide::Server, []),
         world: &world,
-        registry,
+        registry: &registry,
         facts: &facts,
         fluid_tables: &motion.fluids,
         attributes: &motion.attributes,

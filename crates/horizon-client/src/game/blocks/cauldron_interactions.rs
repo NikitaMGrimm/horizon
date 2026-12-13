@@ -121,7 +121,7 @@ impl mod_api::CauldronInteractions for Registrar<'_> {
                 .ok_or(Error::UnknownBlock)?
                 .to_string();
             let item = mod_api::__private::item_key_id(item)
-                .filter(|id| self.items.items.contains_key(*id))
+                .filter(|id| self.items.items.contains_key(id.as_str()))
                 .ok_or(Error::UnknownItem)?
                 .to_string();
             self.insert(
@@ -140,8 +140,8 @@ impl mod_api::CauldronInteractions for Registrar<'_> {
         item: mod_api::ItemKey,
         handler: Arc<dyn mod_api::Interaction>,
     ) -> std::result::Result<(), mod_api::CauldronRegistrationError> {
-        let Some(item) =
-            mod_api::__private::item_key_id(item).filter(|id| self.items.items.contains_key(*id))
+        let Some(item) = mod_api::__private::item_key_id(item)
+            .filter(|id| self.items.items.contains_key(id.as_str()))
         else {
             self.error = Some(mod_api::CauldronRegistrationError::UnknownItem);
             return Err(mod_api::CauldronRegistrationError::UnknownItem);
@@ -192,7 +192,7 @@ impl Game<'_> {
         let mut registrar = Registrar {
             table: Table::default(),
             items,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             all: Vec::new(),
             error: None,
         };

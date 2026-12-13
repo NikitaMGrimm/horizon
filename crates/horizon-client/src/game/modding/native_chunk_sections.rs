@@ -3,10 +3,10 @@
 //! (`level_read_saved_chunk`), and the saved chunks erased while the server runs (`level_delete_chunks`).
 use super::Game;
 use horizon_client::blocks::BlockFacts;
+use horizon_client::fast_hash::FxHashMap;
 use horizon_client::{chunk::Chunk, save::SaveDir};
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use mod_api::{ChunkRef, LevelRef, SavedChunkState, SectionData};
-use horizon_client::fast_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -145,7 +145,7 @@ struct Entry {
 struct Job {
     id: u64,
     save: Arc<SaveDir>,
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     biomes: Arc<horizon_client::biome::Biomes>,
     pos: (i32, i32),
 }
@@ -179,7 +179,7 @@ fn reads() -> &'static Reads {
                         };
                         let chunk = job
                             .save
-                            .load_far(job.pos.0, job.pos.1, job.registry, &job.biomes)
+                            .load_far(job.pos.0, job.pos.1, &job.registry, &job.biomes)
                             .map(Box::new);
                         if let Ok(mut entries) = entries.lock()
                             && let Some(entry) = entries.get_mut(&job.id)
@@ -262,7 +262,7 @@ impl Game<'_> {
         let job = Job {
             id,
             save: self.save.clone(),
-            registry: self.pack.assets.registry,
+            registry: self.pack.assets.registry.clone(),
             biomes: world_biomes_arc(self),
             pos: (pos[0], pos[1]),
         };
@@ -418,11 +418,11 @@ mod tests {
     fn saved_chunks_read_off_the_tick_and_delete_only_unloaded_ones() {
         with_game(|game| {
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let mut saved = Chunk::empty(3, 3);
             saved.lit = true;
             game.save
-                .save(&[Arc::new(saved)], registry, game.res.biomes())
+                .save(&[Arc::new(saved)], &registry, game.res.biomes())
                 .unwrap();
             let wait = |game: &mut super::Game<'_>, id: u64| {
                 for _ in 0..500 {
@@ -449,7 +449,7 @@ mod tests {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let erased = level.delete_chunks(game, &[(3, 3), (0, 0)]).unwrap();
             assert_eq!(erased, 1, "the loaded chunk stays");
-            assert!(game.save.load(3, 3, registry, game.res.biomes()).is_none());
+            assert!(game.save.load(3, 3, &registry, game.res.biomes()).is_none());
         });
     }
 
@@ -462,7 +462,7 @@ mod tests {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let fence = registry.default_state("minecraft:oak_fence").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             game.world.set(1, 64, 1, fence).unwrap();

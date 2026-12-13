@@ -211,7 +211,7 @@ mod tests {
 
     /// Publish this mod's parts, resolved against `tags`, and an empty worldgen context: what a
     /// server does when its world opens.
-    fn publish(registry: &'static BlockRegistry) {
+    fn publish(registry: &Arc<BlockRegistry>) {
         let tags = HashMap::new();
         let parts = mod_api::__private::prepare_parts(
             &tags,
@@ -230,7 +230,7 @@ mod tests {
         native_worldgen_parts::publish(
             parts.as_ref(),
             &block_state::current().unwrap(),
-            registry,
+            registry.clone(),
             Arc::new(super::super::native_world_read::prepare_block_tags(
                 &block_tags,
             )),
@@ -251,11 +251,9 @@ mod tests {
         let mods: Mods = vec![ModEntry::new("standing", Box::new(Standing))].into();
         mod_platform::testing::with_mods(mods.clone(), || {
             crate::game::api_values::install_parts(&mods).unwrap();
-            let registry: &'static BlockRegistry = Box::leak(Box::new(
-                BlockRegistry::from_facts_json(FACTS.as_bytes()).unwrap(),
-            ));
-            resolve_block_definitions(registry).unwrap();
-            publish(registry);
+            let registry = Arc::new(BlockRegistry::from_facts_json(FACTS.as_bytes()).unwrap());
+            resolve_block_definitions(&registry).unwrap();
+            publish(&registry);
             f()
         })
     }

@@ -492,7 +492,7 @@ mod tests {
             game.block_ticks
                 .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
                 .unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let anvil = registry.default_state("minecraft:anvil").unwrap();
             // A falling stalactite tip: pointing down, nothing above to hang from.
@@ -576,7 +576,7 @@ mod tests {
             game.block_ticks
                 .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
                 .unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let water = registry.default_state("minecraft:water").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let powder = registry
@@ -631,7 +631,7 @@ mod tests {
     #[ignore = "daily"]
     fn fast_concrete_powder_sets_in_the_first_water_source_it_crossed() {
         with_game(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let water = registry.default_state("minecraft:water").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();

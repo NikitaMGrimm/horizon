@@ -52,7 +52,7 @@ fn fixture() -> (Tag, Tag) {
 #[test]
 fn rejects_foreign_incomplete_and_malformed_definitions() {
     let (r, valid) = fixture();
-    let registry = BlockRegistry::from_nbt(&r).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&r).unwrap());
     for (key, value) in [
         ("DataVersion", Tag::Int(0)),
         ("states", Tag::List(vec![])),
@@ -67,7 +67,7 @@ fn rejects_foreign_incomplete_and_malformed_definitions() {
     ] {
         let mut bad = valid.clone();
         *bad.get_mut(key).unwrap() = value;
-        assert!(MovementProperties::from_nbt(&bad, &registry).is_err());
+        assert!(MovementProperties::from_nbt(&bad, registry.clone()).is_err());
     }
     for (key, value) in [("friction", Tag::Int(1)), ("fenceGate", Tag::Byte(2))] {
         let mut bad = valid.clone();
@@ -77,7 +77,7 @@ fn rejects_foreign_incomplete_and_malformed_definitions() {
             .unwrap()
             .get_mut(key)
             .unwrap() = value;
-        assert!(MovementProperties::from_nbt(&bad, &registry).is_err());
+        assert!(MovementProperties::from_nbt(&bad, registry.clone()).is_err());
     }
     let mut bad = valid.clone();
     let Tag::Compound(blocks) = bad.get_mut("blocks").unwrap() else {
@@ -87,13 +87,13 @@ fn rejects_foreign_incomplete_and_malformed_definitions() {
         "minecraft:unknown".into(),
         blocks.values().next().unwrap().clone(),
     );
-    assert!(MovementProperties::from_nbt(&bad, &registry).is_err());
+    assert!(MovementProperties::from_nbt(&bad, registry.clone()).is_err());
 }
 #[test]
 fn reloaded_tags_preserve_previous_binding_and_coefficients() {
     let (r, data) = fixture();
-    let registry = BlockRegistry::from_nbt(&r).unwrap();
-    let properties = MovementProperties::from_nbt(&data, &registry).unwrap();
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&r).unwrap());
+    let properties = MovementProperties::from_nbt(&data, registry.clone()).unwrap();
     let empty = properties.bind(&MovementTags::default()).unwrap();
     let mut tags = MovementTags::default();
     tags.fences.insert("minecraft:stone".into());
@@ -160,8 +160,8 @@ fn powder_snow_flag_is_preserved_across_rebind() {
             ]),
         ),
     ]);
-    let registry = BlockRegistry::from_nbt(&registry_nbt).unwrap();
-    let bound = MovementProperties::from_nbt(&movement, &registry)
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_nbt).unwrap());
+    let bound = MovementProperties::from_nbt(&movement, registry.clone())
         .unwrap()
         .bind(&MovementTags::default())
         .unwrap();
@@ -188,8 +188,8 @@ fn provider_errors_and_unknown_states_remain_distinct() {
         }
     }
     let (r, data) = fixture();
-    let registry = BlockRegistry::from_nbt(&r).unwrap();
-    let properties = MovementProperties::from_nbt(&data, &registry)
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&r).unwrap());
+    let properties = MovementProperties::from_nbt(&data, registry.clone())
         .unwrap()
         .bind(&MovementTags::default())
         .unwrap();
@@ -232,8 +232,8 @@ fn edited_block_factors_combine_as_the_blocks_own() {
         }
     }
     let (r, data) = fixture();
-    let registry = BlockRegistry::from_nbt(&r).unwrap();
-    let properties = MovementProperties::from_nbt(&data, &registry)
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&r).unwrap());
+    let properties = MovementProperties::from_nbt(&data, registry.clone())
         .unwrap()
         .bind(&MovementTags::default())
         .unwrap();

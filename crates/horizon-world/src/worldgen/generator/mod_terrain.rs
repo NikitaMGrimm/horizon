@@ -66,8 +66,8 @@ impl ModTerrain {
     /// keeps (`ChunkStatus.NOISE`'s), which the material rule and the carvers read.
     pub(super) fn fill(
         &self,
-        chunk: &mut TerrainChunk<'_, GenBlockStates>,
-        registry: &'static BlockRegistry,
+        chunk: &mut TerrainChunk<GenBlockStates>,
+        registry: &BlockRegistry,
         seed: i64,
         [min_y, height]: [i32; 2],
         biomes: &BiomeChunk<BiomeId>,
@@ -88,20 +88,20 @@ impl ModTerrain {
 }
 
 /// The proto chunk as a mod's generator writes it: its noise range only.
-struct Filling<'a, 'r> {
-    chunk: &'a mut TerrainChunk<'r, GenBlockStates>,
+struct Filling<'a> {
+    chunk: &'a mut TerrainChunk<GenBlockStates>,
     /// The chunk's biome cells, filled before the terrain.
     biomes: &'a BiomeChunk<BiomeId>,
     data: &'a GeneratorData,
-    registry: &'static BlockRegistry,
+    registry: &'a BlockRegistry,
     level: &'a str,
     seed: i64,
     min_y: i32,
     height: i32,
 }
 
-impl ChunkAccess for Filling<'_, '_> {
-    fn registry(&self) -> &'static BlockRegistry {
+impl ChunkAccess for Filling<'_> {
+    fn registry(&self) -> &BlockRegistry {
         self.registry
     }
     fn pos(&self) -> ChunkPos {
@@ -313,7 +313,7 @@ mod tests {
             let root = std::path::PathBuf::from(
                 std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
             );
-            let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+            let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
             GeneratorData::load(&root.join("worldgen"), registry).unwrap()
         })
         .clone()
@@ -696,7 +696,7 @@ mod tests {
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
         );
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
         let mut bare = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
         let fields = Arc::get_mut(&mut bare).expect("a fresh load");
         fields.feature_resources = None;

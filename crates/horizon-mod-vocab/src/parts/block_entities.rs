@@ -29,35 +29,45 @@ pub fn block_entity_transforms()
 }
 
 /// The registered saved-data transform, looked up only during structure placement.
-pub fn block_entity_transform(id: &str) -> Option<&'static dyn crate::BlockEntityTransform> {
-    installed()?
-        .block_entity_transforms
-        .get(id)
-        .map(AsRef::as_ref)
+pub fn block_entity_transform(id: &str) -> Option<InstalledRef<dyn crate::BlockEntityTransform>> {
+    match installed()? {
+        InstalledHandle::Static(installed) => installed
+            .block_entity_transforms
+            .get(id)
+            .map(|transform| InstalledRef::static_ref(&**transform)),
+        InstalledHandle::Test(installed) => installed
+            .block_entity_transforms
+            .get(id)
+            .map(|transform| InstalledRef::owned(transform.clone())),
+    }
 }
 
 /// Owned declarations of the block entity types mods registered.
 /// The game converts these snapshots to its content model when registration freezes.
-pub fn block_entity_types() -> &'static [BlockEntityTypeDecl] {
-    installed().map_or(&[], |installed| &installed.block_entity_types)
+pub fn block_entity_types() -> InstalledRef<[BlockEntityTypeDecl]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.block_entity_types)
+    })
 }
 
 pub(crate) fn resolved_block_entity_types()
--> &'static OnceLock<horizon_mod_runtime::registry_keys::Names> {
+-> InstalledRef<OnceLock<horizon_mod_runtime::registry_keys::Names>> {
     static EMPTY: OnceLock<horizon_mod_runtime::registry_keys::Names> = OnceLock::new();
-    installed().map_or(&EMPTY, |installed| &installed.resolved_block_entity_types)
+    installed().map_or(InstalledRef::static_ref(&EMPTY), |handle| {
+        handle.ref_of(|installed| &installed.resolved_block_entity_types)
+    })
 }
 
 impl HookParts {
-    pub(crate) fn block_entity<'k>(
+    pub(crate) fn block_entity<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn BlockEntityPart>] {
         attached(&self.block_entities, id)
     }
-    pub(crate) fn block_entity_kind<'k>(
+    pub(crate) fn block_entity_kind<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn BlockEntityPart>] {
         attached(&self.block_entity_kinds, id)
     }
@@ -73,45 +83,73 @@ pub fn block_providers<T: ?Sized + 'static>(
     host: &dyn Host,
     at: BlockSide,
 ) -> Option<BlockProviders<T>> {
-    let keys = &installed()?.keys;
     // Each table checked for the capability first, so a lookup no mod answers reads nothing at
     // the position.
-    let entity = match keys.capabilities.contains_key(key.name) {
-        true => providers_at(
-            &keys.capabilities,
-            key.name,
-            at.kind(host)
-                .and_then(crate::content::registry_keys::block_entity_type_name),
-        ),
-        false => &[],
-    };
-    let block = match keys.block_capabilities.contains_key(key.name) {
-        true => providers_at(
-            &keys.block_capabilities,
-            key.name,
-            at.level
-                .block(host, at.pos)
-                .and_then(crate::content::registry_keys::block_id),
-        ),
-        false => &[],
-    };
-    if entity.is_empty() && block.is_empty() {
-        return None;
+    fn slices<'a, T: ?Sized + 'static>(
+        installed: &'a Installed,
+        key: &CapabilityKey<T>,
+        host: &dyn Host,
+        at: BlockSide,
+    ) -> (
+        &'a [CapabilityPart<BlockProviderOf>],
+        &'a [CapabilityPart<BlockProviderOf>],
+    ) {
+        let keys = &installed.keys;
+        let entity = match keys.capabilities.contains_key(key.name) {
+            true => {
+                let entity_name = at
+                    .kind(host)
+                    .and_then(crate::content::registry_keys::block_entity_type_name);
+                providers_at(&keys.capabilities, key.name, entity_name.as_deref())
+            }
+            false => &[],
+        };
+        let block = match keys.block_capabilities.contains_key(key.name) {
+            true => {
+                let block_name = at
+                    .level
+                    .block(host, at.pos)
+                    .and_then(crate::content::registry_keys::block_id);
+                providers_at(&keys.block_capabilities, key.name, block_name.as_deref())
+            }
+            false => &[],
+        };
+        (entity, block)
     }
-    Some(BlockProviders {
-        entity,
-        block,
-        at,
-        handler: PhantomData,
-    })
+    match installed()? {
+        InstalledHandle::Static(installed) => {
+            let (entity, block) = slices(installed, key, host, at);
+            if entity.is_empty() && block.is_empty() {
+                return None;
+            }
+            Some(BlockProviders {
+                entity: InstalledRef::static_ref(entity),
+                block: InstalledRef::static_ref(block),
+                at,
+                handler: PhantomData,
+            })
+        }
+        InstalledHandle::Test(installed) => {
+            let (entity, block) = slices(&installed, key, host, at);
+            if entity.is_empty() && block.is_empty() {
+                return None;
+            }
+            Some(BlockProviders {
+                entity: InstalledRef::owned(Arc::from(entity)),
+                block: InstalledRef::owned(Arc::from(block)),
+                at,
+                handler: PhantomData,
+            })
+        }
+    }
 }
 
 // no wire: provider lookup borrows static capability dispatch tables and process-local type identity.
 /// A position's providers of one capability ([`block_providers`]).
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct BlockProviders<T: ?Sized + 'static> {
-    pub(crate) entity: &'static [CapabilityPart<BlockProviderOf>],
-    pub(crate) block: &'static [CapabilityPart<BlockProviderOf>],
+    pub(crate) entity: InstalledRef<[CapabilityPart<BlockProviderOf>]>,
+    pub(crate) block: InstalledRef<[CapabilityPart<BlockProviderOf>]>,
     pub(crate) at: BlockSide,
     pub(crate) handler: PhantomData<fn() -> Box<T>>,
 }
@@ -124,7 +162,7 @@ impl<T: ?Sized + 'static> BlockProviders<T> {
         let at = self.at;
         let answer = ask_providers(
             host,
-            |index| next_merged(self.entity, self.block, index),
+            |index| next_merged(&self.entity, &self.block, index),
             BlockProviderOf::get::<T>,
             |provider, host| provider.provide(host, at),
             |_| game,

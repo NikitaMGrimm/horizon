@@ -203,8 +203,8 @@ impl Game<'_> {
         if cells.len() > MAX_CELLS {
             return Err(TransferError::TooManyCells(cells.len()));
         }
-        let registry = self.pack.assets.registry;
-        envelope_preflight(registry).map_err(|_| TransferError::Envelope)?;
+        let registry = self.pack.assets.registry.clone();
+        envelope_preflight(&registry).map_err(|_| TransferError::Envelope)?;
 
         // Preflight: loaded chunks; plain blocks or passive block
         // entities (this slice moves containers; ticking adapters are
@@ -405,7 +405,7 @@ impl Game<'_> {
         // still hold exactly the state and the entity the images were
         // built from. A mismatch refuses with the world and the store
         // untouched.
-        self.revalidate_cells(&operation_cells, registry)?;
+        self.revalidate_cells(&operation_cells, &registry)?;
 
         // From here the path runs forward to `committed`. The lift is
         // under arismoko/horizon#2488's obligation, fenced until the barrier confirms.
@@ -518,8 +518,8 @@ impl Game<'_> {
         if rotation != [1.0, 0.0, 0.0, 0.0] {
             return Err(TransferError::RotationNeedsAdapter);
         }
-        let registry = self.pack.assets.registry;
-        envelope_preflight(registry).map_err(|_| TransferError::Envelope)?;
+        let registry = self.pack.assets.registry.clone();
+        envelope_preflight(&registry).map_err(|_| TransferError::Envelope)?;
 
         #[cfg(test)]
         let capacity = self
@@ -985,7 +985,7 @@ impl Game<'_> {
         // SaveDir::root is the dimension folder; the regions live in its
         // region/ child.
         let region = self.save.root.join("region");
-        let states = crate::carrier_store::RegistryStates::new(self.pack.assets.registry);
+        let states = crate::carrier_store::RegistryStates::new(&self.pack.assets.registry);
         crate::carrier_store::recover(&mut store, &region, &states, self.dim.id())
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -1009,8 +1009,11 @@ impl Game<'_> {
         if chunks.is_empty() {
             return Ok(());
         }
-        self.save
-            .save_later(&chunks, self.pack.assets.registry, world_biomes!(self))?;
+        self.save.save_later(
+            &chunks,
+            self.pack.assets.registry.clone(),
+            world_biomes!(self),
+        )?;
         self.save.flush()
     }
 }
@@ -1067,7 +1070,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
@@ -1180,7 +1183,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
             game.carrier_assemble(52, &[BlockPos::new(4, 64, 4)])
@@ -1219,7 +1222,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let furnace = registry.default_state("minecraft:furnace").unwrap();
             game.world.set(4, 64, 4, furnace).unwrap();
             game.world.block_entities.insert(
@@ -1273,7 +1276,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             // Eight live index entries are allowed; tombstones have their
             // own independent section bound.
@@ -1325,7 +1328,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.carrier_fences.capacity_override = Some(0);
             game.world.set(4, 64, 4, chest).unwrap();
@@ -1361,7 +1364,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
@@ -1438,7 +1441,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
             let entity = horizon_client::chunk::block_entity::BlockEntity::Chest(vec![
@@ -1472,7 +1475,7 @@ mod tests {
                 },
             }];
             assert!(matches!(
-                game.revalidate_cells(&images, registry),
+                game.revalidate_cells(&images, &registry),
                 Err(TransferError::SavedBlockEntity([4, 64, 4]))
             ));
             assert_eq!(game.world.block(4, 64, 4), chest);
@@ -1524,7 +1527,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
             game.carrier_assemble(61, &[BlockPos::new(4, 64, 4)])
@@ -1578,7 +1581,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             for pos in sparse {
                 game.world.set(pos.x, pos.y, pos.z, stone).unwrap();
@@ -1642,7 +1645,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             // Oak stairs, facing north, half bottom — not the default
             // (the default stairs face north only by luck; resolve the
             // exact state and check it differs from the default).
@@ -1718,7 +1721,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
@@ -1754,7 +1757,7 @@ mod tests {
                 _ => panic!("the store must reopen"),
             };
             let region = root.join("dimensions/minecraft/overworld/region");
-            let states = crate::carrier_store::RegistryStates::new(registry);
+            let states = crate::carrier_store::RegistryStates::new(&registry);
             let report =
                 crate::carrier_store::recover(&mut store, &region, &states, "minecraft:overworld")
                     .unwrap();
@@ -1813,7 +1816,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
 
@@ -1838,7 +1841,7 @@ mod tests {
                 _ => panic!("the store must reopen"),
             };
             let region = root.join("dimensions/minecraft/overworld/region");
-            let states = crate::carrier_store::RegistryStates::new(registry);
+            let states = crate::carrier_store::RegistryStates::new(&registry);
             let report =
                 crate::carrier_store::recover(&mut store, &region, &states, "minecraft:overworld")
                     .unwrap();
@@ -1884,7 +1887,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
 
@@ -1921,7 +1924,7 @@ mod tests {
                 crate::carrier_store::Opened::Live(store) => store,
                 _ => panic!("the store must reopen"),
             };
-            let states = crate::carrier_store::RegistryStates::new(registry);
+            let states = crate::carrier_store::RegistryStates::new(&registry);
             let report =
                 crate::carrier_store::recover(&mut store, &region, &states, "minecraft:overworld")
                     .unwrap();
@@ -1975,7 +1978,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
@@ -2015,7 +2018,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
             game.carrier_assemble(5, &[BlockPos::new(4, 64, 4)])
@@ -2052,7 +2055,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
             game.carrier_assemble(6, &[BlockPos::new(4, 64, 4)])
@@ -2087,7 +2090,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
@@ -2111,9 +2114,9 @@ mod tests {
                     entity: None,
                 },
             }];
-            assert!(game.revalidate_cells(&images, registry).is_ok());
+            assert!(game.revalidate_cells(&images, &registry).is_ok());
             game.world.set(4, 64, 4, stone).unwrap();
-            match game.revalidate_cells(&images, registry) {
+            match game.revalidate_cells(&images, &registry) {
                 Err(TransferError::Revalidation(pos)) => assert_eq!(pos, [4, 64, 4]),
                 other => panic!("expected a revalidation refusal, got {other:?}"),
             }
@@ -2139,7 +2142,7 @@ mod tests {
             // The fixture world pre-exists with its data folder, as an
             // opened world would.
             game.world.carrier_data_existed_at_open = true;
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
 
             // The transfer happens in the Nether, opened on demand.
@@ -2276,7 +2279,7 @@ mod tests {
                 root.join("dimensions/minecraft/overworld"),
                 horizon_client::save::LevelShape::OVERWORLD,
             ));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let dirt = registry.default_state("minecraft:dirt").unwrap();
             let mut pre_chunk = horizon_client::chunk::Chunk::empty(0, 0);
@@ -2288,9 +2291,9 @@ mod tests {
 
             // Both snapshots submitted back to back, one barrier: the
             // pre-image's write lands behind the post-state's.
-            save.save_later(&[pre], registry, world_biomes!(game))
+            save.save_later(&[pre], registry.clone(), world_biomes!(game))
                 .unwrap();
-            save.save_later(&[post], registry, world_biomes!(game))
+            save.save_later(&[post], registry.clone(), world_biomes!(game))
                 .unwrap();
             save.flush().unwrap();
 
@@ -2331,7 +2334,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
 
@@ -2375,7 +2378,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let chest = registry.default_state("minecraft:chest").unwrap();
             game.world.set(4, 64, 4, chest).unwrap();
             game.carrier_assemble(14, &[BlockPos::new(4, 64, 4)])
@@ -2512,7 +2515,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             game.world.set(4, 64, 4, stone).unwrap();
             assert!(!game.world.carrier_fences.locks_cell(&[4, 64, 4]));

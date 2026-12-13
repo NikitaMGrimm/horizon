@@ -645,31 +645,34 @@ pub fn load_registry_with_flags(root: &Path) -> io::Result<(BlockRegistry, Vec<(
     Ok(loaded)
 }
 
-pub(super) fn load(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
-    cached(registry, root, || load_uncached(registry, root))
+pub(super) fn load(registry: Arc<BlockRegistry>, root: &Path) -> io::Result<Behaviours> {
+    let build_registry = registry.clone();
+    cached(&registry, root, move || load_uncached(build_registry, root))
 }
 
 /// [`load`] with `block-behaviours.json` already parsed by the caller.
 pub(super) fn load_with_behaviour_json(
-    registry: &BlockRegistry,
+    registry: Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
 ) -> io::Result<Behaviours> {
-    cached(registry, root, || {
-        build_with_behaviour_json(registry, root, behaviour)
+    let build_registry = registry.clone();
+    cached(&registry, root, move || {
+        build_with_behaviour_json(build_registry, root, behaviour)
     })
 }
 
 /// [`load`] with the client's typed gameplay projection. The snapshot is
 /// still tried first: on a hit the projection is not needed.
 pub(super) fn load_with_gameplay<G: GameplayStateSource>(
-    registry: &BlockRegistry,
+    registry: Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
     gameplay_states: &[G],
 ) -> io::Result<Behaviours> {
-    cached(registry, root, || {
-        build_with_gameplay(registry, root, behaviour, gameplay_states)
+    let build_registry = registry.clone();
+    cached(&registry, root, move || {
+        build_with_gameplay(build_registry, root, behaviour, gameplay_states)
     })
 }
 
@@ -687,13 +690,13 @@ fn cached(
     Ok(behaviours)
 }
 
-fn load_uncached(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
+fn load_uncached(registry: Arc<BlockRegistry>, root: &Path) -> io::Result<Behaviours> {
     let behaviour = read_json(&root.join("block-behaviours.json"))?;
     build_with_behaviour_json(registry, root, &behaviour)
 }
 
 fn build_with_behaviour_json(
-    registry: &BlockRegistry,
+    registry: Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
 ) -> io::Result<Behaviours> {
@@ -705,12 +708,12 @@ fn build_with_behaviour_json(
 }
 
 fn build_with_gameplay<G: GameplayStateSource>(
-    registry: &BlockRegistry,
+    registry: Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
     gameplay_states: &[G],
 ) -> io::Result<Behaviours> {
-    let mut table = StateTable::new(registry)?;
+    let mut table = StateTable::new(&registry)?;
     let props = Props::resolve(&mut table);
     let named = Named::resolve(&table)?;
     let blocks_json = behaviour["blocks"]
@@ -780,7 +783,8 @@ fn build_with_gameplay<G: GameplayStateSource>(
     };
 
     // Collision shapes.
-    let collision_file = BlockTableFile::open(&root.join("cached-collision.nbt"), registry)?;
+    let collision_file =
+        BlockTableFile::open(&root.join("cached-collision.nbt"), registry.clone())?;
     let cached = CachedCollisionRegistry::from_table(collision_file.table("collision")?)?;
     let mut shapes: Vec<VoxelShape> = Vec::new();
     let mut shape_ids = Vec::with_capacity(table.state_count());
@@ -1177,7 +1181,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
     }
 
     let potted_by_content = potted_by_content(&blocks, &table);
-    let liquid_blocks = FluidBlockBindings::new(registry)?;
+    let liquid_blocks = FluidBlockBindings::new(&registry)?;
     let mut dynamic = HashMap::new();
     for (id, fact) in facts.iter().enumerate() {
         if fact.shape < 0 {

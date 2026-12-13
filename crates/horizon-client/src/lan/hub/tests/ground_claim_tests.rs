@@ -55,7 +55,7 @@ fn shape_tag(shape: &VoxelShape) -> Tag {
 }
 
 /// A block registry of air alone, and its (empty) collision table.
-pub(super) fn air_only() -> (BlockRegistry, Tag) {
+pub(super) fn air_only() -> (Arc<BlockRegistry>, Tag) {
     let states = vec![Tag::compound([("id", Tag::String("minecraft:air".into()))])];
     let registry = BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -69,12 +69,12 @@ pub(super) fn air_only() -> (BlockRegistry, Tag) {
         ("shapes", Tag::List(vec![shape_tag(&VoxelShape::empty())])),
         ("cached_shapes", Tag::IntArray(vec![0])),
     ]);
-    (registry, table)
+    (Arc::new(registry), table)
 }
 
 /// A block registry of `blocks` with their properties, one state each (the first the default),
 /// none with a shape.
-fn shapeless(blocks: &[(&str, &[(&str, &str)])]) -> (BlockRegistry, Tag) {
+fn shapeless(blocks: &[(&str, &[(&str, &str)])]) -> (Arc<BlockRegistry>, Tag) {
     let states: Vec<_> = blocks
         .iter()
         .map(|&(id, properties)| {
@@ -106,7 +106,7 @@ fn shapeless(blocks: &[(&str, &[(&str, &str)])]) -> (BlockRegistry, Tag) {
         ("shapes", Tag::List(vec![shape_tag(&VoxelShape::empty())])),
         ("cached_shapes", Tag::IntArray(vec![0; blocks.len()])),
     ]);
-    (registry, table)
+    (Arc::new(registry), table)
 }
 
 /// A status-only move that claims the ground.
@@ -143,7 +143,7 @@ fn claim_the_ground_over(
             ("minecraft:water", &[("level", "0")]),
         ])
     };
-    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let cached = CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
     let mut world = World::new(BlockStateId(0), 0);
     for &(x, z) in held {

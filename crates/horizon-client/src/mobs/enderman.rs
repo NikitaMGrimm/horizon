@@ -772,10 +772,10 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
-        let items = Items::load(&root, registry, &facts, &PackOverlay::NONE, &defaults).unwrap();
+        let items = Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults).unwrap();
         let loot = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
         let death = |mob_drops| drops::Death {
             loot: &loot,
@@ -810,7 +810,7 @@ mod tests {
                         let tool = carried_block_tool();
                         let roll = carried_block_roll(&tool);
                         let stacks = Some((&mut sequences, 0));
-                        let stacks = items.block_drops(registry, state, roll, &mut random, stacks);
+                        let stacks = items.block_drops(&registry, state, roll, &mut random, stacks);
                         stacks.into_iter().filter(carried_block_drop_kept).collect()
                     }
                     _ => Vec::new(),

@@ -97,7 +97,7 @@ struct Shared<'a> {
     types: &'a MobTypes,
     biomes: &'a Biomes,
     structures: &'a StructureSpawns,
-    collision: &'a BlockCollisionRegistry<'a>,
+    collision: &'a BlockCollisionRegistry,
     air: BlockStateId,
     /// Every entity type id (`entity-types.json`).
     entity_types: &'a HashSet<String>,
@@ -531,8 +531,8 @@ pub fn main() -> horizon_client::Result<()> {
     );
     let input = fs::read_to_string(args.get(2).ok_or("missing INPUT")?)?;
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
-    let facts = BlockFacts::load(root, registry)?;
+    let registry = assets.registry.clone();
+    let facts = BlockFacts::load(root, registry.clone())?;
     let data = MobData::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
         &facts,
@@ -551,7 +551,7 @@ pub fn main() -> horizon_client::Result<()> {
         root.to_path_buf(),
     ))?;
     let structures = StructureSpawns::load(root);
-    let collision = collisions::load(root, registry)?;
+    let collision = collisions::load(root, registry.clone())?;
     let entity_types: HashSet<String> = fs::read(root.join("entity-types.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -799,7 +799,7 @@ pub fn main() -> horizon_client::Result<()> {
             spawner_case(&world, &get, &mut random, &mut log)?;
         } else if mode == "trial" {
             let loot = loot.as_ref().ok_or("no loot tables")?;
-            trial_case(&world, registry, loot, &get, &mut random, &mut log)?;
+            trial_case(&world, &registry, loot, &get, &mut random, &mut log)?;
         } else if mode == "vault" {
             let loot = loot.as_ref().ok_or("no loot tables")?;
             vault_case(world.players.clone(), loot, &get, &mut random, &mut log)?;

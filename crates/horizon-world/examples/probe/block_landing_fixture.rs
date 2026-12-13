@@ -43,16 +43,16 @@ fn bbox(v: &Value) -> Aabb {
         Vec3::new(number(&v[3]), number(&v[4]), number(&v[5])),
     )
 }
-struct World<'a, 'r> {
+struct World<'a> {
     f: &'a Value,
     out: &'a mut dyn Write,
     calls: i64,
     state: BlockStateId,
     air: BlockStateId,
-    collision: &'a CachedCollisionRegistry<'r>,
+    collision: &'a CachedCollisionRegistry,
     entities: Vec<Aabb>,
 }
-impl World<'_, '_> {
+impl World<'_> {
     fn flag(&self, k: &str) -> bool {
         self.f[k].as_bool().unwrap()
     }
@@ -67,7 +67,7 @@ impl World<'_, '_> {
         }
     }
 }
-impl BlockPushWorld for World<'_, '_> {
+impl BlockPushWorld for World<'_> {
     type Error = io::Error;
     fn collision_shape(&mut self, s: BlockStateId, _: BlockPos) -> io::Result<VoxelShape> {
         Ok(self
@@ -101,7 +101,7 @@ impl BlockPushWorld for World<'_, '_> {
         Ok(())
     }
 }
-impl BlockLandingWorld for World<'_, '_> {
+impl BlockLandingWorld for World<'_> {
     type DamageSource = &'static str;
     type Sound = &'static str;
     fn is_server_level(&self) -> bool {
@@ -237,10 +237,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
     let data = read("movement-properties.nbt")?;
-    let properties = MovementProperties::from_nbt(&data, &registry)?;
-    let collision = CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?;
+    let properties = MovementProperties::from_nbt(&data, registry.clone())?;
+    let collision =
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?;
     let raw: BTreeMap<String, Value> =
         serde_json::from_str(&fs::read_to_string(dir.join("landing-definitions.json"))?)?;
     let mut definitions = BTreeMap::new();

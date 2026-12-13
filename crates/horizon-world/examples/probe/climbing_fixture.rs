@@ -74,14 +74,14 @@ impl ClimbingWorld for World<'_> {
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).unwrap();
     let dir = Path::new(&arg);
-    let registry = BlockRegistry::from_nbt(
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(
         &nbt::read_named(
             &fs::read(dir.join("block-registry.nbt"))?,
             Limits::default(),
         )?
         .0
         .tag,
-    )?;
+    )?);
     let info: Value = serde_json::from_str(&fs::read_to_string(dir.join("info.json"))?)?;
     let names = |key: &str| -> BTreeSet<String> {
         info[key]
@@ -100,18 +100,18 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bindings = Vec::new();
     for c in &climb {
         for g in &glide {
-            bindings.push(ClimbingRegistry::new(&registry, &trapdoors, c, g)?);
+            bindings.push(ClimbingRegistry::new(registry.clone(), &trapdoors, c, g)?);
         }
     }
     let invalid = BTreeSet::from(["horizon:missing".to_owned()]);
-    assert!(ClimbingRegistry::new(&registry, &invalid, &climb[0], &glide[0]).is_err());
-    assert!(ClimbingRegistry::new(&registry, &trapdoors, &invalid, &glide[0]).is_err());
-    assert!(ClimbingRegistry::new(&registry, &trapdoors, &climb[0], &invalid).is_err());
+    assert!(ClimbingRegistry::new(registry.clone(), &invalid, &climb[0], &glide[0]).is_err());
+    assert!(ClimbingRegistry::new(registry.clone(), &trapdoors, &invalid, &glide[0]).is_err());
+    assert!(ClimbingRegistry::new(registry.clone(), &trapdoors, &climb[0], &invalid).is_err());
     // A tagged block that is not a trapdoor (stone has no `open`) is not an error: vanilla tests
     // `instanceof TrapDoorBlock`, so it is just not one.
     assert!(
         ClimbingRegistry::new(
-            &registry,
+            registry.clone(),
             &BTreeSet::from(["minecraft:stone".to_owned()]),
             &climb[0],
             &glide[0]
@@ -123,7 +123,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_climbable_tag(BlockStateId(u32::MAX))
             .is_err()
     );
-    assert!(std::ptr::eq(bindings[0].registry(), &registry));
+    assert!(std::ptr::eq(bindings[0].registry(), &*registry));
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
         let f: Value = serde_json::from_str(line)?;

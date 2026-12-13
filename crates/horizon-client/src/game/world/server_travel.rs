@@ -2846,7 +2846,7 @@ pub(super) mod credits_respawn_tests {
             }
         }
         let charged = {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let id = registry.default_state("minecraft:respawn_anchor").unwrap();
             let mut value = registry.state(id).unwrap().clone();
             value.properties.insert("charges".into(), "1".into());

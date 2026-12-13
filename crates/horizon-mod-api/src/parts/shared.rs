@@ -284,6 +284,7 @@ pub(crate) fn install_registrar(
     }
     let game_rule_slots = slots.expect("every schema refusal was collected");
     let installed = Installed {
+        epoch: 0,
         biome_modifiers: registrar.biome_modifiers,
         biome_regions: {
             let mut regions = registrar.biome_regions;

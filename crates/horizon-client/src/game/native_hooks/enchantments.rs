@@ -37,6 +37,6 @@ impl Game<'_> {
         };
         self.stations()
             .enchantments
-            .can_enchant(self.items(), id, item)
+            .can_enchant(self.items(), id, &item)
     }
 }

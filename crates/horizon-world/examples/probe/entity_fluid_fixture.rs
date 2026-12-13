@@ -324,7 +324,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .tag)
     };
     let registry = if dir.join("block-registry.nbt").exists() {
-        Some(BlockRegistry::from_nbt(&load("block-registry.nbt")?)?)
+        Some(std::sync::Arc::new(BlockRegistry::from_nbt(&load(
+            "block-registry.nbt",
+        )?)?))
     } else {
         None
     };
@@ -333,7 +335,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|r| {
             Ok::<_, Box<dyn std::error::Error>>(BlockSupportRegistry::from_nbt(
                 &load("cached-support.nbt")?,
-                r,
+                r.clone(),
             )?)
         })
         .transpose()?;
@@ -353,9 +355,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|i| r.state(BlockStateId(i as u32)).unwrap().name.clone())
                 .collect();
             Ok([
-                FluidRegistry::new(r, &names(&info["blocks_flow"]), &ice)?,
-                FluidRegistry::new(r, &BTreeSet::new(), &ice)?,
-                FluidRegistry::new(r, &all, &ice)?,
+                FluidRegistry::new(r.clone(), &names(&info["blocks_flow"]), &ice)?,
+                FluidRegistry::new(r.clone(), &BTreeSet::new(), &ice)?,
+                FluidRegistry::new(r.clone(), &all, &ice)?,
             ])
         })
         .transpose()?;

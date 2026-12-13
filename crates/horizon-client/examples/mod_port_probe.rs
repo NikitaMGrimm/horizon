@@ -108,18 +108,18 @@ fn main() -> Result<()> {
     .map_err(step("content root"))?;
     let built = began.elapsed().as_secs_f64();
     let assets = Assets::load(&root).map_err(step("assets"))?;
-    let registry = assets.registry;
-    let facts = BlockFacts::load(&root, registry).map_err(step("block facts"))?;
+    let registry = assets.registry.clone();
+    let facts = BlockFacts::load(&root, registry.clone()).map_err(step("block facts"))?;
     let defaults =
         horizon_world::item_defaults::read(&root).map_err(|error| format!("items: {error}"))?;
-    let items = Items::load(&root, registry, &facts, &PackOverlay::NONE, &defaults)
+    let items = Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults)
         .map_err(step("items"))?;
     let recipes = Recipes::load(&root, &items, &PackOverlay::NONE, &server_load())
         .map_err(step("recipes"))?;
     let stations = StationRecipes::load(&root, &items, &PackOverlay::NONE, &server_load());
     let enchantments = Enchantments::load(&root, &defaults)?;
     let collisions =
-        horizon_client::collisions::load(&root, registry).map_err(step("collisions"))?;
+        horizon_client::collisions::load(&root, registry.clone()).map_err(step("collisions"))?;
     let loaded = began.elapsed().as_secs_f64() - built;
     let ours = |id: &str| {
         id.split_once(':').is_some_and(|(ns, _)| {
@@ -195,7 +195,7 @@ fn main() -> Result<()> {
                         held: held.as_ref(),
                         ..Default::default()
                     };
-                    for s in items.block_drops(registry, id, roll, &mut random, None) {
+                    for s in items.block_drops(&registry, id, roll, &mut random, None) {
                         *counts.entry(s.item.to_string()).or_default() += s.count;
                     }
                     drops.insert(t.clone(), json!(counts));

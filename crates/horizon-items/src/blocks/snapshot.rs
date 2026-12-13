@@ -339,11 +339,11 @@ fn store_in(
 pub(super) fn store_in_background(
     dir: &Path,
     root: &Path,
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     facts: &BlockFacts,
     stamps_before: &snapshots::SourceStamps,
 ) -> io::Result<()> {
-    let snapshot = capture(registry, facts)?;
+    let snapshot = capture(&registry, facts)?;
     let (dir, root, stamps_before) = (dir.to_owned(), root.to_owned(), stamps_before.clone());
     let pending = horizon_core::background_writes::begin();
     note_write_started();
@@ -351,7 +351,7 @@ pub(super) fn store_in_background(
         .name("block-facts-snapshot".into())
         .spawn(move || {
             let (_pending, _local_pending) = (pending, PendingWrite);
-            let written = write_checked(&dir, &root, registry, &snapshot, &stamps_before);
+            let written = write_checked(&dir, &root, &registry, &snapshot, &stamps_before);
             if let Err(error) = written {
                 log::debug!("block facts snapshot not written: {error}");
             }

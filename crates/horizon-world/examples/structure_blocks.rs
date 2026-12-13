@@ -30,7 +30,7 @@ fn tag(v: &Value) -> Tag {
         _ => panic!("invalid registry metadata"),
     }
 }
-fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
+fn registry(resources: &Path) -> Result<std::sync::Arc<BlockRegistry>, Error> {
     let facts: Value = serde_json::from_str(&fs::read_to_string(resources.join("facts.json"))?)?;
     let states = facts["states"].as_array().ok_or("facts states")?;
     let registry = BlockRegistry::from_nbt(&Tag::compound([
@@ -41,7 +41,7 @@ fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
         ),
         ("defaults", tag(&facts["defaults"])),
     ]))?;
-    Ok(Box::leak(Box::new(registry)))
+    Ok(std::sync::Arc::new(registry))
 }
 
 fn main() -> Result<(), Error> {

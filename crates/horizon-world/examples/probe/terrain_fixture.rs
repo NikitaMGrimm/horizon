@@ -109,7 +109,7 @@ fn structure(v: &Value) -> Beardifier {
 }
 fn fixture(
     f: Value,
-    registry: &BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     states: &[State],
     bundle: &Value,
     out: &mut impl Write,
@@ -129,7 +129,7 @@ fn fixture(
         ChunkPos { x: cx, z: cz },
         min,
         height,
-        registry,
+        registry.clone(),
         Properties(states),
     )?;
     for a in f["initial"].as_array().unwrap() {
@@ -163,7 +163,7 @@ fn fixture(
     );
     let mut aquifer: Box<dyn TerrainAquifer> = if let Some(config) = config {
         let samplers = config.compile(&mut compiler)?;
-        let blocks = RegistryAquiferBlockStates::new(registry)?;
+        let blocks = RegistryAquiferBlockStates::new(&registry)?;
         if legacy {
             let random = LegacyRandom::new(seed)
                 .fork_positional()
@@ -236,7 +236,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = Path::new(&arg);
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
     let bundle: Value = serde_json::from_str(&fs::read_to_string(dir.join("registries.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         (
             "states",
@@ -250,7 +250,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let mut definitions = TagDefinitions::default();
     for (name, text) in bundle["tags"].as_object().unwrap() {
         definitions.apply_json(name, "vanilla", text.as_str().unwrap())?;
@@ -284,7 +284,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
         fixture(
             serde_json::from_str(line)?,
-            &registry,
+            registry.clone(),
             &states,
             &bundle,
             &mut out,

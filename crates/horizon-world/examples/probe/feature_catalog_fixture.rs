@@ -96,7 +96,7 @@ impl<W: Write> FeatureWorld for World<'_, W> {
 fn fixture(
     f: &Value,
     catalog: &FeatureCatalog,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     mut random: impl RandomSource,
     blocks: [BlockStateId; 5],
     out: &mut impl Write,
@@ -200,11 +200,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog =
         FeatureCatalog::from_resources(&definitions("features"), &definitions("placed"), &tags)?;
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         ("states", tag(&facts["states"])),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let integers = facts["integers"]
         .as_array()
         .unwrap()
@@ -216,7 +216,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         })
         .collect();
-    let bindings = FeatureBlockBindings::new(&registry, integers)?;
+    let bindings = FeatureBlockBindings::new(registry.clone(), integers)?;
     let blocks = ["air", "stone", "cobblestone", "end_stone", "obsidian"].map(|name| {
         registry
             .default_state(&format!("minecraft:{name}"))

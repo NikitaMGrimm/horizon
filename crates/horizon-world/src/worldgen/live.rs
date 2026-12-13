@@ -28,7 +28,7 @@ type Cache<T> = Mutex<HashMap<String, Option<Arc<T>>>>;
 pub struct LiveFeatures {
     data: Arc<GeneratorData>,
     catalog: FeatureCatalog,
-    bindings: FeatureBlockBindings<'static>,
+    bindings: FeatureBlockBindings,
     blocks: FeatureBlocks,
     configured: Cache<FeatureDefinition>,
     placed: Cache<PlacedFeatureDefinition>,
@@ -122,7 +122,7 @@ impl LiveFeatures {
                 .with_block_properties(&blocks.properties)?
                 .with_state_providers(
                     StateProviderBindings::new(
-                        registry,
+                        data.registry_arc(),
                         data.integers().clone(),
                         &data.block_tags,
                     )?
@@ -131,7 +131,7 @@ impl LiveFeatures {
                     .with_biomes(biomes),
                     StateProviderCatalog::from_resources(&resources.state_providers)?,
                     BlockPlacementBindings::new(
-                        registry,
+                        data.registry_arc(),
                         &blocks.properties,
                         &blocks.double_plants,
                         &blocks.mossy_carpets,

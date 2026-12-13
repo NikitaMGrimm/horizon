@@ -68,7 +68,7 @@ pub(super) struct ClipData<'a, 'r> {
     pub registry: &'r horizon_world::registry::BlockRegistry,
 }
 pub(super) struct ColliderRays<'a, 'r> {
-    pub scene: SceneCollisions<'a, 'r>,
+    pub scene: SceneCollisions<'a>,
     pub context: CollisionContext<'static>,
     pub clip_data: Option<ClipData<'a, 'r>>,
 }

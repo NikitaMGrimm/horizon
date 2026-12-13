@@ -22,15 +22,15 @@ struct State {
     portal: Option<ResetPortal>,
     fluid: FluidState,
 }
-pub struct FallRayRegistry<'s, 'r> {
-    interactions: &'s InteractionShapes<'r>,
+pub struct FallRayRegistry<'s> {
+    interactions: &'s InteractionShapes,
     states: Vec<State>,
     water_mask: u8,
 }
-impl<'s, 'r> FallRayRegistry<'s, 'r> {
+impl<'s> FallRayRegistry<'s> {
     /// Tags are resolved snapshots; build a new binding after a tag reload.
     pub fn new(
-        interactions: &'s InteractionShapes<'r>,
+        interactions: &'s InteractionShapes,
         reset_blocks: &BTreeSet<String>,
         water_fluids: &BTreeSet<String>,
     ) -> io::Result<Self> {
@@ -99,13 +99,13 @@ impl<E: fmt::Display> fmt::Display for FallRayError<E> {
     }
 }
 impl<E: std::error::Error + 'static> std::error::Error for FallRayError<E> {}
-struct Bound<'a, 's, 'r, W> {
-    registry: &'a FallRayRegistry<'s, 'r>,
+struct Bound<'a, 's, W> {
+    registry: &'a FallRayRegistry<'s>,
     cache: &'a mut FluidShapeCache,
     entity: Option<EntityIdentity>,
     world: &'a mut W,
 }
-impl<W: FallRayWorld> FallResetWorld for Bound<'_, '_, '_, W> {
+impl<W: FallRayWorld> FallResetWorld for Bound<'_, '_, W> {
     type Error = FallRayError<W::Error>;
     type Block = BlockStateId;
     fn fall_reset_tag(&mut self, s: BlockStateId) -> Result<bool, Self::Error> {
@@ -140,7 +140,7 @@ impl<W: FallRayWorld> FluidHeightWorld for Height<'_, W> {
         )))
     }
 }
-impl<W: FallRayWorld> RayWorld for Bound<'_, '_, '_, W> {
+impl<W: FallRayWorld> RayWorld for Bound<'_, '_, W> {
     type Error = FallRayError<W::Error>;
     type Block = BlockStateId;
     type Fluid = FluidState;
@@ -193,7 +193,7 @@ impl<W: FallRayWorld> RayWorld for Bound<'_, '_, '_, W> {
 /// Keep the cache shared across calls to preserve native first-query behavior.
 pub fn fall_reset_ray<W: FallRayWorld>(
     world: &mut W,
-    registry: &FallRayRegistry<'_, '_>,
+    registry: &FallRayRegistry<'_>,
     cache: &mut FluidShapeCache,
     entity: Option<EntityIdentity>,
     from: Vec3,

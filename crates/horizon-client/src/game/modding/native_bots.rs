@@ -248,12 +248,12 @@ impl Game<'_> {
 
 /// The world a collision scan walks: a client's columns refuse the walk where one is missing,
 /// since the client cannot know what the server holds there.
-struct ScanColumns<'w, 'r> {
-    scene: SceneCollisions<'w, 'r>,
+struct ScanColumns<'w> {
+    scene: SceneCollisions<'w>,
     refuse_missing: bool,
 }
 
-impl<'w> BlockCollisionWorld for ScanColumns<'w, '_> {
+impl<'w> BlockCollisionWorld for ScanColumns<'w> {
     type Error = io::Error;
     type Chunk = &'w horizon_client::chunk::Chunk;
     fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<Self::Chunk>> {

@@ -89,10 +89,10 @@ impl Resources {
     pub(super) fn behaviours(&self) -> &Behaviours {
         &self.rest().behaviours
     }
-    pub(super) fn collision(&self) -> &BlockCollisionRegistry<'static> {
+    pub(super) fn collision(&self) -> &BlockCollisionRegistry {
         &self.core.collision
     }
-    pub(super) fn suffocation(&self) -> &horizon_world::suffocation::SuffocationRegistry<'static> {
+    pub(super) fn suffocation(&self) -> &horizon_world::suffocation::SuffocationRegistry {
         &self.core.suffocation
     }
     pub(super) fn motion(&self) -> &MotionResources {
@@ -211,19 +211,19 @@ impl PackResources {
         light: Arc<LightTables>,
         item_data: &horizon_world::item_defaults::ItemData,
     ) -> Result<Self> {
-        let visibility = models::load_visibility(root.prepared(), assets.registry)?;
-        api_values::resolve_block_definitions(assets.registry)?;
-        mods::extend_poi_types(assets.registry);
-        mods::register_cauldron_fluid_contents(assets.registry);
+        let visibility = models::load_visibility(root.prepared(), assets.registry.clone())?;
+        api_values::resolve_block_definitions(&assets.registry)?;
+        mods::extend_poi_types(&assets.registry);
+        mods::register_cauldron_fluid_contents(&assets.registry);
         let tables = Arc::new(
             MeshTables::new(
                 &assets,
                 &render,
                 facts,
                 visibility,
-                api_values::mod_tint_values(assets.registry)?,
+                api_values::mod_tint_values(&assets.registry)?,
             )?
-            .with_polytone_colormaps(root.source(), assets.registry),
+            .with_polytone_colormaps(root.source(), &assets.registry),
         );
         let item_renderer = horizon_client::item_render::ItemRenderer::load_with_library(
             root,
@@ -289,7 +289,7 @@ impl PackResources {
                     named_scope(scope, "pack.environments", || pack_environments(root));
                 let particles = draws.then(|| {
                     named_scope(scope, "pack.particles", || {
-                        pack_particles(root, assets.registry)
+                        pack_particles(root, assets.registry.clone())
                     })
                 });
                 (
@@ -325,7 +325,7 @@ impl PackResources {
                 hidden_states: Arc::from([]),
                 part_tables: Default::default(),
             }),
-            block_registries: native_block_states::block_registries(assets.registry),
+            block_registries: native_block_states::block_registries(&assets.registry),
             assets,
             render,
             item_renderer: {
@@ -389,7 +389,7 @@ fn pack_environments(
 /// no pack has any.
 fn pack_particles(
     root: &horizon_assets::resource_source::ResourceRoot,
-    blocks: &'static horizon_world::registry::BlockRegistry,
+    blocks: Arc<horizon_world::registry::BlockRegistry>,
 ) -> Option<Arc<horizon_client::particles::polytone::Registry>> {
     let configs = horizon_client::packs::polytone_configs(&horizon_client::packs::Source::Opened(
         root.source().clone(),

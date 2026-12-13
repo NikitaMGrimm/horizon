@@ -248,7 +248,7 @@ impl Game<'_> {
             return 0.0;
         }
         let harmful = effects.iter().any(|e| {
-            horizon_client::brewing::effect(e.id)
+            horizon_client::brewing::effect(&e.id)
                 .is_some_and(|d| d.category != horizon_client::brewing::Category::Beneficial)
         });
         if harmful { 50.0 } else { 25.0 }

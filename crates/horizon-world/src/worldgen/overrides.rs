@@ -439,7 +439,7 @@ impl WorldgenOverrides {
     /// Other feature types keep their existing lazy path; this never expands feature holders.
     pub fn validate_fill_layers(
         &self,
-        registry: &crate::registry::BlockRegistry,
+        registry: std::sync::Arc<crate::registry::BlockRegistry>,
     ) -> Result<(), super::DecodeError> {
         use super::block_feature::{FeatureBlockBindings, FillLayerFeature, integer_properties};
         let entries: Vec<_> = self
@@ -460,7 +460,7 @@ impl WorldgenOverrides {
         if entries.is_empty() {
             return Ok(());
         }
-        let bindings = FeatureBlockBindings::new(registry, integer_properties(registry))?;
+        let bindings = FeatureBlockBindings::new(registry.clone(), integer_properties(&registry))?;
         for (id, json) in entries {
             FillLayerFeature::from_json(json, &bindings).map_err(|error| {
                 super::DecodeError::Registry(format!("configured feature {id}: {error}"))

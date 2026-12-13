@@ -142,7 +142,7 @@ impl<'a> Lookup<'a> {
     /// What block `name` (`minecraft:oak_log[axis=x]`; properties left out take the default) draws on each side;
     /// none for a block the game does not know.
     pub fn block(&self, name: &str) -> Option<BlockSprites> {
-        let state = parse_state(self.context.assets.registry, name)?;
+        let state = parse_state(&self.context.assets.registry, name)?;
         Some(self.state(state))
     }
 
@@ -372,16 +372,16 @@ mod tests {
         let render = Arc::new(assets.reload(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
         )?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
+        let facts = BlockFacts::load(&root, assets.registry.clone())?;
         let tables = Arc::new(MeshTables::new(
             &assets,
             &render,
             &facts,
-            crate::models::load_visibility(&root, assets.registry)?,
+            crate::models::load_visibility(&root, assets.registry.clone())?,
             None,
         )?);
         let context = WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
+            light: Arc::new(LightTables::load(&root, assets.registry.clone(), &facts)?),
             tables,
             assets: assets.clone(),
             render,

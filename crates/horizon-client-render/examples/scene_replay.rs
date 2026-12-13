@@ -597,8 +597,8 @@ fn remesh(
     leaf_culling: LeafCullingMode,
     keys: &[[i32; 3]],
 ) -> Result<FxHashMap<[i32; 3], SectionMesh>, Box<dyn std::error::Error>> {
-    let facts = BlockFacts::load(root, assets.registry)?;
-    let visibility = models::load_visibility(root, assets.registry)?;
+    let facts = BlockFacts::load(root, assets.registry.clone())?;
+    let visibility = models::load_visibility(root, assets.registry.clone())?;
     let tables = MeshTables::new(assets, render, &facts, visibility, None)?;
     let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
@@ -661,7 +661,7 @@ fn remesh(
                             })
                             .and_then(|record| record.nbt(Limits::default()).ok());
                         if let Some(chunk) =
-                            root.and_then(|root| decode(&root, assets.registry, &biomes))
+                            root.and_then(|root| decode(&root, &assets.registry, &biomes))
                         {
                             out.push(((x, z), chunk));
                         }

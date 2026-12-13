@@ -62,7 +62,7 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
                         .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
                 }
             }
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let oil = registry.default_state("oily:oil").unwrap();
             let water = registry.default_state("minecraft:water").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
@@ -152,8 +152,8 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             game.world.set(2, 64, 1, flowing).unwrap();
             let biomes = game.res.biomes().clone();
             let chunk = game.world.chunks.get(&(0, 0)).unwrap();
-            let saved = horizon_client::save::encode(chunk, registry, &biomes);
-            let loaded = horizon_client::save::decode(&saved, registry, &biomes).unwrap();
+            let saved = horizon_client::save::encode(chunk, &registry, &biomes);
+            let loaded = horizon_client::save::decode(&saved, &registry, &biomes).unwrap();
             assert_eq!(loaded.block(1, 64, 1), oil);
             assert_eq!(loaded.block(2, 64, 1), flowing);
         });

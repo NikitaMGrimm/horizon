@@ -15,12 +15,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let render = assets.reload(&horizon_assets::resource_source::ResourceRoot::directory(
         root.to_path_buf(),
     ))?;
-    let facts = BlockFacts::load(root, assets.registry)?;
+    let facts = BlockFacts::load(root, assets.registry.clone())?;
     let tables = MeshTables::new(
         &assets,
         &render,
         &facts,
-        models::load_visibility(root, assets.registry)?,
+        models::load_visibility(root, assets.registry.clone())?,
         None,
     )?;
     let mut output = BufWriter::new(fs::File::create(&args[3])?);

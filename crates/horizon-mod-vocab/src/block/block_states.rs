@@ -78,7 +78,7 @@ impl<H: Host + ?Sized> HostBlockStates for H {
 }
 
 impl BlockMetadata for BlockStates<'_> {
-    fn name(&self, block: BlockKey) -> Result<&str, BlockStateError> {
+    fn name(&self, block: BlockKey) -> Result<String, BlockStateError> {
         self.backend
             .ok_or(BlockStateError::Unavailable)?
             .block_metadata_name(block)
@@ -87,7 +87,7 @@ impl BlockMetadata for BlockStates<'_> {
         &self,
         state: BlockStateRecord,
         name: &str,
-    ) -> Result<Option<&str>, BlockStateError> {
+    ) -> Result<Option<String>, BlockStateError> {
         self.backend
             .ok_or(BlockStateError::Unavailable)?
             .block_metadata_property(state, name)

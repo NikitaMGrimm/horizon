@@ -348,7 +348,7 @@ fn generic_client_entries_use_only_builtin_synced_and_negotiated_tables() {
                 );
                 let declarations = mod_api::__private::datapack_registry_declarations();
                 let mut candidate = mod_api::DatapackCandidate::build(
-                    declarations,
+                    &declarations,
                     &[
                         (
                             "data/addon/registry_entry_test/spell/remote.json".into(),
@@ -473,7 +473,7 @@ fn generic_worldgen_entries_use_published_decoded_owner_without_terrain_locator(
         );
         let data = GeneratorData::load_with(
             &game.options.resources.join("worldgen"),
-            game.pack.assets.registry,
+            game.pack.assets.registry.clone(),
             &overrides,
         )
         .unwrap();
@@ -563,7 +563,7 @@ fn generic_worldgen_entries_use_published_decoded_owner_without_terrain_locator(
         );
         let replacement = GeneratorData::load_with(
             &game.options.resources.join("worldgen"),
-            game.pack.assets.registry,
+            game.pack.assets.registry.clone(),
             &replacement,
         )
         .unwrap();

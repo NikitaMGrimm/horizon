@@ -49,7 +49,10 @@ pub fn entity_parts() -> PartsRef {
             );
         }
     }
-    PartsRef::Shared(&installed.keys)
+    match installed {
+        InstalledHandle::Static(installed) => PartsRef::Shared(&installed.keys),
+        InstalledHandle::Test(installed) => PartsRef::Installed(InstalledParts::new(installed)),
+    }
 }
 
 impl Parts {
@@ -62,9 +65,9 @@ impl Parts {
 }
 
 impl HookParts {
-    pub(crate) fn entity<'k>(
+    pub(crate) fn entity<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn EntityPart>] {
         attached(&self.entities, id)
     }
@@ -75,8 +78,13 @@ impl HookParts {
 pub fn has_entity_providers<T: ?Sized + 'static, C: 'static>(
     key: &EntityCapabilityKey<T, C>,
 ) -> bool {
-    installed()
-        .and_then(|installed| installed.keys.entity_capabilities.get(key.name))
+    let Some(installed) = installed() else {
+        return false;
+    };
+    installed
+        .keys
+        .entity_capabilities
+        .get(key.name)
         .is_some_and(|by_kind| !by_kind.is_empty())
 }
 
@@ -90,11 +98,26 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
     entity: EntityRef,
     context: C,
 ) -> Option<EntityProviders<T, C>> {
-    let parts = installed()?
-        .keys
-        .entity_capabilities
-        .get(key.name)?
-        .get(entity.kind(host)?.id(host).as_str())?;
+    let kind = entity.kind(host)?.id(host);
+    let parts = match installed()? {
+        InstalledHandle::Static(installed) => {
+            let slice: &'static [CapabilityPart<EntityProviderOf>] = installed
+                .keys
+                .entity_capabilities
+                .get(key.name)?
+                .get(kind.as_str())?;
+            InstalledRef::static_ref(slice)
+        }
+        InstalledHandle::Test(installed) => {
+            let slice: &[CapabilityPart<EntityProviderOf>] = installed
+                .keys
+                .entity_capabilities
+                .get(key.name)?
+                .get(kind.as_str())?
+                .as_slice();
+            InstalledRef::owned(Arc::from(slice))
+        }
+    };
     Some(EntityProviders {
         parts,
         entity,
@@ -107,7 +130,7 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
 /// An entity's providers of one capability ([`entity_providers`]).
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct EntityProviders<T: ?Sized + 'static, C: 'static> {
-    pub(crate) parts: &'static [CapabilityPart<EntityProviderOf>],
+    pub(crate) parts: InstalledRef<[CapabilityPart<EntityProviderOf>]>,
     pub(crate) entity: EntityRef,
     pub(crate) context: C,
     pub(crate) handler: PhantomData<fn() -> Box<T>>,
@@ -120,7 +143,7 @@ impl<T: ?Sized + 'static, C: Copy + 'static> EntityProviders<T, C> {
         let (entity, context) = (self.entity, self.context);
         match ask_providers(
             host,
-            |index| next_provider(self.parts, index),
+            |index| next_provider(&self.parts, index),
             EntityProviderOf::get::<T, C>,
             |provider, host| provider.provide(host, entity, context),
             |_| game,

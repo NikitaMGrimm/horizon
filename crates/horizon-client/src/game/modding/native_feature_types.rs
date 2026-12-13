@@ -134,7 +134,7 @@ struct Placing<'a> {
 }
 impl FeatureContext for Placing<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        &*self.worker.metadata
     }
     fn config(&self) -> &DatapackEntry {
         self.config
@@ -211,9 +211,11 @@ fn installed_feature_types() -> ModFeatureTypes {
         .into_iter()
         .map(|declaration| {
             let adapter = TypeAdapter {
+                // As in density functions: the installed-once table keeps
+                // its owner ids for the process lifetime.
                 owner: Owner {
                     mod_id: declaration.mod_id,
-                    id: declaration.id,
+                    id: Box::leak(declaration.id.clone().into_boxed_str()),
                 },
                 config: declaration.config,
                 feature_type: declaration.feature_type,

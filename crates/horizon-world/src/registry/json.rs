@@ -5,18 +5,19 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
+    sync::Arc,
 };
 
 /// Property kinds accompany the imported state registry. Integer properties
 /// parse Java decimal strings; enum and boolean properties use exact names.
-pub struct BlockStateJsonCodec<'a> {
-    registry: &'a BlockRegistry,
+pub struct BlockStateJsonCodec {
+    registry: Arc<BlockRegistry>,
     integers: BTreeSet<(String, String)>,
     counts: BTreeMap<String, usize>,
 }
-impl<'a> BlockStateJsonCodec<'a> {
+impl BlockStateJsonCodec {
     pub fn new(
-        registry: &'a BlockRegistry,
+        registry: Arc<BlockRegistry>,
         integers: BTreeSet<(String, String)>,
     ) -> io::Result<Self> {
         for (block, property) in &integers {

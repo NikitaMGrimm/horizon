@@ -26,19 +26,19 @@ enum Rule {
     Shulker,
 }
 
-pub struct SuffocationRegistry<'r> {
-    collisions: Arc<BlockCollisionRegistry<'r>>,
+pub struct SuffocationRegistry {
+    collisions: Arc<BlockCollisionRegistry>,
     rules: Vec<Rule>,
 }
-impl<'r> SuffocationRegistry<'r> {
-    pub fn collisions(&self) -> &BlockCollisionRegistry<'r> {
+impl SuffocationRegistry {
+    pub fn collisions(&self) -> &BlockCollisionRegistry {
         &self.collisions
     }
 
     /// Rebind after the causes_suffocation tag changes. Definition keys and tag
     /// members are canonical block identifiers from the same pinned registry.
     pub fn new(
-        collisions: Arc<BlockCollisionRegistry<'r>>,
+        collisions: Arc<BlockCollisionRegistry>,
         definitions: &BTreeMap<String, SuffocationDefinition>,
         causes_suffocation: &BTreeSet<String>,
     ) -> io::Result<Self> {

@@ -22,7 +22,6 @@ fn corner(host: &dyn ClientHost, dimension: &str, [x, z]: [i32; 2]) -> Option<St
     host.level(dimension)
         .and_then(|level| level.block(host, [x * 16, 64, z * 16]))
         .and_then(mod_api::__private::block_key_id)
-        .map(str::to_owned)
 }
 
 struct Probe;

@@ -27,16 +27,16 @@ impl Tags for LootTags<'_> {
     }
     fn is_in_tag(&self, item: ItemKey, tag: TagKey) -> Option<bool> {
         let item = mod_api::__private::item_key_id(item)?;
-        mod_api::__private::with_tag_name(tag, |tag| Some(self.0.contains("item", tag?, item)))
+        mod_api::__private::with_tag_name(tag, |tag| Some(self.0.contains("item", tag?, &item)))
     }
     fn item_tags(&self, item: ItemKey) -> Option<Vec<TagKey>> {
-        self.tags_holding("item", mod_api::__private::item_key_id(item)?)
+        self.tags_holding("item", &mod_api::__private::item_key_id(item)?)
     }
     fn block_tags(&self, block: BlockKey) -> Option<Vec<TagKey>> {
-        self.tags_holding("block", mod_api::__private::block_key_id(block)?)
+        self.tags_holding("block", &mod_api::__private::block_key_id(block)?)
     }
     fn fluid_tags(&self, fluid: FluidKey) -> Option<Vec<TagKey>> {
-        self.tags_holding("fluid", mod_api::__private::fluid_id(fluid)?)
+        self.tags_holding("fluid", &mod_api::__private::fluid_id(fluid)?)
     }
     fn items(&self, tag: TagKey) -> Option<Vec<ItemKey>> {
         mod_api::__private::with_tag_name(tag, |tag| {

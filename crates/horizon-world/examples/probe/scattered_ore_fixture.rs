@@ -119,7 +119,7 @@ fn fixture(
     f: &Value,
     mut random: impl RandomSource,
     blocks: &[BlockStateId],
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let decoded = ScatteredOreFeature::from_json(f["definition"].as_str().unwrap(), bindings);
@@ -166,11 +166,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).expect("private fixture directory");
     let dir = Path::new(&arg);
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         ("states", tag(&facts["states"])),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let integers = facts["integers"]
         .as_array()
         .unwrap()
@@ -190,7 +190,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let built =
         definitions.build(|name, _| registry.default_state(name).map(|_| name.to_owned()))?;
     assert!(built.missing.is_empty());
-    let bindings = FeatureBlockBindings::with_tags(&registry, integers, &built.tags)?;
+    let bindings = FeatureBlockBindings::with_tags(registry.clone(), integers, &built.tags)?;
     let blocks: Vec<_> = [
         "air",
         "cave_air",

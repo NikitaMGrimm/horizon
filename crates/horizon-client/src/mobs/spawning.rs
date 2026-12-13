@@ -290,7 +290,8 @@ pub(in crate::mobs) mod tests {
             let effects = &m.extra.effects;
             assert!(effects.len() <= 1, "{id}: {effects:?}");
             for stored in effects {
-                let (effect, duration, amplifier) = (stored.id, stored.duration, stored.amplifier);
+                let (effect, duration, amplifier) =
+                    (stored.id.clone(), stored.duration, stored.amplifier);
                 let i = SPIDER_EFFECTS
                     .iter()
                     .position(|e| *e == effect)

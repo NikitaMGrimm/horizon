@@ -24,7 +24,7 @@ pub struct FakeLevel {
 #[derive(Clone, Debug)]
 pub(super) struct QueuedFluidEffects {
     pub(super) at: [f64; 3],
-    pub(super) fluid: &'static str,
+    pub(super) fluid: String,
     pub(super) pickup: bool,
     pub(super) player: Option<crate::PlayerRef>,
 }
@@ -209,7 +209,9 @@ impl FakeContainer {
         self.slots
             .iter()
             .flatten()
-            .filter(|held| crate::content::registry_keys::item_id(held.item()) == Some(item))
+            .filter(|held| {
+                crate::content::registry_keys::item_id(held.item()).as_deref() == Some(item)
+            })
             .map(ItemStack::count)
             .sum()
     }

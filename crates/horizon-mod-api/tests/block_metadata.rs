@@ -4,7 +4,7 @@
 #[path = "support/no_hooks.rs"]
 mod no_hooks;
 
-use mod_api::{BlockMetadata, BlockState};
+use mod_api::BlockState;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 thread_local! { static COUNT: Cell<Option<usize>> = const { Cell::new(None) }; }
@@ -53,24 +53,30 @@ fn metadata_resource_worker_reads_allocate_nothing() {
             .map_err(|e| format!("{e:?}"))
     })
     .unwrap();
-    let metadata: &'static (dyn BlockMetadata + Send + Sync) =
-        mod_api::__private::block_definitions().unwrap();
+    let metadata = mod_api::__private::block_definitions().unwrap();
     let state = BlockState::of(
-        metadata,
+        &*metadata,
         mod_api::__private::block_key("probe:lamp").unwrap(),
         &[],
     )
     .unwrap();
+    let thread_metadata = metadata.clone();
     std::thread::spawn(move || {
         COUNT.set(Some(0));
         for _ in 0..1_000 {
-            assert_eq!(state.property(metadata, "lit"), Ok(Some("false")));
-            assert_eq!(state.property(metadata, "missing"), Ok(None));
+            assert_eq!(
+                state.property(&*thread_metadata, "lit"),
+                Ok(Some("false".to_owned()))
+            );
+            assert_eq!(state.property(&*thread_metadata, "missing"), Ok(None));
         }
         let count = COUNT.replace(None).unwrap();
         assert_eq!(count, 0);
     })
     .join()
     .unwrap();
-    assert_eq!(state.property(metadata, "lit"), Ok(Some("false")));
+    assert_eq!(
+        state.property(&*metadata, "lit"),
+        Ok(Some("false".to_owned()))
+    );
 }

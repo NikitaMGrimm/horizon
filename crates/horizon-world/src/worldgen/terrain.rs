@@ -15,7 +15,7 @@ use horizon_core::{
     random::PositionalRandom,
     ticks::ProtoChunkTicks,
 };
-use std::{cell::RefCell, io};
+use std::{cell::RefCell, io, sync::Arc};
 
 thread_local! {
     static SCRATCH_DENSITY: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
@@ -135,11 +135,11 @@ impl From<AquiferError> for TerrainError {
 
 /// Resident registry-backed sections, optional heightmaps and ordered per-section
 /// fluid postprocessing offsets for the noise and surface generation stages.
-pub struct TerrainChunk<'r, B: TerrainBlockStates> {
+pub struct TerrainChunk<B: TerrainBlockStates> {
     stage: PreLightChunkStage,
     below_zero_retrogen: Option<crate::retrogen::BelowZeroRetrogen>,
     position: ChunkPos,
-    blocks: TerrainBlocks<'r, B>,
+    blocks: TerrainBlocks<B>,
     heightmaps: [Option<Heightmap>; 6],
     postprocessing: Vec<Vec<u16>>,
     block_ticks: ProtoChunkTicks,
@@ -177,17 +177,17 @@ impl PreLightChunkStage {
         self.status().heightmaps()
     }
 }
-struct TerrainBlocks<'r, B: TerrainBlockStates> {
+struct TerrainBlocks<B: TerrainBlockStates> {
     min_y: i32,
     height: i32,
-    sections: Vec<BlockSection<'r>>,
+    sections: Vec<BlockSection>,
     non_air: Vec<u16>,
-    registry: &'r BlockRegistry,
+    registry: Arc<BlockRegistry>,
     properties: B,
     air: BlockStateId,
     void_air: BlockStateId,
 }
-impl<B: TerrainBlockStates> HeightmapChunk for TerrainBlocks<'_, B> {
+impl<B: TerrainBlockStates> HeightmapChunk for TerrainBlocks<B> {
     type State = B::State;
     fn min_y(&self) -> i32 {
         self.min_y
@@ -205,7 +205,7 @@ impl<B: TerrainBlockStates> HeightmapChunk for TerrainBlocks<'_, B> {
         self.properties.heightmap_state(self.block(x, y, z))
     }
 }
-impl<B: TerrainBlockStates> TerrainBlocks<'_, B> {
+impl<B: TerrainBlockStates> TerrainBlocks<B> {
     #[inline]
     fn section_index(&self, y: i32) -> Option<usize> {
         // `min_y` and `height` are validated by `Heightmap::new` (-2032..=2031,
@@ -242,7 +242,7 @@ fn local_index(x: i32, y: i32, z: i32) -> usize {
 /// `TerrainChunk::worldgen_column_bounds`, indexed by `HeightmapType`.
 pub(crate) type ColumnBounds = [i32; HeightmapType::ALL.len()];
 
-impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
+impl<B: TerrainBlockStates> TerrainChunk<B> {
     /// Its heap bytes by part (`horizon-ctl memory`; scheduled ticks not
     /// counted): packed block storage, the sections' palettes and lists,
     /// heightmaps, and the rest (post-processing marks, non-air counts).
@@ -250,7 +250,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         let blocks = &self.blocks;
         let [mut storage, mut lists] = [
             0,
-            blocks.sections.capacity() * std::mem::size_of::<BlockSection<'_>>(),
+            blocks.sections.capacity() * std::mem::size_of::<BlockSection>(),
         ];
         for section in &blocks.sections {
             let [s, l] = section.heap_bytes();
@@ -287,7 +287,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         position: ChunkPos,
         min_y: i32,
         height: i32,
-        registry: &'r BlockRegistry,
+        registry: Arc<BlockRegistry>,
         properties: B,
     ) -> Result<Self, TerrainError> {
         // Share the heightmap's supported range and fail before allocating sections.
@@ -300,7 +300,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             .ok_or(TerrainError::MissingAir)?;
         let section_count = (height / 16) as usize;
         let sections = (0..section_count)
-            .map(|_| BlockSection::uniform(air, registry))
+            .map(|_| BlockSection::uniform(air, registry.clone()))
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Self {
             stage: PreLightChunkStage::Empty,
@@ -323,7 +323,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         })
     }
     pub(crate) fn registry(&self) -> &BlockRegistry {
-        self.blocks.registry
+        &self.blocks.registry
     }
     /// The indexes of the sections holding a block other than air
     /// (`LevelChunkSection.hasOnlyAir`, negated).
@@ -605,7 +605,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             y = end + 1;
         }
     }
-    pub fn section(&self, index: usize) -> Option<&BlockSection<'r>> {
+    pub fn section(&self, index: usize) -> Option<&BlockSection> {
         self.blocks.sections.get(index)
     }
     pub fn heightmap(&self, kind: HeightmapType) -> Option<&Heightmap> {
@@ -794,7 +794,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
 /// Failures retain earlier writes and aquifer/cache state; there is no rollback.
 /// Regular gameplay only: developer preliminary-surface markers are not applied.
 pub fn fill_noise<B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     volume: DensityVolume,
     final_density: &dyn DensitySampler,
     context: &mut SamplerContext,
@@ -830,7 +830,7 @@ pub fn fill_noise<B: TerrainBlockStates>(
 }
 
 fn fill_noise_inner<B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     volume: DensityVolume,
     final_density: &dyn DensitySampler,
     context: &mut SamplerContext,
@@ -1049,13 +1049,13 @@ mod tests {
 
     #[test]
     fn fill_noise_poisoned_scratch_does_not_leak() {
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let volume = DensityVolume::new([16, 384, 16], [0, -64, 0], [1, 1, 1]).unwrap();
         let sampler = ConstantSampler(1.0);
         let mut context = SamplerContext::sparse();
 
         let mut chunk_clean =
-            TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, registry.clone(), Properties).unwrap();
         let mut aquifer_clean = DisabledAquifer::new(TestPicker, BlockStateId(0));
         fill_noise(
             &mut chunk_clean,
@@ -1073,7 +1073,7 @@ mod tests {
         });
 
         let mut chunk_poisoned =
-            TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, registry.clone(), Properties).unwrap();
         let mut aquifer_poisoned = DisabledAquifer::new(TestPicker, BlockStateId(0));
         fill_noise(
             &mut chunk_poisoned,
@@ -1109,13 +1109,13 @@ mod tests {
 
     #[test]
     fn fill_noise_heightmap_matches_top_down_surface() {
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let volume = DensityVolume::new([16, 384, 16], [0, -64, 0], [1, 1, 1]).unwrap();
         let sampler = ConstantSampler(1.0);
         let mut context = SamplerContext::sparse();
 
         let mut chunk =
-            TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, registry.clone(), Properties).unwrap();
         let mut aquifer = DisabledAquifer::new(TestPicker, BlockStateId(0));
         fill_noise(
             &mut chunk,
@@ -1145,7 +1145,7 @@ mod tests {
     #[ignore = "benchmark"]
     fn benchmark_fill_noise() {
         use std::time::Instant;
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
 
         let volume = DensityVolume::new([16, 384, 16], [0, -64, 0], [1, 1, 1]).unwrap();
         let sampler = ConstantSampler(1.0);
@@ -1155,7 +1155,8 @@ mod tests {
         let start = Instant::now();
         for _ in 0..iters {
             let mut chunk =
-                TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, &registry, Properties).unwrap();
+                TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, registry.clone(), Properties)
+                    .unwrap();
             let mut aquifer = DisabledAquifer::new(TestPicker, BlockStateId(0));
             fill_noise(
                 &mut chunk,
@@ -1197,12 +1198,12 @@ mod tests {
             }
         }
 
-        let registry = test_registry();
+        let registry = std::sync::Arc::new(test_registry());
         let volume = DensityVolume::new([16, 16, 16], [0, 0, 0], [1, 1, 1]).unwrap();
         let sampler = ConstantSampler(-1.0);
         let mut context = SamplerContext::sparse();
         let mut chunk =
-            TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, &registry, Properties).unwrap();
+            TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, registry.clone(), Properties).unwrap();
         let mut aquifer = ReleasingAquifer { released: 0 };
         fill_noise(
             &mut chunk,

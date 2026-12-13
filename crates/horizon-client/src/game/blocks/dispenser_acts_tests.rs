@@ -53,7 +53,7 @@ impl Hooks for Everything {
         _: &mut dyn ServerHost,
         event: &mut DispenserActsEvent<'_>,
     ) -> Option<Dispensed> {
-        (mod_api::__private::item_key_id(event.stack.item()) == Some("minecraft:stick")
+        (mod_api::__private::item_key_id(event.stack.item()).as_deref() == Some("minecraft:stick")
             && event.facing == Direction::East)
             .then_some((None, 1001))
     }

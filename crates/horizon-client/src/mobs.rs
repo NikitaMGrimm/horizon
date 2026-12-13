@@ -135,9 +135,9 @@ pub use world::{TargetInfo, VisualShape, single_player_pos, visual_clip, visual_
 pub mod dragon_contacts;
 pub mod zombie_villager;
 /// A mob's stored active effect with its registry index resolved once at creation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StoredEffect {
-    pub id: &'static str,
+    pub id: String,
     pub duration: i32,
     pub amplifier: i32,
     pub registry_index: Option<usize>,
@@ -146,9 +146,9 @@ pub struct StoredEffect {
 }
 impl StoredEffect {
     /// `new MobEffectInstance(effect, duration, amplifier)`: its icon shows.
-    pub fn new(id: &'static str, duration: i32, amplifier: i32) -> Self {
+    pub fn new(id: &str, duration: i32, amplifier: i32) -> Self {
         Self {
-            id,
+            id: id.to_owned(),
             duration,
             amplifier,
             registry_index: horizon_client_core::potions::effect(id).map(|def| def.index),
@@ -156,9 +156,9 @@ impl StoredEffect {
         }
     }
     /// Copy a registered instance after an update or hidden-effect promotion, without resolving again.
-    pub fn from_instance(id: &'static str, instance: &crate::effects::EffectInstance) -> Self {
+    pub fn from_instance(id: &str, instance: &crate::effects::EffectInstance) -> Self {
         Self {
-            id,
+            id: id.to_owned(),
             duration: instance.duration,
             amplifier: instance.amplifier,
             registry_index: instance.registry_index,
@@ -1331,10 +1331,10 @@ pub struct Extra {
     /// Hidden effect instances behind an active effect, keyed by effect id.
     pub effect_chains: Vec<crate::effects::EffectInstance>,
     /// The effects above given with `hideParticles`: no swirls for them.
-    pub hidden_effects: Vec<&'static str>,
+    pub hidden_effects: Vec<String>,
     /// The effects above that are ambient (`MobEffectInstance.isAmbient`: a beacon's), whose swirls
     /// are faint.
-    pub ambient_effects: Vec<&'static str>,
+    pub ambient_effects: Vec<String>,
     /// `LivingEntity.DATA_EFFECT_PARTICLES` and `DATA_EFFECT_AMBIENCE_ID` as a
     /// server gave them: the swirls around it, and whether they are all faint.
     pub effect_particles: Vec<crate::particles::ParticleOptions>,
@@ -2204,11 +2204,11 @@ pub enum MobEvent {
     /// creeper with its active effects `(id, remaining ticks, amplifier)`, in their mixed colour.
     LingeringCloud {
         at: [f64; 3],
-        effects: Vec<(&'static str, i32, i32)>,
+        effects: Vec<(String, i32, i32)>,
         /// The effects among them added hidden (`hideParticles`).
-        hidden: Vec<&'static str>,
+        hidden: Vec<String>,
         /// The effects among them that are ambient.
-        ambient: Vec<&'static str>,
+        ambient: Vec<String>,
         color: u32,
     },
     /// Damage that bypasses `EnchantmentHelper.doPostAttackEffects` (roars,
@@ -3125,7 +3125,7 @@ impl Mob {
                 .extra
                 .effects
                 .iter()
-                .map(|e| e.id.trim_start_matches("minecraft:"))
+                .map(|e| e.id.trim_start_matches("minecraft:").to_owned())
                 .collect(),
             hunted_recently: m.species() == Species::Piglin && m.extra.ints[0] > 0,
             hurt_recently: m.species() == Species::Piglin && m.extra.piglin.hurt,
@@ -3477,7 +3477,7 @@ pub struct PlayerView {
     /// The Hero of the Village effect.
     pub hero: bool,
     /// The active effects, without namespace (`slowness`, `poison`...).
-    pub effects: Vec<&'static str>,
+    pub effects: Vec<String>,
     /// The player's UUID (villagers' gossip is keyed by it).
     pub uuid: [i32; 4],
     /// The mobs on the player's team (`isAlliedTo`): combat targeting leaves the player alone.
@@ -3523,7 +3523,7 @@ impl PlayerView {
     }
     /// `LivingEntity.hasEffect`, by id without namespace.
     pub fn has_effect(&self, effect: &str) -> bool {
-        self.effects.contains(&effect)
+        self.effects.iter().any(|e| e == effect)
     }
 }
 /// `Animal.finalizeSpawnChildFromBreeding`: draw only when mob drops are enabled.
@@ -3553,9 +3553,9 @@ pub struct MobWorld<'a> {
     pub attributes: &'a Arc<horizon_world::attributes::entity::Catalog>,
     pub movement: &'a horizon_world::movement_properties::BoundMovementProperties,
     /// `LivingEntity.onClimbable` tags plus open trapdoors and ladders, O(1) by `BlockStateId`.
-    pub climbing: &'a horizon_world::climbing::ClimbingRegistry<'a>,
-    pub collision: &'a BlockCollisionRegistry<'a>,
-    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'a>,
+    pub climbing: &'a horizon_world::climbing::ClimbingRegistry,
+    pub collision: &'a BlockCollisionRegistry,
+    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry,
     pub data: &'a MobData,
     pub player: Option<PlayerView>,
     /// Switchable per-tick player views, present only when target listeners
@@ -4764,7 +4764,7 @@ impl Mob {
             && self.extra.effects.iter().all(|e| {
                 e.duration == -1
                     && matches!(
-                        e.id,
+                        e.id.as_str(),
                         "minecraft:resistance"
                             | "minecraft:fire_resistance"
                             | "minecraft:water_breathing"
@@ -4820,7 +4820,7 @@ impl Mob {
         }
         for effect in &self.extra.effects {
             let amp = effect.amplifier;
-            match effect.id {
+            match effect.id.as_str() {
                 "minecraft:speed" => v *= 1.0 + 0.2 * f64::from(amp + 1),
                 "minecraft:slowness" => v *= (1.0 - 0.15 * f64::from(amp + 1)).max(0.0),
                 _ => {}
@@ -4888,32 +4888,32 @@ impl Mob {
     /// flags changed (`MobEffectInstance.update` does not count a hidden-chain-only update).
     pub fn add_effect_with(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         ticks: i32,
         amplifier: i32,
         ambient: bool,
         visible: bool,
     ) -> bool {
-        let effect = horizon_client_core::potions::namespaced(effect);
-        let incoming = crate::effects::EffectInstance::new(effect, ticks, amplifier)
+        let effect = horizon_client_core::potions::namespaced_string(effect);
+        let incoming = crate::effects::EffectInstance::new(&effect, ticks, amplifier)
             .with_flags(ambient, visible);
-        self.add_effect_instance(effect, incoming)
+        self.add_effect_instance(&effect, incoming)
     }
 
     /// Apply an already resolved effect instance through the same update path as content input.
     pub fn add_effect_instance(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         mut incoming: crate::effects::EffectInstance,
     ) -> bool {
         // Player instances use short vanilla names; every mob chain uses its canonical name,
         // including a weaker incoming instance saved behind the active effect.
-        incoming.id = effect;
+        incoming.id = effect.to_owned();
         let index = self.extra.effects.iter().position(|e| e.id == effect);
         let mut active = if let Some(i) = index {
             let stored = &self.extra.effects[i];
             let mut active = crate::effects::EffectInstance {
-                id: stored.id,
+                id: stored.id.clone(),
                 registry_index: stored.registry_index,
                 duration: stored.duration,
                 amplifier: stored.amplifier,
@@ -4923,8 +4923,8 @@ impl Mob {
                 client_blend: (false, false),
                 hidden: None,
             };
-            active.ambient = self.extra.ambient_effects.contains(&effect);
-            active.visible = !self.extra.hidden_effects.contains(&effect);
+            active.ambient = self.extra.ambient_effects.contains(&effect.to_owned());
+            active.visible = !self.extra.hidden_effects.contains(&effect.to_owned());
             if let Some(i) = self.extra.effect_chains.iter().position(|e| e.id == effect) {
                 active.hidden = Some(Box::new(self.extra.effect_chains.remove(i)));
             }
@@ -4945,11 +4945,11 @@ impl Mob {
         }
         self.extra.ambient_effects.retain(|h| *h != effect);
         if active.ambient {
-            self.extra.ambient_effects.push(effect);
+            self.extra.ambient_effects.push(effect.to_owned());
         }
         self.extra.hidden_effects.retain(|h| *h != effect);
         if !active.visible {
-            self.extra.hidden_effects.push(effect);
+            self.extra.hidden_effects.push(effect.to_owned());
         }
         if effect == "minecraft:absorption" {
             self.absorption = self
@@ -5185,8 +5185,8 @@ impl Mob {
     /// a silverfish, `immune_to_oozing` keeps oozing off a slime, and
     /// `ignores_poison_and_regen` (which is `#minecraft:undead`) keeps poison and
     /// regeneration off a zombie, a skeleton, a phantom, a wither and the rest.
-    pub fn can_be_affected(&self, effect: &'static str) -> bool {
-        let effect = horizon_client_core::potions::namespaced(effect);
+    pub fn can_be_affected(&self, effect: &str) -> bool {
+        let effect = horizon_client_core::potions::namespaced_string(effect);
         let refused = match self.species() {
             Species::Spider | Species::CaveSpider | Species::Nautilus | Species::ZombieNautilus => {
                 effect == "minecraft:poison"
@@ -5200,28 +5200,32 @@ impl Mob {
         if refused {
             return false;
         }
-        !(self.kind.flags.undead && matches!(effect, "minecraft:poison" | "minecraft:regeneration"))
+        !(self.kind.flags.undead
+            && matches!(
+                effect.as_str(),
+                "minecraft:poison" | "minecraft:regeneration"
+            ))
     }
     /// `LivingEntity.addEffect` of a whole `MobEffectInstance`, as a potion's contents give it
     /// (drunk, splashed or on a tipped arrow): refused where [`Mob::add_effect`] refuses, else
     /// added with the instance's own ambient, particle and icon flags.
     pub fn add_effect_from(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         instance: crate::effects::EffectInstance,
     ) -> bool {
-        let effect = horizon_client_core::potions::namespaced(effect);
-        if self.species() == Species::Wither || !self.can_be_affected(effect) {
+        let effect = horizon_client_core::potions::namespaced_string(effect);
+        if self.species() == Species::Wither || !self.can_be_affected(&effect) {
             return false;
         }
-        self.add_effect_instance(effect, instance)
+        self.add_effect_instance(&effect, instance)
     }
-    pub fn add_effect(&mut self, effect: &'static str, ticks: i32, amplifier: i32) {
-        let effect = horizon_client_core::potions::namespaced(effect);
+    pub fn add_effect(&mut self, effect: &str, ticks: i32, amplifier: i32) {
+        let effect = horizon_client_core::potions::namespaced_string(effect);
         // LivingEntity.addEffect: an effect the mob refuses is never added, so it
         // never joins the list the client draws or an effect tick reads.
         // WitherBoss.addEffect returns false for every effect.
-        if self.species() == Species::Wither || !self.can_be_affected(effect) {
+        if self.species() == Species::Wither || !self.can_be_affected(&effect) {
             return;
         }
         let had = self
@@ -5232,7 +5236,7 @@ impl Mob {
             .map(|e| e.show_icon);
         let ambient = self.extra.ambient_effects.contains(&effect);
         let hidden = self.extra.hidden_effects.contains(&effect);
-        self.add_effect_with(effect, ticks, amplifier, false, true);
+        self.add_effect_with(&effect, ticks, amplifier, false, true);
         // The basic overload changes the chain, not the existing active flags.
         if let Some(show_icon) = had {
             if let Some(e) = self.extra.effects.iter_mut().find(|e| e.id == effect) {
@@ -5240,7 +5244,7 @@ impl Mob {
             }
             self.extra.ambient_effects.retain(|id| *id != effect);
             if ambient {
-                self.extra.ambient_effects.push(effect);
+                self.extra.ambient_effects.push(effect.clone());
             }
             self.extra.hidden_effects.retain(|id| *id != effect);
             if hidden {
@@ -6311,7 +6315,8 @@ mod magic_absorb_tests {
         // A new effect takes its flags as they are.
         assert!(m.add_effect_with("speed", 600, 0, true, false));
         assert!(
-            m.extra.ambient_effects.contains(&speed) && m.extra.hidden_effects.contains(&speed)
+            m.extra.ambient_effects.iter().any(|e| e == speed)
+                && m.extra.hidden_effects.iter().any(|e| e == speed)
         );
         // The same effect, no stronger and no longer, ambient again and visible: ambient stays
         // (nothing changed), the visibility follows.
@@ -6321,16 +6326,17 @@ mod magic_absorb_tests {
             vec![crate::mobs::StoredEffect::new(speed, 600, 0)]
         );
         assert!(
-            m.extra.ambient_effects.contains(&speed) && !m.extra.hidden_effects.contains(&speed)
+            m.extra.ambient_effects.iter().any(|e| e == speed)
+                && !m.extra.hidden_effects.iter().any(|e| e == speed)
         );
         // Not ambient: it takes the flag off, though nothing else changed.
         assert!(m.add_effect_with("speed", 100, 0, false, true));
-        assert!(!m.extra.ambient_effects.contains(&speed));
+        assert!(!m.extra.ambient_effects.iter().any(|e| e == speed));
         // Ambient over a not ambient one that does not change: not taken; one that changes: taken.
         assert!(!m.add_effect_with("speed", 100, 0, true, true));
-        assert!(!m.extra.ambient_effects.contains(&speed));
+        assert!(!m.extra.ambient_effects.iter().any(|e| e == speed));
         assert!(m.add_effect_with("speed", 900, 0, true, true));
-        assert!(m.extra.ambient_effects.contains(&speed));
+        assert!(m.extra.ambient_effects.iter().any(|e| e == speed));
         assert_eq!(
             m.extra.effects,
             vec![crate::mobs::StoredEffect::new(speed, 900, 0)]
@@ -6347,8 +6353,8 @@ mod magic_absorb_tests {
         speed.show_icon = false;
         assert!(m.add_effect_from("speed", speed));
         let name = "minecraft:speed";
-        assert!(m.extra.ambient_effects.contains(&name));
-        assert!(m.extra.hidden_effects.contains(&name));
+        assert!(m.extra.ambient_effects.iter().any(|e| e == name));
+        assert!(m.extra.hidden_effects.iter().any(|e| e == name));
         assert!(!m.extra.effects[0].show_icon);
         let mut undead = witch();
         Arc::make_mut(&mut undead.kind).flags.undead = true;
@@ -6370,7 +6376,7 @@ mod magic_absorb_tests {
         };
         let icon = |m: &Mob| m.extra.effects[0].show_icon;
         assert!(m.add_effect_instance(speed, instance(600, false)));
-        assert!(!icon(&m) && !m.extra.hidden_effects.contains(&speed));
+        assert!(!icon(&m) && !m.extra.hidden_effects.iter().any(|e| e == speed));
         assert!(m.add_effect_instance(speed, instance(100, true)));
         assert!(icon(&m));
         assert!(m.add_effect_instance(speed, instance(100, false)));
@@ -6516,8 +6522,18 @@ mod magic_absorb_tests {
                 ..crate::mobs::StoredEffect::new("minecraft:speed", 3, 0)
             }]
         );
-        assert!(m.extra.ambient_effects.contains(&"minecraft:speed"));
-        assert!(m.extra.hidden_effects.contains(&"minecraft:speed"));
+        assert!(
+            m.extra
+                .ambient_effects
+                .iter()
+                .any(|e| e == "minecraft:speed")
+        );
+        assert!(
+            m.extra
+                .hidden_effects
+                .iter()
+                .any(|e| e == "minecraft:speed")
+        );
         m.add_effect("speed", 1, 2);
         assert!(m.retain_effects(|_| false));
         assert!(m.extra.effect_chains.is_empty());
@@ -7445,7 +7461,7 @@ mod hidden_speed_mob_tick_tests {
                     m.extra
                         .effects
                         .iter()
-                        .map(|e| (e.id, e.duration, e.amplifier))
+                        .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                         .collect::<Vec<_>>(),
                     [("minecraft:speed", 40, 1)]
                 );
@@ -7458,7 +7474,7 @@ mod hidden_speed_mob_tick_tests {
                     m.extra
                         .effects
                         .iter()
-                        .map(|e| (e.id, e.duration, e.amplifier))
+                        .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                         .collect::<Vec<_>>(),
                     [("minecraft:speed", 1, 1)]
                 );
@@ -7467,7 +7483,7 @@ mod hidden_speed_mob_tick_tests {
                     m.extra
                         .effects
                         .iter()
-                        .map(|e| (e.id, e.duration, e.amplifier))
+                        .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                         .collect::<Vec<_>>(),
                     [("minecraft:speed", 160, 0)],
                     "actual Mob tick must promote its counted-down fallback"
@@ -7478,7 +7494,7 @@ mod hidden_speed_mob_tick_tests {
                     m.extra
                         .effects
                         .iter()
-                        .map(|e| (e.id, e.duration, e.amplifier))
+                        .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                         .collect::<Vec<_>>(),
                     [("minecraft:speed", 159, 0)]
                 );
@@ -7520,7 +7536,7 @@ mod hidden_speed_mob_tick_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
             [
                 ("minecraft:night_vision", 400, 0),
@@ -7543,7 +7559,7 @@ mod hidden_speed_mob_tick_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
             [("minecraft:night_vision", 400, 0)]
         );
@@ -7562,8 +7578,18 @@ mod hidden_speed_mob_tick_tests {
         assert!(m.add_effect_with("speed", 200, 0, true, false));
         assert!(m.add_effect_with("speed", 40, 1, true, false));
         m.add_effect("speed", 300, 0);
-        assert!(m.extra.ambient_effects.contains(&"minecraft:speed"));
-        assert!(m.extra.hidden_effects.contains(&"minecraft:speed"));
+        assert!(
+            m.extra
+                .ambient_effects
+                .iter()
+                .any(|e| e == "minecraft:speed")
+        );
+        assert!(
+            m.extra
+                .hidden_effects
+                .iter()
+                .any(|e| e == "minecraft:speed")
+        );
         assert!(!m.extra.effect_chains[0].ambient);
         assert!(m.extra.effect_chains[0].visible);
     }

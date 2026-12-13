@@ -253,7 +253,7 @@ fn eager_save_edits_reach_disk_during_ticks_and_again_after_cooldown() {
     use crate::world::ModifiedChunks;
     use std::time::{Duration, Instant};
     let (registry, biomes) = fixture();
-    let registry = Box::leak(Box::new(registry));
+    let registry = std::sync::Arc::new(registry);
     let biomes = Arc::new(biomes);
     let dir = std::env::temp_dir().join(format!("horizon-eager-edits-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -271,7 +271,7 @@ fn eager_save_edits_reach_disk_during_ticks_and_again_after_cooldown() {
             || save.active_chunk_writes() < 128,
             |_| true,
             |_| {
-                save.save_later(&[Arc::new(chunk.clone())], registry, &biomes)
+                save.save_later(&[Arc::new(chunk.clone())], registry.clone(), &biomes)
                     .unwrap();
                 true
             },
@@ -280,7 +280,7 @@ fn eager_save_edits_reach_disk_during_ticks_and_again_after_cooldown() {
         let reopened = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
         assert_eq!(
             reopened
-                .load(0, 0, registry, &biomes)
+                .load(0, 0, &registry, &biomes)
                 .unwrap()
                 .get(1, 64, 2),
             if tick < 200 { 1 } else { 0 }
@@ -353,7 +353,7 @@ fn generated_structure_chest_stays_pending_after_save_and_reload() {
         TerrainResources {
             data: None,
             dir: &root.join("worldgen"),
-            registry: assets.registry,
+            registry: assets.registry.clone(),
             biomes: &biomes,
             item_data: &items,
         },
@@ -397,11 +397,11 @@ fn generated_structure_chest_stays_pending_after_save_and_reload() {
     ));
     fs::create_dir(&dir).unwrap();
     let save = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
-    save.save(&[Arc::new(chunk)], assets.registry, &biomes)
+    save.save(&[Arc::new(chunk)], &assets.registry, &biomes)
         .unwrap();
     save.flush().unwrap();
     let reopened = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
-    let reloaded = reopened.load(43, 21, assets.registry, &biomes).unwrap();
+    let reloaded = reopened.load(43, 21, &assets.registry, &biomes).unwrap();
     assert_eq!(
         reloaded.saved.as_ref().unwrap().pending_loot.get(&CHEST),
         Some(&expected)
@@ -417,7 +417,7 @@ fn generated_structure_chest_stays_pending_after_save_and_reload() {
             .iter()
             .all(Option::is_none)
     );
-    let saved = encode(&reloaded, assets.registry, &biomes);
+    let saved = encode(&reloaded, &assets.registry, &biomes);
     let Tag::List(entities) = saved.tag.get("block_entities").unwrap() else {
         panic!()
     };

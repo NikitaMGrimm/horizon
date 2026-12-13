@@ -21,7 +21,7 @@ pub(crate) struct Vanilla {
     pub assets: Assets,
     pub render: RenderAssets,
     pub facts: BlockFacts,
-    pub collision: BlockCollisionRegistry<'static>,
+    pub collision: BlockCollisionRegistry,
     pub motion: MotionResources,
 }
 
@@ -47,8 +47,8 @@ pub(crate) fn vanilla() -> Option<&'static Vanilla> {
                     root.clone(),
                 ))
                 .unwrap();
-            let facts = BlockFacts::load(&root, assets.registry).unwrap();
-            let collision = crate::collisions::load(&root, assets.registry).unwrap();
+            let facts = BlockFacts::load(&root, assets.registry.clone()).unwrap();
+            let collision = crate::collisions::load(&root, assets.registry.clone()).unwrap();
             let motion = MotionResources::load(&root, &assets).unwrap();
             Some(Vanilla {
                 root,

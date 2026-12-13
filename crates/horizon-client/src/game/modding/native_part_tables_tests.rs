@@ -19,14 +19,17 @@ impl BlockPart for Sealed {
         event: &mut ShouldHideAdjacentFluidFaceEvent,
     ) {
         event.hidden = event.direction == mod_api::Direction::Up
-            && mod_api::__private::fluid_id(event.fluid.fluid) == Some("minecraft:water");
+            && mod_api::__private::fluid_id(event.fluid.fluid).as_deref()
+                == Some("minecraft:water");
     }
     fn should_display_fluid_overlay(
         &self,
         _: &dyn ClientHost,
         event: &mut ShouldDisplayFluidOverlayEvent,
     ) {
-        if mod_api::__private::fluid_id(event.fluid.fluid) == Some("minecraft:flowing_lava") {
+        if mod_api::__private::fluid_id(event.fluid.fluid).as_deref()
+            == Some("minecraft:flowing_lava")
+        {
             event.overlay = false;
         }
     }
@@ -55,7 +58,7 @@ fn a_fluid_face_part_answers_per_state_fluid_and_direction() {
     crate::game::api_values::install_parts(&mods).unwrap();
     mod_platform::testing::with_mods(mods, || {
         with_client_game(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let glass = registry.default_state("minecraft:glass").unwrap().0;
             let stone = registry.default_state("minecraft:stone").unwrap().0;
             let tables = game.resolve_part_tables();

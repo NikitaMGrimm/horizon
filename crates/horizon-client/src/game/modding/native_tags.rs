@@ -10,7 +10,7 @@ pub(super) fn is_in_tag(items: Option<&Items>, item: ItemKey, tag: TagKey) -> Op
             items
                 .item_tags
                 .get(name?)
-                .is_some_and(|members| members.contains(item)),
+                .is_some_and(|members| members.contains(&item)),
         )
     })
 }
@@ -81,15 +81,15 @@ pub(crate) fn name(tag: TagKey) -> Option<mod_api::Identifier> {
 }
 pub(super) fn item_tags(items: Option<&Items>, item: ItemKey) -> Option<Vec<TagKey>> {
     let items = items?;
-    tags_holding(&items.item_tags, mod_api::__private::item_key_id(item)?)
+    tags_holding(&items.item_tags, &mod_api::__private::item_key_id(item)?)
 }
 pub(super) fn block_tags(items: Option<&Items>, block: BlockKey) -> Option<Vec<TagKey>> {
     let items = items?;
-    tags_holding(&items.block_tags, mod_api::__private::block_key_id(block)?)
+    tags_holding(&items.block_tags, &mod_api::__private::block_key_id(block)?)
 }
 pub(super) fn fluid_tags(items: Option<&Items>, fluid: FluidKey) -> Option<Vec<TagKey>> {
     let items = items?;
-    tags_holding(&items.fluid_tags, mod_api::__private::fluid_id(fluid)?)
+    tags_holding(&items.fluid_tags, &mod_api::__private::fluid_id(fluid)?)
 }
 
 // A restricted host supplies the same authoritative item tables but cannot borrow Game.

@@ -1082,8 +1082,8 @@ struct TestResources {
     types: super::MobTypes,
     biomes: crate::biome::Biomes,
     items: crate::items::Items,
-    collision: std::sync::Arc<BlockCollisionRegistry<'static>>,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    collision: std::sync::Arc<BlockCollisionRegistry>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
 }
 #[cfg(test)]
 impl TestResources {
@@ -1095,8 +1095,8 @@ impl TestResources {
             return None;
         }
         let assets = crate::assets::Assets::load(root).unwrap();
-        let registry = assets.registry;
-        let facts = BlockFacts::load(root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = BlockFacts::load(root, registry.clone()).unwrap();
         let motion = crate::motion::MotionResources::load(root, &assets).unwrap();
         let source = horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf());
         let data = super::MobData::load(&source, &facts);
@@ -1105,13 +1105,14 @@ impl TestResources {
         let defaults = horizon_world::item_defaults::read(root).unwrap();
         let items = crate::items::Items::load(
             root,
-            registry,
+            &registry,
             &facts,
             &horizon_world::loot::PackOverlay::NONE,
             &defaults,
         )
         .unwrap();
-        let collision = std::sync::Arc::new(crate::collisions::load(root, registry).unwrap());
+        let collision =
+            std::sync::Arc::new(crate::collisions::load(root, registry.clone()).unwrap());
         let suffocation =
             super::suffocation::bind(collision.clone(), &motion.causes_suffocation).unwrap();
         Some(Self {
@@ -1165,10 +1166,10 @@ fn run_test_world(
         collision,
         suffocation,
     } = resources;
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     let air = registry.default_state("minecraft:air").unwrap();
     let mut world = crate::world::World::new(air, 0);
-    build(&mut world, registry);
+    build(&mut world, &registry);
     let lid_openers = std::collections::HashMap::new();
     let w = MobWorld {
         mob_maps: horizon_client::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
@@ -1177,7 +1178,7 @@ fn run_test_world(
         professions: crate::mobs::villager::profession_table(),
         loop_context: crate::test_resources::server_loop_context(),
         world: &world,
-        registry,
+        registry: &registry,
         facts,
         fluid_tables: &motion.fluids,
         attributes: &motion.attributes,

@@ -316,11 +316,11 @@ impl Game<'_> {
         ];
         if &*stack.item == "minecraft:honeycomb" {
             // HoneycombItem.useOn.
-            let registry = self.pack.assets.registry;
+            let registry = self.pack.assets.registry.clone();
             let clicked = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
             let old = registry.state(clicked);
             let waxes = old
-                .and_then(|old| self.res.transformers().waxed(registry, old))
+                .and_then(|old| self.res.transformers().waxed(&registry, old))
                 .is_some();
             if waxes {
                 self.level_event_at(3003, hit.pos, 0);

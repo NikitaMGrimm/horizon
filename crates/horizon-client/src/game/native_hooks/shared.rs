@@ -1988,7 +1988,7 @@ impl GameLevel<'_> {
         if horizon_client::block_entity_types::type_for(name).is_some() {
             self.native_block_entity(name, self.registry.default_state(name)?, &mut nbt);
         }
-        block_entity_for_block(self.registry, self.facts, name, nbt.unwrap_or_default())
+        block_entity_for_block(&self.registry, self.facts, name, nbt.unwrap_or_default())
     }
     /// Creates a declared state-aware block entity from its actual state. No answer means
     /// no entity, except for the opted-in water cauldron, whose holder always exists.
@@ -2003,7 +2003,7 @@ impl GameLevel<'_> {
             } else {
                 nbt?
             };
-            return block_entity_for_block(self.registry, self.facts, name, nbt);
+            return block_entity_for_block(&self.registry, self.facts, name, nbt);
         }
         let mut entity = self.new_block_entity(name)?;
         entity.apply_state_mode(state_info.properties.get("mode").map(String::as_str));
@@ -2111,7 +2111,7 @@ impl GameLevel<'_> {
         key: &str,
         value: &str,
     ) -> Option<BlockStateId> {
-        with_property(self.registry, state, key, value)
+        with_property(&self.registry, state, key, value)
     }
     /// The block `state` is a state of (`BlockState.getBlock()`): its name,
     /// `mymod:cable`. `native_state_for_placement` is asked for every block
@@ -2126,7 +2126,7 @@ impl GameLevel<'_> {
     /// a `LevelHost` (`block_signal`, `is_signal_source`). None for an
     /// unknown state or a property it doesn't have.
     pub(super) fn native_state_property(&self, state: BlockStateId, key: &str) -> Option<&str> {
-        state_property(self.registry, state, key)
+        state_property(&self.registry, state, key)
     }
 }
 
@@ -3022,7 +3022,7 @@ impl Game<'_> {
     pub(super) fn new_block_entity(&mut self, name: &str) -> Option<BlockEntity> {
         if horizon_client::block_entity_types::type_for(name).is_none() {
             return block_entity_for_block(
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 self.res.facts(),
                 name,
                 Compound::default(),
@@ -3035,7 +3035,7 @@ impl Game<'_> {
         if self.world.block_entities.has_stateful_entity_table() {
             return;
         }
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         use horizon_client::block_entity_types::{WATER_CAULDRON, type_for};
         let water_cauldron = type_for(WATER_CAULDRON).is_some();
         let mut blocks = FxHashMap::default();
@@ -3069,7 +3069,7 @@ impl Game<'_> {
     /// The containers of the mod blocks' block entities, by block state
     /// (`native_block_entity_container`), checked.
     pub(super) fn native_containers(&self) -> FxHashMap<u32, Arc<ModContainer>> {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let mut by_block: FxHashMap<String, Option<Arc<ModContainer>>> = FxHashMap::default();
         let mut out = FxHashMap::default();
         for i in 0..registry.len() as u32 {
@@ -3108,7 +3108,7 @@ impl Game<'_> {
     /// The fluid tanks of the mod blocks' block entities, by block state
     /// (`native_block_entity_fluids`), checked as the containers are.
     pub(super) fn native_fluid_tables(&self) -> FxHashMap<u32, Arc<ModFluidTanks>> {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let mut by_block: FxHashMap<String, Option<Arc<ModFluidTanks>>> = FxHashMap::default();
         let mut out = FxHashMap::default();
         for i in 0..registry.len() as u32 {
@@ -3144,7 +3144,7 @@ impl Game<'_> {
     /// The energy buffers of the mod blocks' block entities, by block state
     /// (`native_block_entity_energy`), checked as the containers are.
     pub(super) fn native_energy_tables(&self) -> FxHashMap<u32, Arc<ModEnergyBuffer>> {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let mut by_block: FxHashMap<String, Option<Arc<ModEnergyBuffer>>> = FxHashMap::default();
         let mut out = FxHashMap::default();
         for i in 0..registry.len() as u32 {
@@ -3461,10 +3461,8 @@ impl Game<'_> {
     }
     /// Options > Mods' rows for loaded code mods, after the content-only rows.
     pub(super) fn list_native_mods(&mut self) {
-        let registered = super::mods::collect_key_mappings(
-            self.options.execution_role,
-            mod_api::__private::key_mappings(),
-        );
+        let declared = mod_api::__private::key_mappings();
+        let registered = super::mods::collect_key_mappings(self.options.execution_role, &declared);
         let native = self.mods.native.clone();
         // Wasm proxies are installed in the same dispatch table as native mods. Their rows
         // need the same live switch and settings page, not a frozen content-only toggle.
@@ -3554,7 +3552,7 @@ impl Game<'_> {
                     tooltip: spec.tooltip.clone(),
                     value,
                     category: mod_api::__private::setting_category(mod_id, &spec.key)
-                        .map(str::to_owned),
+                        .map(|category| (*category).to_owned()),
                 }
             })
             .collect()

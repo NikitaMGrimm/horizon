@@ -242,7 +242,7 @@ impl Game<'_> {
     }
     /// `Creaking.tearDown`: the crumble particles.
     pub(super) fn creaking_tear_down(&mut self, center: [f64; 3], spread: [f64; 3]) {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let crumble = |this: &mut Self, name: &str, props: &[(&str, &str)], count: i32| {
             let Some(mut state) = registry
                 .default_state(name)

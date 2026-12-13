@@ -993,7 +993,7 @@ pub(super) fn browser_stack(
     s: &BrowserStack,
 ) -> Option<ItemStack> {
     let item = mod_api::__private::item_key_id(s.item)?;
-    items.get(item)?;
+    items.get(&item)?;
     let (damage, extra) = if s.components.is_empty() {
         (0, None)
     } else {

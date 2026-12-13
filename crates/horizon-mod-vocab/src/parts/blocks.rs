@@ -185,8 +185,8 @@ impl BlocksCapabilityProviders for InstalledProviders {
         let kind = kind.and_then(block_entity_type_name);
         let block = block.and_then(block_id);
         next_merged(
-            providers_at(&keys.capabilities, name, kind),
-            providers_at(&keys.block_capabilities, name, block),
+            providers_at(&keys.capabilities, name, kind.as_deref()),
+            providers_at(&keys.block_capabilities, name, block.as_deref()),
             index,
         )
     }

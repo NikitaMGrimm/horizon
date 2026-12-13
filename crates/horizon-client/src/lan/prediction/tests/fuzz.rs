@@ -133,7 +133,7 @@ const TERRAINS: [Terrain; 8] = [
 
 /// A scene of `terrain`: a floor, walls and a roof around it, so nothing flown here leaves it.
 pub(super) fn scene(f: &Vanilla, terrain: Terrain, rng: &mut Rng) -> World {
-    let registry = f.assets.registry;
+    let registry = f.assets.registry.clone();
     let state = |name: &str| {
         registry
             .default_state(name)

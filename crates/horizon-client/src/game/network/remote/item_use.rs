@@ -28,7 +28,7 @@ impl Game<'_> {
             return true;
         }
         if self.can_light(clicked, &name) {
-            let registry = self.pack.assets.registry;
+            let registry = self.pack.assets.registry.clone();
             if let Some(mut state) = registry.state(clicked).cloned() {
                 state.properties.insert("lit".into(), "true".into());
                 if let Ok(lit_state) = registry.resolve(&state) {

@@ -24,7 +24,7 @@ impl<E: fmt::Display> fmt::Display for FreeSpaceError<E> {
 impl<E: std::error::Error + 'static> std::error::Error for FreeSpaceError<E> {}
 pub fn offset_is_free<W, E>(
     world: &mut W,
-    fluids: &FluidPresence<'_>,
+    fluids: &FluidPresence,
     mut request: CollisionCheckRequest<'_>,
     offset: Vec3,
     fluid_budget: usize,

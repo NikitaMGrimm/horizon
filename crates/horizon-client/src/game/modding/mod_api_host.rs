@@ -395,7 +395,7 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     }
 
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
-        super::native_block_states::parse(self.block_registries, self.registry, name)?
+        super::native_block_states::parse(self.block_registries, &self.registry, name)?
             .try_into_api()
             .ok()
     }
@@ -440,14 +440,14 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
         }
         super::native_world_read::state_fluid(
             self.behaviours,
-            self.registry,
+            &self.registry,
             self.world.block(x, y, z),
         )
     }
     fn state_fluid_state(&self, state: mod_api::BlockState) -> Option<mod_api::FluidState> {
         super::native_world_read::state_fluid(
             self.behaviours,
-            self.registry,
+            &self.registry,
             state.try_into_engine(&()).ok()?,
         )
     }

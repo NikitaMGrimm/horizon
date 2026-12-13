@@ -1672,8 +1672,7 @@ fn shown(game: &crate::game::Game<'_>) -> (Vec<String>, Option<[f64; 3]>, Option
     let block = host
         .level("minecraft:overworld")
         .and_then(|level| level.block(host, [1, 64, 1]))
-        .and_then(mod_api::__private::block_key_id)
-        .map(str::to_owned);
+        .and_then(mod_api::__private::block_key_id);
     (game.ui.chat.recent_lines(10), position, block)
 }
 

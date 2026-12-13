@@ -2,16 +2,17 @@
 use super::{BlockRegistry, data::Data};
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, Weak},
 };
 
 struct Snapshot {
-    data: Arc<Data>,
-    installations: HashMap<usize, &'static BlockRegistry>,
+    data: Weak<Data>,
+    installations: HashMap<usize, Weak<BlockRegistry>>,
 }
 
-// Mod-list identities are never recycled: the owning installation is process-lived.
 // Separate mod lists never share a payload, even when their numeric rows happen to match.
+// The cache holds weak references only: a snapshot or wrapper whose owners have all
+// dropped it is pruned on the next intern, so successive games retain nothing.
 static SNAPSHOTS: LazyLock<Mutex<HashMap<usize, Vec<Snapshot>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -22,34 +23,52 @@ impl BlockRegistry {
     /// `parts` identifies its immutable Parts installation. Without a Parts identity,
     /// a future metadata owner is unknown, so only imported data may be shared.
     /// Worker resources and saved-state caches remain attached to each registry wrapper.
+    /// The caller owns the shared wrapper; the cache keeps weak references only, so
+    /// dropping the last owner releases the wrapper (and its snapshot data, when no
+    /// other wrapper shares it) instead of leaking it for the process lifetime.
     #[doc(hidden)]
-    pub fn intern(self, (mods, parts): (usize, Option<usize>)) -> &'static Self {
+    pub fn intern(self, (mods, parts): (usize, Option<usize>)) -> Arc<Self> {
         let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|error| error.into_inner());
-        let snapshots = snapshots.entry(mods).or_default();
-        let snapshot = if let Some(index) = snapshots
-            .iter()
-            .position(|snapshot| *snapshot.data == *self.data)
-        {
-            &mut snapshots[index]
-        } else {
-            snapshots.push(Snapshot {
-                data: self.data.clone(),
-                installations: HashMap::new(),
+        if snapshots.len() > 1024 {
+            snapshots.retain(|_, snapshots| {
+                snapshots.retain(|snapshot| snapshot.data.upgrade().is_some());
+                !snapshots.is_empty()
             });
-            snapshots
-                .last_mut()
-                .expect("just inserted registry snapshot")
-        };
-        if let Some(parts) = parts
-            && let Some(&registry) = snapshot.installations.get(&parts)
-        {
-            return registry;
         }
+        let snapshots = snapshots.entry(mods).or_default();
+        snapshots.retain(|snapshot| snapshot.data.upgrade().is_some());
+        let index = match snapshots.iter().position(|snapshot| {
+            snapshot
+                .data
+                .upgrade()
+                .is_some_and(|data| *data == *self.data)
+        }) {
+            Some(index) => index,
+            None => {
+                snapshots.push(Snapshot {
+                    data: Arc::downgrade(&self.data),
+                    installations: HashMap::new(),
+                });
+                snapshots.len() - 1
+            }
+        };
+        let snapshot = &mut snapshots[index];
+        snapshot
+            .installations
+            .retain(|_, wrapper| wrapper.upgrade().is_some());
+        if let Some(parts) = parts
+            && let Some(wrapper) = snapshot.installations.get(&parts).and_then(Weak::upgrade)
+        {
+            return wrapper;
+        }
+        let data = snapshot.data.upgrade().expect("snapshot retained above");
         let mut registry = self;
-        registry.data = snapshot.data.clone();
-        let registry = Box::leak(Box::new(registry));
+        registry.data = data;
+        let registry = Arc::new(registry);
         if let Some(parts) = parts {
-            snapshot.installations.insert(parts, registry);
+            snapshot
+                .installations
+                .insert(parts, Arc::downgrade(&registry));
         }
         registry
     }
@@ -77,7 +96,7 @@ mod tests {
         let first = registry(0, false).intern((101, Some(1)));
         assert!(first.mod_worker_resource.set(Arc::new(42_u32)).is_ok());
         let same = registry(0, false).intern((101, Some(1)));
-        assert!(std::ptr::eq(first, same));
+        assert!(Arc::ptr_eq(&first, &same));
         assert_eq!(
             same.mod_worker_resource
                 .get()
@@ -86,7 +105,7 @@ mod tests {
             Some(&42)
         );
         let next = registry(0, false).intern((101, Some(2)));
-        assert!(!std::ptr::eq(first, next));
+        assert!(!Arc::ptr_eq(&first, &next));
         assert!(Arc::ptr_eq(&first.data, &next.data));
         assert!(next.mod_worker_resource.get().is_none());
     }
@@ -97,8 +116,8 @@ mod tests {
         let other_mods = registry(0, false).intern((103, Some(1)));
         let reordered = registry(1, true).intern((102, Some(1)));
         let defaults = registry(1, false).intern((102, Some(1)));
-        for other in [other_mods, reordered, defaults] {
-            assert!(!std::ptr::eq(first, other));
+        for other in [&other_mods, &reordered, &defaults] {
+            assert!(!Arc::ptr_eq(&first, other));
             assert!(!Arc::ptr_eq(&first.data, &other.data));
         }
         assert_eq!(first.default_state("test:lamp"), Some(BlockStateId(0)));
@@ -127,7 +146,18 @@ mod tests {
     fn unknown_installations_never_share_worker_owners() {
         let first = registry(0, false).intern((104, None));
         let next = registry(0, false).intern((104, None));
-        assert!(!std::ptr::eq(first, next));
+        assert!(!Arc::ptr_eq(&first, &next));
         assert!(Arc::ptr_eq(&first.data, &next.data));
+    }
+
+    #[test]
+    fn dropped_wrapper_is_released_and_the_next_epoch_mints_a_fresh_one() {
+        let first = registry(0, false).intern((105, Some(1)));
+        assert!(first.mod_worker_resource.set(Arc::new(42_u32)).is_ok());
+        drop(first);
+        let next = registry(0, false).intern((105, Some(2)));
+        assert!(next.mod_worker_resource.get().is_none());
+        let same_epoch = registry(0, false).intern((105, Some(2)));
+        assert!(Arc::ptr_eq(&next, &same_epoch));
     }
 }

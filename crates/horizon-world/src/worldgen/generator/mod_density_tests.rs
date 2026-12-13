@@ -247,9 +247,7 @@ fn resources() -> Option<std::path::PathBuf> {
 }
 
 fn data(root: &Path) -> Arc<GeneratorData> {
-    let registry = Box::leak(Box::new(
-        crate::level::data::load_registry(root).expect("registry"),
-    ));
+    let registry = std::sync::Arc::new(crate::level::data::load_registry(root).expect("registry"));
     GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data")
 }
 

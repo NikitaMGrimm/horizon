@@ -17,22 +17,21 @@ fn a_snapshot_restores_the_tables_the_files_give() {
         eprintln!("skipping: no worldgen block tables at {}", dir.display());
         return;
     }
-    let registry: &'static BlockRegistry =
-        Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
     let cache = std::env::temp_dir().join(format!(
         "horizon-worldgen-blocks-snapshot-{}",
         std::process::id()
     ));
-    let fresh = super::super::read_tables(&dir, registry).unwrap();
+    let fresh = super::super::read_tables(&dir, registry.clone()).unwrap();
     assert!(
-        read_from(&cache, &dir, registry).is_none(),
+        read_from(&cache, &dir, registry.clone()).is_none(),
         "no snapshot yet"
     );
-    write_to(&cache, &dir, registry, &Snapshot::capture(&fresh)).unwrap();
-    let restored = read_from(&cache, &dir, registry).expect("the snapshot just written");
+    write_to(&cache, &dir, &registry, &Snapshot::capture(&fresh)).unwrap();
+    let restored = read_from(&cache, &dir, registry.clone()).expect("the snapshot just written");
     let _ = std::fs::remove_dir_all(&cache);
 
-    let same_collisions = |a: &CachedCollisionRegistry<'_>, b: &CachedCollisionRegistry<'_>| {
+    let same_collisions = |a: &CachedCollisionRegistry, b: &CachedCollisionRegistry| {
         assert_eq!(a.shapes.len(), b.shapes.len());
         let (empty, block) = (VoxelShape::empty(), VoxelShape::block());
         for (i, (x, y)) in a.shapes.iter().zip(&b.shapes).enumerate() {

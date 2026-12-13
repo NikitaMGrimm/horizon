@@ -40,7 +40,7 @@ fn a_block_part_answers_fire_odds_for_one_face() {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let glass = registry.default_state("minecraft:glass").unwrap();
             let fire = registry.default_state("minecraft:fire").unwrap();
             game.world.set(1, 65, 0, glass).unwrap();

@@ -5,7 +5,7 @@
 //! This module covers the cached branch only; uncached states remain explicit.
 use crate::collision_context::EntityContextKind;
 use horizon_core::geometry::{Axis, VoxelShape};
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, sync::Arc};
 use {
     crate::{
         DATA_VERSION,
@@ -58,8 +58,8 @@ struct GridKey {
     max: [i32; 3],
 }
 
-pub struct CachedCollisionRegistry<'r> {
-    pub(crate) registry: &'r BlockRegistry,
+pub struct CachedCollisionRegistry {
+    pub(crate) registry: Arc<BlockRegistry>,
     pub(crate) shapes: Vec<VoxelShape>,
     pub(crate) state_shapes: Vec<i32>,
     pub(crate) grid_count: usize,
@@ -68,15 +68,18 @@ pub struct CachedCollisionRegistry<'r> {
     pub(crate) outline_edges: HashMap<usize, Vec<[f64; 6]>>,
     pub(crate) scaffolding_collision: std::collections::HashSet<BlockStateId>,
 }
-impl<'r> CachedCollisionRegistry<'r> {
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+impl CachedCollisionRegistry {
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+    pub(crate) fn registry_arc(&self) -> Arc<BlockRegistry> {
+        self.registry.clone()
+    }
+    pub fn from_nbt(tag: &Tag, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         Self::from_table(BlockTable::check(tag, registry, "collision")?)
     }
-    pub fn from_table(table: BlockTable<'_, 'r>) -> io::Result<Self> {
-        let (tag, registry) = (table.tag(), table.registry());
+    pub fn from_table(table: BlockTable<'_>) -> io::Result<Self> {
+        let (tag, registry) = (table.tag(), table.registry_arc());
         if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
             return Err(invalid("collision DataVersion mismatch"));
         }
@@ -389,10 +392,10 @@ impl<'r> CachedCollisionRegistry<'r> {
     }
     pub fn section_shape(
         &self,
-        section: &BlockSection<'_>,
+        section: &BlockSection,
         index: usize,
     ) -> io::Result<Option<&VoxelShape>> {
-        if !std::ptr::eq(section.registry(), self.registry) {
+        if !std::ptr::eq(section.registry(), &*self.registry) {
             return Err(invalid("section uses a different collision registry"));
         }
         self.cached_shape(section.get(index)?)
@@ -421,8 +424,9 @@ mod pipe_tests {
             eprintln!("skipping: no resources at {}", root.display());
             return;
         }
-        let registry = crate::level::data::load_registry(&root).unwrap();
-        let file = BlockTableFile::open(&root.join("cached-collision.nbt"), &registry).unwrap();
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
+        let file =
+            BlockTableFile::open(&root.join("cached-collision.nbt"), registry.clone()).unwrap();
         let cached = CachedCollisionRegistry::from_table(file.table("collision").unwrap()).unwrap();
         let mut checked = 0;
         for id in 0..registry.len() as u32 {

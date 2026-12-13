@@ -38,11 +38,11 @@ use structure_mobs::StructureMobFinalizer;
 pub type SavedReferences = std::sync::Arc<dyn Fn(&str, i32, i32) -> i32 + Send + Sync>;
 
 /// Borrowed generation inputs from the owner's published resource tables.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct TerrainResources<'a> {
     pub data: Option<&'a horizon_assets::resource_source::ResourceSource>,
     pub dir: &'a Path,
-    pub registry: &'static BlockRegistry,
+    pub registry: std::sync::Arc<BlockRegistry>,
     pub biomes: &'a Biomes,
     pub item_data: &'a Arc<ItemData>,
 }
@@ -293,7 +293,7 @@ impl VanillaTerrain {
         saved_stem: Option<&serde_json::Value>,
         regions: Option<Arc<RegionLayout>>,
     ) -> crate::Result<Self> {
-        let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
+        let data: Arc<GeneratorData> = shared_resource_data(&resources, overrides)?;
         // Its decoration too, the first time a biome source asks for it.
         let generator = crate::spans::startup::time("worldgen.generator", || {
             OverworldGenerator::for_world_with_settings(
@@ -311,7 +311,7 @@ impl VanillaTerrain {
         flat: &horizon_world::worldgen::generator::FlatSettings,
         structures: bool,
     ) -> crate::Result<Self> {
-        let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
+        let data: Arc<GeneratorData> = shared_resource_data(&resources, overrides)?;
         let generator = OverworldGenerator::flat(data, seed, flat, structures)?;
         let mut terrain = Self::assemble(
             resources,
@@ -335,7 +335,7 @@ impl VanillaTerrain {
         generator: Arc<dyn horizon_world::worldgen::mod_generators::ModChunkGenerator>,
         structures: bool,
     ) -> crate::Result<Self> {
-        let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
+        let data: Arc<GeneratorData> = shared_resource_data(&resources, overrides)?;
         let generator =
             OverworldGenerator::for_mod(data, seed, dimension, stem, generator, structures)?;
         let mut terrain =
@@ -998,19 +998,21 @@ pub fn forget_shared_data() {
         .clear();
 }
 fn shared_resource_data(
-    resources: TerrainResources<'_>,
+    resources: &TerrainResources<'_>,
     overrides: &WorldgenOverrides,
 ) -> crate::Result<Arc<GeneratorData>> {
     match resources.data {
-        Some(source) => shared_data_from(resources.dir, overrides, resources.registry, source),
-        None => shared_data_with(resources.dir, overrides, resources.registry),
+        Some(source) => {
+            shared_data_from(resources.dir, overrides, resources.registry.clone(), source)
+        }
+        None => shared_data_with(resources.dir, overrides, resources.registry.clone()),
     }
 }
 /// Shared worldgen tables with lazy passive structure templates below world packs.
 pub fn shared_data_from(
     dir: &Path,
     overrides: &WorldgenOverrides,
-    registry: &'static BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     source: &horizon_assets::resource_source::ResourceSource,
 ) -> crate::Result<Arc<GeneratorData>> {
     let mut resolved = overrides.clone();
@@ -1037,7 +1039,7 @@ pub fn shared_data_from(
 /// and by live feature placement (sapling growth, bone meal).
 pub fn shared_data(
     dir: &Path,
-    registry: &'static BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
 ) -> crate::Result<Arc<GeneratorData>> {
     shared_data_with(dir, &WorldgenOverrides::default(), registry)
 }
@@ -1047,11 +1049,11 @@ pub fn shared_data(
 pub fn shared_data_with(
     dir: &Path,
     overrides: &WorldgenOverrides,
-    registry: &'static BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
 ) -> crate::Result<Arc<GeneratorData>> {
     let mut cache = SHARED_DATA.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, data)) = cache.iter().find(|(path, o, data)| {
-        path == dir && o == overrides && std::ptr::eq(data.registry(), registry)
+        path == dir && o == overrides && std::ptr::eq(data.registry(), &*registry)
     }) {
         return Ok(data.clone());
     }

@@ -54,9 +54,9 @@ impl From<RegionError> for PlacementQueryError {
         Self::Failed(error.to_string())
     }
 }
-pub struct TerrainRegion<'r, B: TerrainBlockStates> {
+pub struct TerrainRegion<B: TerrainBlockStates> {
     /// Ordered by X then Z.
-    chunks: Vec<TerrainChunk<'r, B>>,
+    chunks: Vec<TerrainChunk<B>>,
     /// Each chunk's index in `chunks`: every block access looks one up.
     index: ChunkIndex,
     min_y: i32,
@@ -143,9 +143,9 @@ impl ChunkIndex {
         }
     }
 }
-impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
+impl<B: TerrainBlockStates> TerrainRegion<B> {
     pub fn new(
-        chunks: Vec<TerrainChunk<'r, B>>,
+        chunks: Vec<TerrainChunk<B>>,
         generator: WorldGenerationContext,
     ) -> Result<Self, RegionError> {
         if chunks.is_empty() || chunks.len() > 4096 {
@@ -189,7 +189,7 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
     /// Tables are shared with configured features; registry identities must match.
     pub fn with_block_bindings(
         mut self,
-        bindings: &super::block_feature::FeatureBlockBindings<'r>,
+        bindings: &super::block_feature::FeatureBlockBindings,
     ) -> Result<Self, RegionError> {
         if !std::ptr::eq(self.chunks[0].registry(), bindings.registry()) {
             return Err(RegionError::InvalidBindings);
@@ -242,10 +242,10 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
         Ok(())
     }
     /// Release the resident chunks, ordered by X then Z; match them by position.
-    pub fn into_chunks(self) -> Vec<TerrainChunk<'r, B>> {
+    pub fn into_chunks(self) -> Vec<TerrainChunk<B>> {
         self.chunks
     }
-    pub fn chunks(&self) -> impl Iterator<Item = &TerrainChunk<'r, B>> {
+    pub fn chunks(&self) -> impl Iterator<Item = &TerrainChunk<B>> {
         self.chunks.iter()
     }
     #[inline]
@@ -253,13 +253,13 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
         self.index.get(x, z)
     }
     #[inline]
-    pub fn chunk(&self, x: i32, z: i32) -> Result<&TerrainChunk<'r, B>, RegionError> {
+    pub fn chunk(&self, x: i32, z: i32) -> Result<&TerrainChunk<B>, RegionError> {
         match self.index(x, z) {
             Some(i) => Ok(&self.chunks[i]),
             None => Err(RegionError::MissingChunk([x, z])),
         }
     }
-    pub fn chunk_mut(&mut self, x: i32, z: i32) -> Result<&mut TerrainChunk<'r, B>, RegionError> {
+    pub fn chunk_mut(&mut self, x: i32, z: i32) -> Result<&mut TerrainChunk<B>, RegionError> {
         match self.index(x, z) {
             Some(i) => Ok(&mut self.chunks[i]),
             None => Err(RegionError::MissingChunk([x, z])),
@@ -318,11 +318,11 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
             .set_block_worldgen(x, y, z, state)?)
     }
 }
-struct RegionTickContainers<'a, 'r, B: TerrainBlockStates> {
-    region: &'a mut TerrainRegion<'r, B>,
+struct RegionTickContainers<'a, B: TerrainBlockStates> {
+    region: &'a mut TerrainRegion<B>,
     kind: TickKind,
 }
-impl<B: TerrainBlockStates> WorldGenTickContainers for RegionTickContainers<'_, '_, B> {
+impl<B: TerrainBlockStates> WorldGenTickContainers for RegionTickContainers<'_, B> {
     type Container = ProtoChunkTicks;
     type Error = RegionError;
     fn container_at(&mut self, p: BlockPos) -> Result<&mut ProtoChunkTicks, RegionError> {
@@ -333,7 +333,7 @@ impl<B: TerrainBlockStates> WorldGenTickContainers for RegionTickContainers<'_, 
         })
     }
 }
-impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<'_, B> {
+impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<B> {
     fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
         self.chunks.first().map(|chunk| chunk.registry())
     }
@@ -477,8 +477,8 @@ impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<'_, B> {
 }
 /// Gives feature algorithms and placement queries one region. All update flags
 /// reach the supplied write function, which owns world mutation policy/effects.
-pub struct TerrainFeatureAccess<'a, 'r, B: TerrainBlockStates, F> {
-    region: &'a mut TerrainRegion<'r, B>,
+pub struct TerrainFeatureAccess<'a, B: TerrainBlockStates, F> {
+    region: &'a mut TerrainRegion<B>,
     write: F,
     write_zone: Option<super::write_zone::GenerationWriteZone>,
     upgrade_height: UpgradeHeightPolicy,
@@ -488,8 +488,8 @@ enum UpgradeHeightPolicy {
     Fixed(super::write_zone::UpgradeWriteHeight),
     Center(horizon_core::position::ChunkPos),
 }
-impl<'a, 'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'a, 'r, B, F> {
-    pub fn new(region: &'a mut TerrainRegion<'r, B>, write: F) -> Self {
+impl<'a, B: TerrainBlockStates, F> TerrainFeatureAccess<'a, B, F> {
+    pub fn new(region: &'a mut TerrainRegion<B>, write: F) -> Self {
         Self {
             region,
             write,
@@ -520,9 +520,9 @@ impl<'a, 'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'a, 'r, B, F> {
         Ok(self)
     }
 }
-impl<'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'_, 'r, B, F>
+impl<B: TerrainBlockStates, F> TerrainFeatureAccess<'_, B, F>
 where
-    F: FnMut(&mut TerrainRegion<'r, B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
+    F: FnMut(&mut TerrainRegion<B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
 {
     fn write_block(
         &mut self,
@@ -536,7 +536,7 @@ where
         (self.write)(self.region, position, state, flags)
     }
 }
-impl<'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'_, 'r, B, F> {
+impl<B: TerrainBlockStates, F> TerrainFeatureAccess<'_, B, F> {
     /// WorldGenRegion.ensureCanWrite without its diagnostic logging.
     fn can_write(&mut self, position: [i32; 3]) -> Result<bool, RegionError> {
         if self.write_zone.is_some_and(|zone| {
@@ -558,9 +558,9 @@ impl<'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'_, 'r, B, F> {
         Ok(height.is_none_or(|height| height.contains(position[1])))
     }
 }
-impl<'r, B: TerrainBlockStates, F> PlacementContext for TerrainFeatureAccess<'_, 'r, B, F>
+impl<B: TerrainBlockStates, F> PlacementContext for TerrainFeatureAccess<'_, B, F>
 where
-    F: FnMut(&mut TerrainRegion<'r, B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
+    F: FnMut(&mut TerrainRegion<B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
 {
     fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
         self.region.block_registry()
@@ -681,9 +681,9 @@ where
         self.region.layer_block(position)
     }
 }
-impl<'r, B: TerrainBlockStates, F> FeatureWorld for TerrainFeatureAccess<'_, 'r, B, F>
+impl<B: TerrainBlockStates, F> FeatureWorld for TerrainFeatureAccess<'_, B, F>
 where
-    F: FnMut(&mut TerrainRegion<'r, B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
+    F: FnMut(&mut TerrainRegion<B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
 {
     type Error = RegionError;
     fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, Self::Error> {

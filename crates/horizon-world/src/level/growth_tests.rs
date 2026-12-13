@@ -6,7 +6,7 @@ use crate::{chunk::BlockState, worldgen::generator::GeneratorData, worldgen::liv
 use std::{collections::HashMap, path::PathBuf, sync::OnceLock};
 
 struct Fixture {
-    registry: &'static BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     behaviours: Behaviours,
 }
 
@@ -28,11 +28,10 @@ fn fixture() -> Option<&'static Fixture> {
                 eprintln!("skipping growth tests: no resources at {}", root.display());
                 return None;
             }
-            let registry: &'static BlockRegistry =
-                Box::leak(Box::new(data::load_registry(&root).expect("registry")));
-            let behaviours = Behaviours::load(registry, &root).expect("behaviours");
-            let data =
-                GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+            let registry = std::sync::Arc::new(data::load_registry(&root).expect("registry"));
+            let behaviours = Behaviours::load(registry.clone(), &root).expect("behaviours");
+            let data = GeneratorData::load(&root.join("worldgen"), registry.clone())
+                .expect("worldgen data");
             let features = LiveFeatures::new(&data)
                 .expect("features")
                 .expect("feature bundle");
@@ -883,14 +882,14 @@ fn a_template_with_entities_and_no_blocks_places_them() {
     ] {
         let mut w = World::new(f, 0);
         let tag = save_nbt(
-            f.registry,
+            &f.registry,
             &resources.transforms,
             [1, 1, 1],
             Vec::new(),
             &entities,
             horizon_core::version::DATA_VERSION,
         );
-        let template = StructureTemplate::from_nbt(&tag, f.registry, &resources.transforms);
+        let template = StructureTemplate::from_nbt(&tag, &f.registry, &resources.transforms);
         let settings = TemplateSettings {
             mirror: Mirror::None,
             rotation: Rotation::None,
@@ -1096,13 +1095,13 @@ fn a_data_pack_s_hatch_boost_tag_picks_the_ground_that_hatches_sooner() {
         "file/pale",
         r#"{"replace":true,"values":["minecraft:pale_moss_block"]}"#.into(),
     );
-    let data = GeneratorData::load_with(&root.join("worldgen"), base.registry, &overrides)
+    let data = GeneratorData::load_with(&root.join("worldgen"), base.registry.clone(), &overrides)
         .expect("worldgen data");
-    let behaviours = Behaviours::load(base.registry, &root).expect("behaviours");
+    let behaviours = Behaviours::load(base.registry.clone(), &root).expect("behaviours");
     let features = LiveFeatures::new(&data).expect("features").expect("bundle");
     behaviours.set_live_features(Arc::new(features));
     let f: &'static Fixture = Box::leak(Box::new(Fixture {
-        registry: base.registry,
+        registry: base.registry.clone(),
         behaviours,
     }));
     for (ground, boosted) in [("pale_moss_block", true), ("moss_block", false)] {
@@ -1143,14 +1142,14 @@ fn a_non_strict_template_updates_its_shapes_and_neighbours() {
             block([2, 0, 0], power),
         ];
         let tag = save_nbt(
-            f.registry,
+            &f.registry,
             &resources.transforms,
             [3, 1, 1],
             blocks,
             &[],
             horizon_core::version::DATA_VERSION,
         );
-        let template = StructureTemplate::from_nbt(&tag, f.registry, &resources.transforms);
+        let template = StructureTemplate::from_nbt(&tag, &f.registry, &resources.transforms);
         let lamp = w.id("redstone_lamp", &[("lit", "false")]);
         w.put(BlockPos::new(3, 64, 0), lamp);
         let settings = TemplateSettings {

@@ -148,15 +148,15 @@ fn the_validation_error_still_fails_the_load_first() {
     let root = std::env::temp_dir().join(format!("horizon-facts-validate-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("gameplay-facts.json"), facts).unwrap();
-    let registry = horizon_world::registry::BlockRegistry::from_facts_json(
+    let registry = std::sync::Arc::new(horizon_world::registry::BlockRegistry::from_facts_json(
         &br#"{"states":[["minecraft:air",true,false,"","minecraft:air"]],"defaults":{"minecraft:air":0}}"#[..],
     )
-    .unwrap();
+    .unwrap());
     let expected = format!("{}: {expected}", root.join("gameplay-facts.json").display());
     for parallel in [false, true] {
         let error = super::super::BlockFacts::load_with_projection(
             &root,
-            &registry,
+            registry.clone(),
             &Value::Null,
             parallel,
         )
@@ -169,10 +169,10 @@ fn the_validation_error_still_fails_the_load_first() {
 
 #[test]
 fn a_state_past_the_registry_has_airs_facts() {
-    let registry = horizon_world::registry::BlockRegistry::from_facts_json(
+    let registry = std::sync::Arc::new(horizon_world::registry::BlockRegistry::from_facts_json(
         &br#"{"states":[["minecraft:air",true,false,"","minecraft:air"],["minecraft:stone",true,false,"","minecraft:stone"]],"defaults":{"minecraft:air":0,"minecraft:stone":1}}"#[..],
     )
-    .unwrap();
+    .unwrap());
     let root = std::env::temp_dir().join(format!("horizon-facts-unknown-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
@@ -188,7 +188,8 @@ fn a_state_past_the_registry_has_airs_facts() {
         ],
     });
     let facts =
-        super::super::BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+        super::super::BlockFacts::load_with_behaviour_json(&root, registry.clone(), &behaviours)
+            .unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 
     let id = horizon_world::registry::BlockStateId;

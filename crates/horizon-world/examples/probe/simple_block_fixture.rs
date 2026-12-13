@@ -43,7 +43,7 @@ use {
         },
     },
 };
-struct World<'a, 'r, W, R> {
+struct World<'a, W, R> {
     out: &'a mut W,
     random: R,
     states: BTreeMap<[i32; 3], BlockStateId>,
@@ -51,9 +51,9 @@ struct World<'a, 'r, W, R> {
     fluid: Option<BlockStateId>,
     fluids: &'a FluidStateTable,
     water_mask: u8,
-    survival: &'a BlockSurvivalRegistry<'r>,
-    support: &'a BlockSupportRegistry<'r>,
-    collision: &'a BlockCollisionRegistry<'r>,
+    survival: &'a BlockSurvivalRegistry,
+    support: &'a BlockSupportRegistry,
+    collision: &'a BlockCollisionRegistry,
     loot_container: bool,
     loot: BTreeMap<[i32; 3], (String, i64)>,
     calls: i32,
@@ -69,7 +69,7 @@ struct World<'a, 'r, W, R> {
     gateway_entity: bool,
     gateways: BTreeMap<[i32; 3], ([i32; 3], bool)>,
 }
-impl<W: Write, R> World<'_, '_, W, R> {
+impl<W: Write, R> World<'_, W, R> {
     fn event(&mut self, text: std::fmt::Arguments<'_>) -> io::Result<i32> {
         writeln!(self.out, "{text}")?;
         let call = self.calls;
@@ -99,7 +99,7 @@ impl<W: Write, R> World<'_, '_, W, R> {
         Ok(())
     }
 }
-impl<W: Write, R> DynamicSupportWorld for World<'_, '_, W, R> {
+impl<W: Write, R> DynamicSupportWorld for World<'_, W, R> {
     type Error = io::Error;
     fn shulker_is_closed(&mut self, p: [i32; 3]) -> io::Result<Option<bool>> {
         self.entity(p)?;
@@ -110,7 +110,7 @@ impl<W: Write, R> DynamicSupportWorld for World<'_, '_, W, R> {
         Ok(None)
     }
 }
-impl<W: Write, R> DynamicCollisionWorld for World<'_, '_, W, R> {
+impl<W: Write, R> DynamicCollisionWorld for World<'_, W, R> {
     fn shulker_collision_state(
         &mut self,
         p: [i32; 3],
@@ -119,7 +119,7 @@ impl<W: Write, R> DynamicCollisionWorld for World<'_, '_, W, R> {
         Ok(None)
     }
 }
-impl<W: Write, R> SurvivalWorld for World<'_, '_, W, R> {
+impl<W: Write, R> SurvivalWorld for World<'_, W, R> {
     fn block_state(&mut self, p: [i32; 3]) -> io::Result<BlockStateId> {
         self.get(p)
     }
@@ -137,7 +137,7 @@ impl<W: Write, R> SurvivalWorld for World<'_, '_, W, R> {
         Ok(self.brightness)
     }
 }
-impl<W: Write, R> FeatureWorld for World<'_, '_, W, R> {
+impl<W: Write, R> FeatureWorld for World<'_, W, R> {
     type Error = io::Error;
     fn block(&mut self, p: [i32; 3]) -> io::Result<BlockStateId> {
         self.get(p)
@@ -158,7 +158,7 @@ impl<W: Write, R> FeatureWorld for World<'_, '_, W, R> {
 fn query(error: impl std::fmt::Display) -> PlacementQueryError {
     PlacementQueryError::Failed(error.to_string())
 }
-impl<W: Write, R: RandomSource> World<'_, '_, W, R> {
+impl<W: Write, R: RandomSource> World<'_, W, R> {
     fn weather(
         &mut self,
         biome: BiomeId,
@@ -180,7 +180,7 @@ impl<W: Write, R: RandomSource> World<'_, '_, W, R> {
         result
     }
 }
-impl<W: Write, R: RandomSource> PlacementContext for World<'_, '_, W, R> {
+impl<W: Write, R: RandomSource> PlacementContext for World<'_, W, R> {
     fn biome_identity(&mut self, p: [i32; 3]) -> Result<BiomeId, PlacementQueryError> {
         self.event(format_args!("biome {} {} {}", p[0], p[1], p[2]))
             .map_err(query)?;
@@ -385,15 +385,15 @@ fn fixture<R: RandomSource>(
     f: &Value,
     mut random: R,
     world_random: R,
-    providers: &StateProviderBindings<'_>,
+    providers: &StateProviderBindings,
     catalog: &StateProviderCatalog,
-    placement: &BlockPlacementBindings<'_>,
-    feature_bindings: &FeatureBlockBindings<'_>,
+    placement: &BlockPlacementBindings,
+    feature_bindings: &FeatureBlockBindings,
     feature_catalog: &FeatureCatalog,
     blocks: FeatureBlocks,
-    survival: &BlockSurvivalRegistry<'_>,
-    support: &BlockSupportRegistry<'_>,
-    collision: &BlockCollisionRegistry<'_>,
+    survival: &BlockSurvivalRegistry,
+    support: &BlockSupportRegistry,
+    collision: &BlockCollisionRegistry,
     fluids: &FluidStateTable,
     water_mask: u8,
     out: &mut impl Write,
@@ -568,13 +568,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let collisions = CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let collisions =
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?;
     let properties =
         BlockPropertiesRegistry::from_nbt(&read("block-properties.nbt")?, &collisions)?;
     let support = Arc::new(BlockSupportRegistry::from_nbt(
         &read("cached-support.nbt")?,
-        &registry,
+        registry.clone(),
     )?);
     let resources: BTreeMap<String, String> =
         serde_json::from_str(&fs::read_to_string(dir.join("tags.json"))?)?;
@@ -667,7 +668,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         fence_gates: serde_json::from_value(extra["fence_gates"].clone())?,
     };
     let survival = BlockSurvivalRegistry::new(
-        &registry,
+        registry.clone(),
         &properties,
         support.clone(),
         collision.clone(),
@@ -690,7 +691,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         })
         .collect();
-    let providers = StateProviderBindings::new(&registry, integers.clone(), &tags.tags)?
+    let providers = StateProviderBindings::new(registry.clone(), integers.clone(), &tags.tags)?
         .with_block_properties(&properties)?
         .with_fluid_tags(&fluid_tags.tags)?;
     let resources: BTreeMap<String, String> =
@@ -699,22 +700,22 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let definitions: Value =
         serde_json::from_str(&fs::read_to_string(dir.join("placement-definitions.json"))?)?;
     let placement = BlockPlacementBindings::new(
-        &registry,
+        registry.clone(),
         &properties,
         &serde_json::from_value(definitions["double_plants"].clone())?,
         &serde_json::from_value(definitions["mossy_carpets"].clone())?,
     )?;
     let feature_bindings =
-        FeatureBlockBindings::with_tags(&registry, integers.clone(), &tags.tags)?
+        FeatureBlockBindings::with_tags(registry.clone(), integers.clone(), &tags.tags)?
             .with_block_properties(&properties)?
             .with_fluid_tags(&fluid_tags.tags)?
             .with_state_providers(
-                StateProviderBindings::new(&registry, integers, &tags.tags)?
+                StateProviderBindings::new(registry.clone(), integers, &tags.tags)?
                     .with_block_properties(&properties)?
                     .with_fluid_tags(&fluid_tags.tags)?,
                 StateProviderCatalog::from_resources(&resources)?,
                 BlockPlacementBindings::new(
-                    &registry,
+                    registry.clone(),
                     &properties,
                     &serde_json::from_value(definitions["double_plants"].clone())?,
                     &serde_json::from_value(definitions["mossy_carpets"].clone())?,

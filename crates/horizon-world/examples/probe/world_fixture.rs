@@ -56,7 +56,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         &fs::read(base.join("block-registry.nbt"))?,
         Limits::default(),
     )?;
-    let registry = BlockRegistry::from_nbt(&registry_root.tag)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_root.tag)?);
     let Some(Tag::List(states)) = registry_root.tag.get("states") else {
         return Err("missing states".into());
     };
@@ -78,7 +78,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         base.join("rust/block-registry.nbt"),
         nbt::write_named(&registry_root, Limits::default())?,
     )?;
-    let mut section = BlockSection::uniform(BlockStateId(0), &registry)?;
+    let mut section = BlockSection::uniform(BlockStateId(0), registry.clone())?;
     for i in 0..4096 {
         section.set(i, BlockStateId(((i * 7) % registry.len()) as u32))?;
     }
@@ -91,7 +91,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         base.join("rust/runtime-section.nbt"),
         nbt::write_named(&root, Limits::default())?,
     )?;
-    let loaded = BlockSection::from_nbt(&root.tag, &registry)?;
+    let loaded = BlockSection::from_nbt(&root.tag, registry.clone())?;
     for i in 0..4096 {
         assert_eq!(loaded.get(i)?, section.get(i)?);
     }
@@ -139,7 +139,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         base.join("rust/runtime-mutated.nbt"),
         nbt::write_named(&mutated, Limits::default())?,
     )?;
-    let loaded = BlockSection::from_nbt(&mutated.tag, &registry)?;
+    let loaded = BlockSection::from_nbt(&mutated.tag, registry.clone())?;
     for (index, state) in expected.iter().enumerate() {
         assert_eq!(loaded.get(index)?, *state);
         section.set(index, BlockStateId(0))?;

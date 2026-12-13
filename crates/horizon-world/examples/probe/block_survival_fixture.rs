@@ -118,13 +118,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let collisions = CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let collisions =
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?;
     let properties =
         BlockPropertiesRegistry::from_nbt(&read("block-properties.nbt")?, &collisions)?;
     let support = Arc::new(BlockSupportRegistry::from_nbt(
         &read("cached-support.nbt")?,
-        &registry,
+        registry.clone(),
     )?);
     let resources: BTreeMap<String, String> =
         serde_json::from_str(&fs::read_to_string(dir.join("tags.json"))?)?;
@@ -217,7 +218,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         fence_gates: serde_json::from_value(extra["fence_gates"].clone())?,
     };
     let survival = BlockSurvivalRegistry::new(
-        &registry,
+        registry.clone(),
         &properties,
         support,
         collision,

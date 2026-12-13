@@ -221,8 +221,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cases = args.next().expect("case file");
     let output = args.next().expect("output file");
     let resources = Path::new(&resources);
-    let registry = load_registry(resources)?;
-    let behaviours = Behaviours::load(&registry, resources)?;
+    let registry = std::sync::Arc::new(load_registry(resources)?);
+    let behaviours = Behaviours::load(registry.clone(), resources)?;
     let air = registry.default_state("minecraft:air").unwrap();
     let kinds: Vec<Kind> = (0..registry.len() as u32)
         .map(|id| match registry.state(BlockStateId(id)) {

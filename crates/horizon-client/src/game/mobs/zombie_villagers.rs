@@ -313,7 +313,7 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
     to.extra.gear = from.extra.gear.clone();
     to.retain_effects(|_| false);
     for effect in &from.extra.effects {
-        to.load_effect(*effect);
+        to.load_effect(effect.clone());
     }
 
     // VillagerData and the trades, experience and gossip.

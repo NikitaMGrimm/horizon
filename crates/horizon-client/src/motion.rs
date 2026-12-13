@@ -199,7 +199,7 @@ pub struct MotionResources {
     /// `BlockTags.SOUL_SPEED_BLOCKS`: what Soul Speed's effects look for.
     pub soul_speed_blocks: BTreeSet<String>,
     /// `LivingEntity.onClimbable` tags plus open trapdoors above a ladder.
-    pub climbing: ClimbingRegistry<'static>,
+    pub climbing: ClimbingRegistry,
     pub fall_reset: BTreeSet<String>,
     /// `BlockTags.INSIDE_STEP_SOUND_BLOCKS`.
     pub inside_step_sound: BTreeSet<String>,
@@ -217,7 +217,7 @@ impl MotionResources {
         Self::load_with_facts(
             root,
             assets,
-            &crate::blocks::BlockFacts::load(root, assets.registry)?,
+            &crate::blocks::BlockFacts::load(root, assets.registry.clone())?,
         )
     }
     /// The motion tables, with the block facts the game already decoded
@@ -245,7 +245,10 @@ impl MotionResources {
         let attributes = Arc::new(Catalog::from_json(&horizon_world::json_file::read(
             &root.join("attributes.json"),
         )?)?);
-        let file = BlockTableFile::open(&root.join("movement-properties.nbt"), assets.registry)?;
+        let file = BlockTableFile::open(
+            &root.join("movement-properties.nbt"),
+            assets.registry.clone(),
+        )?;
         let properties = MovementProperties::from_table(file.table("movement")?)?;
         let bundle: BTreeMap<String, String> =
             horizon_world::json_file::read(&root.join("block-tags.json"))?;
@@ -268,7 +271,7 @@ impl MotionResources {
                 .collect())
         };
         let climbing = ClimbingRegistry::new(
-            assets.registry,
+            assets.registry.clone(),
             &trapdoor_blocks(facts),
             &tag("minecraft:climbable")?,
             &tag("minecraft:can_glide_through")?,
@@ -314,7 +317,7 @@ pub struct LocationEffects {
 
 /// Ordered requests and phase records for world/audio/network consumers. Landing
 /// hurt dispatch updates stored health synchronously before these are drained.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum MotionEvent {
     Waypoint {
         receiver: bool,
@@ -392,7 +395,7 @@ pub enum MotionEvent {
     /// An `entity_inside` part's `EntityWrite::AddEffect`: the server adds the
     /// effect, unless peaceful.
     InsideEffect {
-        id: &'static str,
+        id: String,
         duration: i32,
         amplifier: u8,
     },
@@ -1064,7 +1067,7 @@ pub struct MotionWorld<'p, 'w, 'r> {
     pub player: &'p mut PlayerMotion,
     pub scene: &'w mut World,
     pub assets: &'r Assets,
-    pub collision_binding: &'w BlockCollisionRegistry<'r>,
+    pub collision_binding: &'w BlockCollisionRegistry,
     pub resources: &'w MotionResources,
     /// The owning world's frozen damage registry and reloadable tags.
     pub health: &'w crate::health::HealthResources,
@@ -1102,16 +1105,14 @@ impl MotionWorld<'_, '_, '_> {
             false,
         )
     }
-    fn collisions(&self) -> SceneCollisions<'_, '_> {
+    fn collisions(&self) -> SceneCollisions<'_> {
         SceneCollisions {
             world: self.scene,
             binding: self.collision_binding,
             subject: Some(self.player.powder_snow_subject()),
         }
     }
-    fn movement_collisions(
-        &self,
-    ) -> crate::collisions::EntityCollisions<'_, SceneCollisions<'_, '_>> {
+    fn movement_collisions(&self) -> crate::collisions::EntityCollisions<'_, SceneCollisions<'_>> {
         let at = [self.player.position.x, self.player.position.z];
         crate::collisions::EntityCollisions {
             blocks: self.collisions(),
@@ -1312,7 +1313,7 @@ impl MotionWorld<'_, '_, '_> {
             self.loop_context,
             &mut crate::health::DamageLevel::of(
                 self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -1977,7 +1978,7 @@ impl MotionWorld<'_, '_, '_> {
         self.player.hurt(
             &mut crate::health::DamageLevel::of(
                 self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -2038,7 +2039,7 @@ impl MotionWorld<'_, '_, '_> {
     fn inside_quiet_key(&self, at: Vec3) -> ([u64; 3], (usize, usize)) {
         (
             [at.x, at.y, at.z].map(f64::to_bits),
-            (std::ptr::from_ref(self.assets.registry) as usize, 0),
+            (std::ptr::from_ref(&*self.assets.registry) as usize, 0),
         )
     }
     /// Whether the quiet box kept for this body holds for a standstill at `at`.
@@ -2356,7 +2357,7 @@ impl MotionWorld<'_, '_, '_> {
         let mut writes = Vec::new();
         let mut level = crate::health::DamageLevel::of(
             &mut *self.scene,
-            self.assets.registry,
+            &self.assets.registry,
             self.tag_items,
             self.block_registries,
             self.damage_hooks,
@@ -2572,7 +2573,7 @@ impl MotionWorld<'_, '_, '_> {
             self.player.hurt(
                 &mut crate::health::DamageLevel::of(
                     self.scene,
-                    self.assets.registry,
+                    &self.assets.registry,
                     self.tag_items,
                     self.block_registries,
                     self.damage_hooks,
@@ -2686,7 +2687,7 @@ impl MotionWorld<'_, '_, '_> {
                     self.player.hurt(
                         &mut crate::health::DamageLevel::of(
                             self.scene,
-                            self.assets.registry,
+                            &self.assets.registry,
                             self.tag_items,
                             self.block_registries,
                             self.damage_hooks,
@@ -3327,7 +3328,7 @@ impl RestitutionWorld for MotionWorld<'_, '_, '_> {
         Ok(crate::block_contact::bounce(
             &mut crate::health::DamageLevel::of(
                 &mut *self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -3623,7 +3624,7 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
     /// are the same while both are.
     fn world_stamp(&self) -> Option<(usize, (u64, u64))> {
         Some((
-            std::ptr::from_ref(self.m.assets.registry) as usize,
+            std::ptr::from_ref(&*self.m.assets.registry) as usize,
             self.m.scene.chunks.touch_cursor(),
         ))
     }

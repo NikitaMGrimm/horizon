@@ -120,7 +120,7 @@ impl PrimedTnt {
         world: &horizon_client::world::World,
         assets: &horizon_client::assets::Assets,
         facts: &horizon_client::blocks::BlockFacts,
-        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
         from: Vec3,
         original: Option<Vec3>,
     ) -> Vec<BlockPos> {
@@ -155,7 +155,7 @@ impl PrimedTnt {
                     "minecraft:cobweb" => Inside::Cobweb,
                     _ => horizon_client::motion::bubble_column_at(
                         world,
-                        assets.registry,
+                        &assets.registry,
                         facts,
                         collision,
                         p,
@@ -172,7 +172,7 @@ impl PrimedTnt {
     pub fn tick(
         &mut self,
         world: &horizon_client::world::World,
-        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
         assets: &horizon_client::assets::Assets,
         facts: &horizon_client::blocks::BlockFacts,
         fluids: &horizon_client::motion::FluidResources,
@@ -200,7 +200,7 @@ impl PrimedTnt {
     pub fn tick_among(
         &mut self,
         world: &horizon_client::world::World,
-        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
         assets: &horizon_client::assets::Assets,
         facts: &horizon_client::blocks::BlockFacts,
         fluids: &horizon_client::motion::FluidResources,

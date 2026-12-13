@@ -232,7 +232,7 @@ pub fn find_spawn_near(
 /// `WanderingTraderSpawner.hasEnoughSpace`: every block of the 2 by 3 by 2 box from `pos` has an
 /// empty collision shape (`BlockState.getCollisionShape(level, pos)`, the empty context), so a
 /// slab, fence, carpet or bed in it refuses the spot as a full block does.
-pub fn has_space(world: &World, collision: &BlockCollisionRegistry<'_>, pos: [i32; 3]) -> bool {
+pub fn has_space(world: &World, collision: &BlockCollisionRegistry, pos: [i32; 3]) -> bool {
     let mut scene = SceneCollisions {
         world,
         binding: collision,
@@ -339,7 +339,7 @@ mod tests {
     }
 
     /// A table of three states: air (no shape), stone (a full block) and a bottom slab.
-    fn collision_fixture() -> BlockCollisionRegistry<'static> {
+    fn collision_fixture() -> BlockCollisionRegistry {
         use horizon_core::geometry::{Aabb, Axis, VoxelShape};
         use horizon_world::{collision::CachedCollisionRegistry, registry::BlockRegistry};
         fn shape_tag(shape: &VoxelShape) -> Tag {
@@ -375,8 +375,7 @@ mod tests {
         }
         let names = ["minecraft:air", "minecraft:stone", "minecraft:oak_slab"];
         let states = || Tag::List(names.iter().map(|n| Tag::String((*n).into())).collect());
-        // The collision table borrows the registry for the test's life.
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
+        let registry = std::sync::Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                 ("states", states()),
@@ -392,7 +391,7 @@ mod tests {
                 ),
             ]))
             .unwrap(),
-        ));
+        );
         let slab = VoxelShape::from_box(Aabb::new(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0))).unwrap();
         let table = Tag::compound([
             ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -408,7 +407,7 @@ mod tests {
             ),
             ("cached_shapes", Tag::IntArray(vec![0, 1, 2])),
         ]);
-        let cached = CachedCollisionRegistry::from_nbt(&table, registry).unwrap();
+        let cached = CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap();
         BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap()
     }
 

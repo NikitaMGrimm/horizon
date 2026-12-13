@@ -739,7 +739,10 @@ mod tests {
         impl ItemPart for Part {
             fn use_animation(&self, _: &dyn ClientHost, event: &mut UseAnimationEvent<'_>) {
                 self.0.fetch_add(1, Ordering::Relaxed);
-                let expected = match mod_api::__private::item_key_id(event.stack.item()).unwrap() {
+                let expected = match mod_api::__private::item_key_id(event.stack.item())
+                    .unwrap()
+                    .as_str()
+                {
                     "minecraft:bow" => UseAnimation::Bow,
                     "minecraft:crossbow" => UseAnimation::Crossbow,
                     "minecraft:trident" => UseAnimation::Trident,
@@ -1671,7 +1674,7 @@ pub(super) mod interact_vibration_tests {
                 horizon_client::vanillagen::TerrainResources {
                     dir: &root.join("worldgen"),
                     data: Some(&game.pack.data_changes),
-                    registry: game.pack.assets.registry,
+                    registry: game.pack.assets.registry.clone(),
                     biomes: &game.res.core.biomes,
                     item_data: &game.res.core.item_data,
                 },

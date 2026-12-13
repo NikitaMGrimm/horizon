@@ -385,7 +385,7 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, assets.registry.clone()).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
@@ -435,9 +435,9 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, assets.registry.clone()).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, assets.registry.clone()).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -490,7 +490,7 @@ mod tests {
         let mut still = item.clone();
         assert!(still.tick(
             &world,
-            assets.registry,
+            &assets.registry,
             &facts,
             &collision,
             false,
@@ -505,7 +505,7 @@ mod tests {
         let mut carried = item;
         assert!(carried.tick(
             &world,
-            assets.registry,
+            &assets.registry,
             &facts,
             &collision,
             false,
@@ -522,7 +522,7 @@ mod tests {
         for _ in 0..20 {
             carried.tick(
                 &world,
-                assets.registry,
+                &assets.registry,
                 &facts,
                 &collision,
                 false,
@@ -554,9 +554,9 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, assets.registry.clone()).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, assets.registry.clone()).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -663,9 +663,9 @@ mod tests {
                 root.clone(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, assets.registry.clone()).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, assets.registry.clone()).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
         for x in 19..=21 {
@@ -734,7 +734,7 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, assets.registry.clone()).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
@@ -800,9 +800,9 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, assets.registry.clone()).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, assets.registry.clone()).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();

@@ -195,7 +195,7 @@ impl ItemComponentFluidTank {
                     return 0;
                 };
                 let mut content = Compound::new();
-                content.insert("id".into(), Tag::String(id.into()));
+                content.insert("id".into(), Tag::String(id.as_str().into()));
                 content.insert("amount".into(), Tag::Int(stack.amount as i32));
                 let has_components = stack.has_components();
                 if let Some(components) = stack.components.filter(|_| has_components) {

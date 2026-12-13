@@ -71,9 +71,9 @@ fn n(v: &Value) -> i32 {
 }
 fn fixture(
     f: &Value,
-    registry: &BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     states: &[State],
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     tags: &[String],
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -122,7 +122,7 @@ fn fixture(
 }
 // Reuse one feature access object while successful callbacks change the center.
 fn upgrade_lifecycle(
-    registry: &BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     states: &[State],
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -139,8 +139,13 @@ fn upgrade_lifecycle(
             writeln!(out, "lifecycle {} {}", stage.status().name(), target.name())?;
             let mut chunks = Vec::new();
             for x in 0..2 {
-                let mut chunk =
-                    TerrainChunk::new(ChunkPos::new(x, 0), -64, 128, registry, Properties(states))?;
+                let mut chunk = TerrainChunk::new(
+                    ChunkPos::new(x, 0),
+                    -64,
+                    128,
+                    registry.clone(),
+                    Properties(states),
+                )?;
                 chunk.set_generation_stage(stage);
                 chunk.set_below_zero_retrogen(Some(BelowZeroRetrogen::new(target, vec![])?));
                 chunks.push(chunk);
@@ -158,7 +163,7 @@ fn upgrade_lifecycle(
                 if pass != 0 {
                     break;
                 }
-                let write = |region: &mut TerrainRegion<'_, Properties<'_>>,
+                let write = |region: &mut TerrainRegion<Properties<'_>>,
                              _: [i32; 3],
                              _: BlockStateId,
                              flags: i32|
@@ -204,9 +209,9 @@ fn upgrade_lifecycle(
 }
 fn run(
     f: &Value,
-    registry: &BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     states: &[State],
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     tags: &[String],
     out: &mut impl Write,
     mut random: impl RandomSource,
@@ -218,8 +223,13 @@ fn run(
     let mut chunks = Vec::new();
     for cx in -1..=1 {
         for cz in -1..=1 {
-            let mut chunk =
-                TerrainChunk::new(ChunkPos::new(cx, cz), -64, 64, registry, Properties(states))?;
+            let mut chunk = TerrainChunk::new(
+                ChunkPos::new(cx, cz),
+                -64,
+                64,
+                registry.clone(),
+                Properties(states),
+            )?;
             chunk.set_generation_stage(stage);
             for x in 0..16 {
                 for z in 0..16 {
@@ -253,7 +263,7 @@ fn run(
             .chunk_mut(0, 0)?
             .set_below_zero_retrogen(Some(BelowZeroRetrogen::new(ChunkStatus::Features, vec![])?));
     }
-    let blocks = FeatureBlocks::from_registry(registry)?;
+    let blocks = FeatureBlocks::from_registry(&registry)?;
     let features = f["features"]
         .as_array()
         .unwrap()
@@ -273,7 +283,7 @@ fn run(
         for feature in &features {
             let mut calls = 0;
             let result = {
-                let write = |region: &mut TerrainRegion<'_, Properties<'_>>,
+                let write = |region: &mut TerrainRegion<Properties<'_>>,
                              p: [i32; 3],
                              state: BlockStateId,
                              flags: i32|
@@ -332,7 +342,7 @@ fn run(
     for y in [i32::MIN, -65, -64, -63, -1, 0, 1, 319, 320, i32::MAX] {
         for x in [0, 16] {
             let result = {
-                let write = |region: &mut TerrainRegion<'_, Properties<'_>>,
+                let write = |region: &mut TerrainRegion<Properties<'_>>,
                              p: [i32; 3],
                              state: BlockStateId,
                              flags: i32|
@@ -392,10 +402,9 @@ fn run(
             region.set_block_worldgen(p, state)?;
             let mut world = TerrainFeatureAccess::new(
                 &mut region,
-                |_: &mut TerrainRegion<'_, Properties<'_>>,
-                 _: [i32; 3],
-                 _: BlockStateId,
-                 _: i32| Ok::<_, RegionError>(false),
+                |_: &mut TerrainRegion<Properties<'_>>, _: [i32; 3], _: BlockStateId, _: i32| {
+                    Ok::<_, RegionError>(false)
+                },
             );
             query_state(&mut world, p, tags, out)?;
         }
@@ -493,7 +502,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = Path::new(&arg);
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
     let bundle: Value = serde_json::from_str(&fs::read_to_string(dir.join("tags.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         (
             "states",
@@ -507,7 +516,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let mut definitions = TagDefinitions::default();
     for (name, text) in bundle.as_object().unwrap() {
         definitions.apply_json(name, "vanilla", text.as_str().unwrap())?;
@@ -546,7 +555,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fluid_tags =
         fluid_defs.build(|name, _| FluidKind::from_name(name).map(|_| name.to_owned()))?;
     assert!(fluid_tags.missing.is_empty());
-    let bindings = FeatureBlockBindings::with_tags(&registry, BTreeSet::new(), &built.tags)?
+    let bindings = FeatureBlockBindings::with_tags(registry.clone(), BTreeSet::new(), &built.tags)?
         .with_fluid_tags(&fluid_tags.tags)?;
     let tags: Vec<_> = built
         .tags
@@ -576,11 +585,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             UpgradeWriteHeight::BELOW_ZERO.contains(y)
         )?;
     }
-    upgrade_lifecycle(&registry, &states, &mut out)?;
+    upgrade_lifecycle(registry.clone(), &states, &mut out)?;
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
         fixture(
             &serde_json::from_str(line)?,
-            &registry,
+            registry.clone(),
             &states,
             &bindings,
             &tags,

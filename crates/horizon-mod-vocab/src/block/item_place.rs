@@ -336,7 +336,7 @@ impl<T: ?Sized + 'static> ItemCapabilityKey<T> {
             .item_provider(self.name, item, &mut 0)
             .is_some()
             || crate::content::registry_keys::item_id(item).is_some_and(|id| {
-                crate::parts::installation::builtin_item_capability_registered(self.name, id)
+                crate::parts::installation::builtin_item_capability_registered(self.name, &id)
             })
     }
 }

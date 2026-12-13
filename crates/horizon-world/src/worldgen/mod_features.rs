@@ -310,19 +310,19 @@ mod tests {
         }
     }
 
-    fn registry() -> &'static BlockRegistry {
-        Box::leak(Box::new(
+    fn registry() -> std::sync::Arc<BlockRegistry> {
+        std::sync::Arc::new(
             BlockRegistry::from_facts_json(
                 br#"{"states":[["air",true,false,"","minecraft:air"],["air",true,false,"","minecraft:cave_air"],["air",true,false,"","minecraft:void_air"],["stone",false,false,"","minecraft:stone"]],"defaults":{"minecraft:air":0,"minecraft:cave_air":1,"minecraft:void_air":2,"minecraft:stone":3}}"#
                     .as_slice(),
             )
             .unwrap(),
-        ))
+        )
     }
 
     /// A world of air with its surface at 64; reads at or above `fails_at_y` fail.
     struct World {
-        registry: &'static BlockRegistry,
+        registry: std::sync::Arc<BlockRegistry>,
         writes: Vec<([i32; 3], BlockStateId, i32)>,
         fails_at_y: i32,
     }
@@ -349,7 +349,7 @@ mod tests {
             WorldGenerationContext::new(-64, 384, 63)
         }
         fn block_registry(&self) -> Option<&BlockRegistry> {
-            Some(self.registry)
+            Some(&self.registry)
         }
         fn min_y(&mut self) -> Result<i32, PlacementQueryError> {
             Ok(-64)
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn a_placed_feature_of_a_mod_type_places_by_the_mods_code() {
         let registry = registry();
-        let bindings = FeatureBlockBindings::new(registry, BTreeSet::new()).unwrap();
+        let bindings = FeatureBlockBindings::new(registry.clone(), BTreeSet::new()).unwrap();
         let placed = with_test_types(&types(), || {
             PlacedFeatureDefinition::from_json_with_blocks(
                 r#"{"feature":{"type":"testmod:column","height":2},"placement":[]}"#,
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn unknown_refused_and_vanilla_ids_do_not_decode_as_mod_features() {
         let registry = registry();
-        let bindings = FeatureBlockBindings::new(registry, BTreeSet::new()).unwrap();
+        let bindings = FeatureBlockBindings::new(registry.clone(), BTreeSet::new()).unwrap();
         let decode = |json: &str| {
             use super::super::feature_graph::FeatureDefinition;
             FeatureDefinition::from_json_with_blocks(json, &bindings)
@@ -460,13 +460,13 @@ mod tests {
         assert_eq!(world.writes.len(), 2, "{:?}", world.writes);
 
         // A world whose registry has no stone: the feature refuses, writing nothing.
-        let empty = Box::leak(Box::new(
+        let empty = std::sync::Arc::new(
             BlockRegistry::from_facts_json(
                 br#"{"states":[["air",true,false,"","minecraft:air"]],"defaults":{"minecraft:air":0}}"#
                     .as_slice(),
             )
             .unwrap(),
-        ));
+        );
         let mut world = World {
             registry: empty,
             writes: Vec::new(),

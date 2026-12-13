@@ -251,7 +251,7 @@ pub(super) trait Entity: EntityRules {
         world: &horizon_client::world::World,
         registry: &horizon_world::registry::BlockRegistry,
         facts: &horizon_client::blocks::BlockFacts,
-        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
     ) -> bool {
         self.push_by_bubble_column_over(world, registry, facts, collision, |_| {})
     }
@@ -262,7 +262,7 @@ pub(super) trait Entity: EntityRules {
         world: &horizon_client::world::World,
         registry: &horizon_world::registry::BlockRegistry,
         facts: &horizon_client::blocks::BlockFacts,
-        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
         surface: impl FnMut(BlockPos),
     ) -> bool {
         let bounds = self.bounds();
@@ -1004,7 +1004,7 @@ impl Game<'_> {
         let mut lent = horizon_client::health::LentLevel::take(&mut self.world);
         let mut level = horizon_client::health::DamageLevel::lent(
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             &mut lent,
             Some(world_items!(self)),
             Some(&self.pack.block_registries),
@@ -1379,7 +1379,7 @@ macro_rules! damage_level_of {
     ($game:ident, scoped) => {
         &mut horizon_client::health::DamageLevel::of(
             &mut $game.world,
-            $game.pack.assets.registry,
+            &$game.pack.assets.registry,
             Some(world_items!($game)),
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
@@ -1389,7 +1389,7 @@ macro_rules! damage_level_of {
     ($game:ident, $attack:expr) => {
         &mut horizon_client::health::DamageLevel::of(
             &mut $game.world,
-            $game.pack.assets.registry,
+            &$game.pack.assets.registry,
             Some(world_items!($game)),
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
@@ -1399,7 +1399,7 @@ macro_rules! damage_level_of {
     ($game:ident) => {
         &mut horizon_client::health::DamageLevel::of(
             &mut $game.world,
-            $game.pack.assets.registry,
+            &$game.pack.assets.registry,
             Some(world_items!($game)),
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,

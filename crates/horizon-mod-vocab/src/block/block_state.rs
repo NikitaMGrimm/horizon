@@ -20,11 +20,11 @@ impl BlockState {
         self.state
     }
     /// Borrow a property from the supplied immutable metadata; a missing property is `None`.
-    pub fn property<'a>(
+    pub fn property(
         self,
-        metadata: &'a dyn BlockMetadata,
+        metadata: &dyn BlockMetadata,
         name: &str,
-    ) -> Result<Option<&'a str>, BlockStateError> {
+    ) -> Result<Option<String>, BlockStateError> {
         metadata.property((&self).into(), name)
     }
     /// Return a state with one property changed, without mutating metadata or the world.

@@ -1050,7 +1050,7 @@ use super::villager_client::unhappy_counter;
 /// A mob's effects as its swirls are computed from.
 fn mob_effects(m: &Mob) -> impl Iterator<Item = ShownEffect> + '_ {
     (m.extra.effects.iter()).map(|e| ShownEffect {
-        effect: e.id,
+        effect: e.id.clone(),
         amplifier: e.amplifier,
         visible: !m.extra.hidden_effects.contains(&e.id),
         ambient: m.extra.ambient_effects.contains(&e.id),
@@ -1124,11 +1124,7 @@ pub const HELP: &[&str] = &[
 /// (setting a mode does nothing when it is already theirs). A world open to
 /// LAN is an integrated server, which leaves out the players who have game
 /// master permission; a dedicated server does not.
-fn enforce_guest_game_mode(
-    host: &mut LanHost,
-    world: &World,
-    collision: &BlockCollisionRegistry<'_>,
-) {
+fn enforce_guest_game_mode(host: &mut LanHost, world: &World, collision: &BlockCollisionRegistry) {
     if !host.hub.config.force_game_mode {
         return;
     }
@@ -2209,7 +2205,7 @@ impl Game<'_> {
             .map(|epoch| mod_api::LivingRef::new(mod_api::EntityRef::new(epoch, entity)));
         let (particles, ambient) =
             visible_effect_particles(effects().enumerate().filter_map(|(i, e)| {
-                let original = effect_particle(e.effect, e.ambient);
+                let original = effect_particle(&e.effect, e.ambient);
                 let mut particle = original.clone();
                 let mut visible = e.visible;
                 // An effect with no particle has no registry entry to name it by.
@@ -5698,7 +5694,7 @@ mod tests {
                 ]
                 .map(|(id, amplifier)| horizon_client::mobs::StoredEffect::new(id, 600, amplifier)),
             );
-            zombie.extra.hidden_effects.push("strength");
+            zombie.extra.hidden_effects.push("strength".to_owned());
             game.mobs.push(zombie);
 
             let builtin = super::sync::sync_data(

@@ -1303,9 +1303,9 @@ fn loaded_item_lifetime_counters_tick_with_signed_sentinels() {
         return;
     }
     let assets = crate::assets::Assets::load(&root).unwrap();
-    let registry = assets.registry;
-    let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
-    let collision = crate::collisions::load(&root, registry).unwrap();
+    let registry = assets.registry.clone();
+    let facts = crate::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
+    let collision = crate::collisions::load(&root, registry.clone()).unwrap();
     let fluids = crate::motion::FluidResources::new(&assets, &facts).unwrap();
     let mut world = crate::world::World::new(registry.default_state("minecraft:air").unwrap(), 0);
     world
@@ -1314,7 +1314,7 @@ fn loaded_item_lifetime_counters_tick_with_signed_sentinels() {
     let tick = |item: &mut ItemEntity| {
         item.tick(
             &world,
-            registry,
+            &registry,
             &facts,
             &collision,
             false,

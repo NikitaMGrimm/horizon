@@ -8,7 +8,7 @@ use crate::{
     registry::{BlockRegistry, BlockStateId},
 };
 use horizon_core::{geometry::Direction, position::BlockPos};
-use std::{collections::BTreeSet, fmt, io};
+use std::{collections::BTreeSet, fmt, io, sync::Arc};
 #[derive(Clone, Copy)]
 pub struct FluidBlock {
     id: BlockStateId,
@@ -16,15 +16,15 @@ pub struct FluidBlock {
     blocks_flow: bool,
     ice: bool,
 }
-pub struct FluidRegistry<'r> {
-    registry: &'r BlockRegistry,
+pub struct FluidRegistry {
+    registry: Arc<BlockRegistry>,
     states: Vec<FluidBlock>,
 }
-impl<'r> FluidRegistry<'r> {
+impl FluidRegistry {
     /// Rebuild on BLOCKS_FLUID_FLOW tag reload. Ice names come from actual class
     /// membership; name suffixes do not distinguish ice from packed/blue ice.
     pub fn new(
-        registry: &'r BlockRegistry,
+        registry: Arc<BlockRegistry>,
         blocks_flow: &BTreeSet<String>,
         ice: &BTreeSet<String>,
     ) -> io::Result<Self> {
@@ -47,8 +47,8 @@ impl<'r> FluidRegistry<'r> {
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Self { registry, states })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
     fn state(&self, id: BlockStateId) -> io::Result<FluidBlock> {
         self.states
@@ -85,15 +85,15 @@ impl<E: fmt::Display> fmt::Display for FluidQueryError<E> {
     }
 }
 impl<E: std::error::Error + 'static> std::error::Error for FluidQueryError<E> {}
-pub struct RegistryFluidWorld<'a, 'r, W> {
-    registry: &'a FluidRegistry<'r>,
-    support: &'a BlockSupportRegistry<'r>,
+pub struct RegistryFluidWorld<'a, W> {
+    registry: &'a FluidRegistry,
+    support: &'a BlockSupportRegistry,
     world: &'a mut W,
 }
-impl<'a, 'r, W> RegistryFluidWorld<'a, 'r, W> {
+impl<'a, W> RegistryFluidWorld<'a, W> {
     pub fn new(
-        registry: &'a FluidRegistry<'r>,
-        support: &'a BlockSupportRegistry<'r>,
+        registry: &'a FluidRegistry,
+        support: &'a BlockSupportRegistry,
         world: &'a mut W,
     ) -> io::Result<Self> {
         if !std::ptr::eq(registry.registry(), support.registry()) {
@@ -106,7 +106,7 @@ impl<'a, 'r, W> RegistryFluidWorld<'a, 'r, W> {
         })
     }
 }
-impl<W: FluidBlockWorld> FluidFlowWorld for RegistryFluidWorld<'_, '_, W> {
+impl<W: FluidBlockWorld> FluidFlowWorld for RegistryFluidWorld<'_, W> {
     type Error = FluidQueryError<W::Error>;
     type Block = FluidBlock;
     fn fluid(&mut self, p: BlockPos) -> Result<FluidState, Self::Error> {
@@ -137,7 +137,7 @@ impl<W: FluidBlockWorld> FluidFlowWorld for RegistryFluidWorld<'_, '_, W> {
             .map_err(FluidQueryError::Support)
     }
 }
-impl<W: FluidBlockWorld> FluidHeightWorld for RegistryFluidWorld<'_, '_, W> {
+impl<W: FluidBlockWorld> FluidHeightWorld for RegistryFluidWorld<'_, W> {
     type Error = FluidQueryError<W::Error>;
     fn fluid(&mut self, p: [i32; 3]) -> Result<FluidState, Self::Error> {
         FluidFlowWorld::fluid(self, BlockPos::new(p[0], p[1], p[2]))
@@ -163,12 +163,12 @@ pub trait FluidEntityWorld: FluidBlockWorld + FluidMembership {
     fn eye_y(&mut self) -> Result<f64, Self::Error>;
     fn block_z(&self) -> i32;
 }
-impl<W: FluidMembership> FluidMembership for RegistryFluidWorld<'_, '_, W> {
+impl<W: FluidMembership> FluidMembership for RegistryFluidWorld<'_, W> {
     fn fluid_in_tag(&self, fluid: crate::fluid::FluidKind, tag: FluidTagId) -> bool {
         self.world.fluid_in_tag(fluid, tag)
     }
 }
-impl<W: FluidEntityWorld> FluidInteractionWorld for RegistryFluidWorld<'_, '_, W> {
+impl<W: FluidEntityWorld> FluidInteractionWorld for RegistryFluidWorld<'_, W> {
     type Error = FluidQueryError<W::Error>;
     type Chunk = W::Chunk;
     fn interaction_box(&mut self) -> Result<Option<Aabb>, Self::Error> {

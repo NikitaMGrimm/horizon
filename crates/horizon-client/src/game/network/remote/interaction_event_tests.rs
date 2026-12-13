@@ -146,7 +146,7 @@ impl Hooks for Observer {
             side(&host),
             event.hand,
             event.result.as_ref().map(|r| {
-                let item = mod_api::__private::item_key_id(r.item()).unwrap_or("?");
+                let item = mod_api::__private::item_key_id(r.item()).unwrap_or_default();
                 (item.to_owned(), r.count())
             }),
         ));
@@ -455,7 +455,7 @@ fn right_click_block_explicit_allow_overrides_sneak_skip_on_both_sides() {
     mod_platform::testing::with_mods(mods, || {
         for client in [false, true] {
             with_interaction_game(client, |game| {
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let lever = game
                     .with_props(
@@ -527,7 +527,7 @@ fn phase_events_replace_the_behaviour_before_its_part_on_both_sides() {
                 } else {
                     LogicalSide::Server
                 };
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let lever = game
                     .with_props(
@@ -1146,7 +1146,7 @@ fn before_block_cancellation_pass_continues_but_fail_and_consuming_results_stop(
                 } else {
                     LogicalSide::Server
                 };
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let lever = game
                     .with_props(
@@ -1229,7 +1229,7 @@ fn on_item_use_first_runs_before_the_block_and_ends_the_click() {
     crate::game::api_values::install_parts(&mods).unwrap();
     mod_platform::testing::with_mods(mods, || {
         with_interaction_game(false, |game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let lever = game
                 .with_props(
@@ -1346,7 +1346,7 @@ fn an_item_used_from_the_off_hand_reaches_the_use_hooks_on_the_server() {
 
             // A block click: the off hand's `use_item_on_block` phases and its item Part's `use_on`,
             // for the local player and for a guest's use-on-block packet.
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             game.world.set(0, 63, 0, stone).unwrap();
             game.world.set(0, 64, 0, stone).unwrap();

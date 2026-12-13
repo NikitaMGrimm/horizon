@@ -18,14 +18,14 @@ use {
         registry::{BlockRegistry, BlockStateId},
     },
 };
-struct World<'a, 'r, W> {
-    collisions: &'a CachedCollisionRegistry<'r>,
+struct World<'a, W> {
+    collisions: &'a CachedCollisionRegistry,
     dynamic: &'a [Option<DynamicSupport>],
     out: &'a mut W,
     fail: i32,
     calls: i32,
 }
-impl<W: Write> World<'_, '_, W> {
+impl<W: Write> World<'_, W> {
     fn query(&mut self, p: [i32; 3]) -> io::Result<()> {
         writeln!(self.out, "entity {} {} {}", p[0], p[1], p[2])?;
         let count = self.calls;
@@ -37,7 +37,7 @@ impl<W: Write> World<'_, '_, W> {
         }
     }
 }
-impl<W: Write> DynamicSupportWorld for World<'_, '_, W> {
+impl<W: Write> DynamicSupportWorld for World<'_, W> {
     type Error = io::Error;
     fn shulker_is_closed(&mut self, p: [i32; 3]) -> io::Result<Option<bool>> {
         self.query(p)?;
@@ -48,7 +48,7 @@ impl<W: Write> DynamicSupportWorld for World<'_, '_, W> {
         Ok(None)
     }
 }
-impl<W: Write> PistonCollisionWorld for World<'_, '_, W> {
+impl<W: Write> PistonCollisionWorld for World<'_, W> {
     type Error = io::Error;
     fn collision_shape(&mut self, state: BlockStateId, p: [i32; 3]) -> io::Result<VoxelShape> {
         if let Some(shape) = self.collisions.cached_shape(state)? {
@@ -77,9 +77,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let collisions = CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?;
-    let bindings = PistonBlockBindings::new(&registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let collisions =
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?;
+    let bindings = PistonBlockBindings::new(registry.clone())?;
     let dynamic = (0..registry.len())
         .map(|id| DynamicSupport::from_state(registry.state(BlockStateId(id as u32)).unwrap()))
         .collect::<io::Result<Vec<_>>>()?;

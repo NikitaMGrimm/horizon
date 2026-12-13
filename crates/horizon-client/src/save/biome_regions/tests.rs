@@ -39,8 +39,8 @@ fn overworld() -> Vec<BiomeRegionDeclaration> {
     ]
 }
 
-pub(super) fn mods<'a>(ids: &[&'a str]) -> BTreeSet<&'a str> {
-    ids.iter().copied().collect()
+pub(super) fn mods(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
 }
 
 /// The Overworld's region list in an encoded record.

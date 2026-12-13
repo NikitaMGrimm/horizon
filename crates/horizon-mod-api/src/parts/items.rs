@@ -126,11 +126,11 @@ pub mod tests {
         check(&|id| ["minecraft:stick", "later:widget"].contains(&id)).unwrap();
         let keys = keys.lock().unwrap();
         assert_eq!(
-            mod_vocab::__private::parts_installation::item_id(keys[0]),
+            mod_vocab::__private::parts_installation::item_id(keys[0]).as_deref(),
             Some("minecraft:stick")
         );
         assert_eq!(
-            mod_vocab::__private::parts_installation::item_id(keys[1]),
+            mod_vocab::__private::parts_installation::item_id(keys[1]).as_deref(),
             Some("later:widget")
         );
         let super::ResolvePartsError::ItemKeys(errors) =
@@ -627,12 +627,15 @@ pub mod tests {
     pub(crate) fn items(stacks: impl IntoIterator<Item = ItemStack>) -> u32 {
         stacks
             .into_iter()
-            .map(
-                |s| match mod_vocab::__private::parts_installation::item_id(s.item()).unwrap() {
+            .map(|s| {
+                match mod_vocab::__private::parts_installation::item_id(s.item())
+                    .unwrap()
+                    .as_str()
+                {
                     "test:pouch" | "test:bag" => s.count() * (1 + s.damage()),
                     _ => s.count(),
-                },
-            )
+                }
+            })
             .sum()
     }
     #[cfg(test)]

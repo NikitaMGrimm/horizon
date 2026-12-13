@@ -90,7 +90,7 @@ pub trait BlockStatesBackend {
     /// Side: both.
     /// Borrow the canonical block name through the block metadata resource.
     #[access(Metadata)]
-    fn block_metadata_name(&self, block: BlockKey) -> Result<&str, BlockStateError>;
+    fn block_metadata_name(&self, block: BlockKey) -> Result<String, BlockStateError>;
     /// Side: both.
     /// Borrow a property's serialized value from the block metadata resource.
     #[access(Metadata)]
@@ -98,7 +98,7 @@ pub trait BlockStatesBackend {
         &self,
         state: BlockStateRecord,
         name: &str,
-    ) -> Result<Option<&str>, BlockStateError>;
+    ) -> Result<Option<String>, BlockStateError>;
     /// Side: both.
     /// Change a property through the block metadata resource.
     #[access(Metadata)]

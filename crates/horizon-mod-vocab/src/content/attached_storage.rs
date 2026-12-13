@@ -275,7 +275,10 @@ pub const ITEM_STACKS: AttachmentCodec<StackList<ItemResource>> = AttachmentCode
         encode_stacks(list, |item, amount| {
             let stack = item.to_stack(amount)?;
             let mut saved = Compound::new();
-            saved.insert("id".into(), Tag::String(item_id(stack.item())?.into()));
+            saved.insert(
+                "id".into(),
+                Tag::String(item_id(stack.item())?.as_str().into()),
+            );
             saved.insert("count".into(), Tag::Int(i32::try_from(amount).ok()?));
             let mut patch = stack
                 .components()
@@ -319,7 +322,10 @@ pub const FLUID_STACKS: AttachmentCodec<StackList<FluidResource>> = AttachmentCo
         encode_stacks(list, |fluid, amount| {
             let stack = fluid.to_stack(amount);
             let mut saved = Compound::new();
-            saved.insert("id".into(), Tag::String(fluid_id(stack.key()?)?.into()));
+            saved.insert(
+                "id".into(),
+                Tag::String(fluid_id(stack.key()?)?.as_str().into()),
+            );
             saved.insert("amount".into(), Tag::Int(i32::try_from(amount).ok()?));
             if stack.has_components()
                 && let Some(components) = &stack.components

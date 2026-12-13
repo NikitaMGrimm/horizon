@@ -58,9 +58,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
     let data = read("movement-properties.nbt")?;
-    let properties = MovementProperties::from_nbt(&data, &registry)?;
+    let properties = MovementProperties::from_nbt(&data, registry.clone())?;
     let resources: BTreeMap<String, String> =
         serde_json::from_str(&fs::read_to_string(dir.join("tags.json"))?)?;
     let mut tags = TagDefinitions::default();

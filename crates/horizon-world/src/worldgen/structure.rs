@@ -263,7 +263,7 @@ fn template_path(dir: &Path, id: &str) -> Option<PathBuf> {
 /// The template files and the ones loaded so far, shared by the resources and
 /// their lazy templates.
 struct TemplateStore {
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     transforms: Arc<StateTransforms>,
     dir: PathBuf,
     loaded: RwLock<HashMap<String, Arc<StructureTemplate>>>,
@@ -288,7 +288,7 @@ impl TemplateStore {
             StructureTemplate::from_bytes(
                 &raw,
                 Limits::templates(),
-                self.registry,
+                &self.registry,
                 &self.transforms,
             )
             .ok()
@@ -349,7 +349,7 @@ impl std::fmt::Debug for LazyTemplate {
 /// Lazily loaded templates (`structure/<namespace>/<path>.nbt`, gzip NBT) and
 /// processor lists, shared by all generators of one resource bundle.
 pub struct StructureResources {
-    pub registry: &'static BlockRegistry,
+    pub registry: Arc<BlockRegistry>,
     pub transforms: Arc<StateTransforms>,
     templates: Arc<TemplateStore>,
     pub processor_lists: BTreeMap<String, String>,
@@ -368,14 +368,14 @@ impl std::fmt::Debug for StructureResources {
 }
 impl StructureResources {
     pub fn new(
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         transforms: StateTransforms,
         dir: &Path,
         processor_lists: BTreeMap<String, String>,
         block_tags: &BTreeMap<String, Vec<String>>,
     ) -> Self {
         let mut sources = BTreeSet::new();
-        let fluids = crate::fluid::FluidStateTable::new(registry).ok();
+        let fluids = crate::fluid::FluidStateTable::new(&registry).ok();
         let mut jigsaw_states = BTreeMap::new();
         let mut waterlogged = HashMap::new();
         for id in 0..registry.len() {
@@ -412,7 +412,7 @@ impl StructureResources {
         }
         let transforms = Arc::new(transforms);
         Self {
-            registry,
+            registry: registry.clone(),
             transforms: transforms.clone(),
             templates: Arc::new(TemplateStore {
                 registry,
@@ -454,7 +454,7 @@ impl StructureResources {
         resources: BTreeMap<String, horizon_assets::resource_source::Resource>,
     ) -> Self {
         self.templates = Arc::new(TemplateStore {
-            registry: self.registry,
+            registry: self.registry.clone(),
             transforms: self.transforms.clone(),
             dir: self.templates.dir.clone(),
             loaded: RwLock::new(HashMap::new()),
@@ -501,7 +501,7 @@ impl StructureResources {
     pub fn processor_list(
         &self,
         json: &str,
-        bindings: &super::block_feature::FeatureBlockBindings<'_>,
+        bindings: &super::block_feature::FeatureBlockBindings,
     ) -> Result<ProcessorList, super::DecodeError> {
         ProcessorList::decode(json, self, bindings)
     }

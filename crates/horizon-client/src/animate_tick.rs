@@ -457,7 +457,7 @@ pub struct AnimateContext<'a> {
     pub enchant_power: &'a EnchantPower,
     pub world: &'a World,
     pub facts: &'a BlockFacts,
-    pub collision: &'a BlockCollisionRegistry<'a>,
+    pub collision: &'a BlockCollisionRegistry,
     pub biomes: &'a Biomes,
     pub registry: &'a BlockRegistry,
     /// `Level.isRainingAt`.
@@ -2266,14 +2266,14 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = BlockFacts::load(&root, registry.clone()).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),
         ))
         .unwrap();
-        let collision = crate::collisions::load(&root, registry).unwrap();
-        let tables = AnimateTables::load(&root, registry).unwrap();
+        let collision = crate::collisions::load(&root, registry.clone()).unwrap();
+        let tables = AnimateTables::load(&root, &registry).unwrap();
         let portal = |axis: &str| {
             registry
                 .resolve(&StateSpec {
@@ -2304,7 +2304,7 @@ mod tests {
                 facts: &facts,
                 collision: &collision,
                 biomes: &biomes,
-                registry,
+                registry: &registry,
                 raining_at: &raining_at,
                 height_no_leaves: &height,
                 firefly_bush_sounds: false,
@@ -2407,14 +2407,14 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
-        let facts = BlockFacts::load(&root, registry).unwrap();
+        let registry = assets.registry.clone();
+        let facts = BlockFacts::load(&root, registry.clone()).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),
         ))
         .unwrap();
-        let collision = crate::collisions::load(&root, registry).unwrap();
-        let tables = AnimateTables::load(&root, registry).unwrap();
+        let collision = crate::collisions::load(&root, registry.clone()).unwrap();
+        let tables = AnimateTables::load(&root, &registry).unwrap();
         let mut world = World::new(facts.air, 0);
         for cx in -2..=1 {
             for cz in -2..=1 {
@@ -2428,7 +2428,7 @@ mod tests {
             facts: &facts,
             collision: &collision,
             biomes: &biomes,
-            registry,
+            registry: &registry,
             raining_at: &|_: [i32; 3]| false,
             height_no_leaves: &|_: [i32; 3]| 0,
             firefly_bush_sounds: false,

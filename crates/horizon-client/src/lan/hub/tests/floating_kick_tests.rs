@@ -59,7 +59,7 @@ fn in_air<T>(run: impl FnOnce(&mut TickCtx<'_>) -> T) -> T {
 /// `in_air` with these entities in the level.
 fn in_air_among<T>(entities: &[EntityState], run: impl FnOnce(&mut TickCtx<'_>) -> T) -> T {
     let (registry, table) = air_only();
-    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let cached = CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
     let mut world = World::new(BlockStateId(0), 0);
     for (x, z) in [(0, 0), (2, 2)] {

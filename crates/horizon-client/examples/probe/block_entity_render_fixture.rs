@@ -124,14 +124,14 @@ pub fn main() -> Result<()> {
         return Err("usage: block_entity_render_fixture RESOURCES INPUTS TEXTURES OUTPUT".into());
     };
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     let item_data = crate::test_resources::item_data(
         root,
         horizon_world::native_load_context::DataLoadOrigin::ClientPreload,
     )?;
     let renderer = BlockEntityRenderer::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        registry,
+        registry.clone(),
         item_data.defaults(),
     )?;
     let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
@@ -232,7 +232,7 @@ pub fn main() -> Result<()> {
             writeln!(out, "{}", json!({"quads": quads, "texts": []}))?;
             continue;
         }
-        let Some(state) = find_state(registry, block) else {
+        let Some(state) = find_state(&registry, block) else {
             writeln!(out, "{}", json!({"skip": "unknown block state"}))?;
             continue;
         };
@@ -269,7 +269,7 @@ pub fn main() -> Result<()> {
                 "west" => [-1, 0, 0],
                 _ => [1, 0, 0],
             };
-            let neighbour = find_state(registry, spec.as_str().unwrap_or_default())
+            let neighbour = find_state(&registry, spec.as_str().unwrap_or_default())
                 .ok_or("unknown neighbour state")?;
             world.set(
                 pos[0] + d[0],

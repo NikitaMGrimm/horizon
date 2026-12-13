@@ -144,7 +144,11 @@ impl LightTables {
         self.block_masks = block_masks;
     }
     /// Full tables with the vanilla occlusion shapes from `occlusion.nbt`.
-    pub fn load(root: &Path, registry: &BlockRegistry, facts: &BlockFacts) -> crate::Result<Self> {
+    pub fn load(
+        root: &Path,
+        registry: Arc<BlockRegistry>,
+        facts: &BlockFacts,
+    ) -> crate::Result<Self> {
         use horizon_world::{collision::CachedCollisionRegistry, registry::BlockTableFile};
         let file = BlockTableFile::open(&root.join("occlusion.nbt"), registry)?;
         let occlusion = CachedCollisionRegistry::from_table(file.table("occlusion")?)?;

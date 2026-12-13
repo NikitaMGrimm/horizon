@@ -35,9 +35,7 @@ fn main() -> Result<(), Error> {
             _ => return Err(format!("unknown argument {arg}").into()),
         }
     }
-    let registry = Box::leak(Box::new(horizon_world::level::data::load_registry(
-        &resources,
-    )?));
+    let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(&resources)?);
     let start = Instant::now();
     let data = GeneratorData::load(&resources.join("worldgen"), registry)?;
     let generator =

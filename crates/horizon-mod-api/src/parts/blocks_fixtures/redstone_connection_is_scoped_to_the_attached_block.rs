@@ -5,7 +5,7 @@ pub(crate) fn redstone_connection_is_scoped_to_the_attached_block() {
     for (state, expected) in [(3, true), (2, false)] {
         let mut connected = false;
         dispatch_should_redstone_wire_connect_to(
-            &Level,
+            &Level::default(),
             LevelDimension::Overworld,
             BlockPos::new(0, 64, 0),
             value(state),

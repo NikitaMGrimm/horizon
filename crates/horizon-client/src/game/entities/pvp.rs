@@ -20,7 +20,7 @@ pub(in crate::game) struct PvpState {
     /// Each armour slot's item, damage and maximum damage, and whether durability is in percent.
     armour: Widget<([Option<(Arc<str>, u32, u32)>; 4], bool)>,
     /// Each effect: id, amplifier, whole seconds left (-1 infinite).
-    effects: Widget<Vec<(&'static str, i32, i32)>>,
+    effects: Widget<Vec<(String, i32, i32)>>,
     /// The counted item's slot and the total.
     held: Widget<Option<(usize, Arc<str>, u32)>>,
     ping: Widget<Option<i32>>,
@@ -396,11 +396,11 @@ impl Game<'_> {
                 } else {
                     (e.duration as f32 / rate) as i32
                 };
-                (e.id, e.amplifier, secs)
+                (e.id.clone(), e.amplifier, secs)
             }));
             let names = &self.pack.names;
             w.refresh(|effects, lines| {
-                for &(id, amplifier, secs) in effects {
+                for &(ref id, amplifier, secs) in effects {
                     let key = horizon_client_core::potions::description_id(id);
                     let mut name = names.display_get(&key).unwrap_or_else(|| id.to_owned());
                     // EffectsInInventory.getEffectName: the level from II to X.

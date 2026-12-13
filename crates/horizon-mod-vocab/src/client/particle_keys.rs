@@ -8,9 +8,11 @@ use std::sync::OnceLock;
 // exhaustive: only the load-owned table creates keys
 pub struct ParticleKey(pub(crate) u32);
 
-fn resolved() -> &'static OnceLock<Particles> {
+fn resolved() -> crate::parts::InstalledRef<OnceLock<Particles>> {
     static EMPTY: OnceLock<Particles> = OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |parts| &parts.particles)
+    crate::parts::installed().map_or(crate::parts::InstalledRef::static_ref(&EMPTY), |handle| {
+        handle.ref_of(|parts| &parts.particles)
+    })
 }
 impl ParticleKey {
     #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -83,9 +85,9 @@ pub fn particle_kind(key: ParticleKey) -> Option<ParticleKind> {
     resolved().get()?.kinds.get(key.0 as usize).copied()
 }
 
-/// Borrow a custom provider's name; no owned string is created.
+/// A custom provider's name.
 // hidden: the game's particle conversion boundary sends custom provider names.
 #[doc(hidden)]
-pub fn particle_name(key: ParticleKey) -> Option<&'static str> {
-    resolved().get()?.names.id(key.0)
+pub fn particle_name(key: ParticleKey) -> Option<String> {
+    resolved().get()?.names.id(key.0).map(str::to_owned)
 }

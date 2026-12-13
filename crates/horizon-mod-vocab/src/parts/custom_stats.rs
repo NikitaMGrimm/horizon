@@ -15,6 +15,8 @@ pub trait CustomStatsRegistrar {
 /// Validated custom statistic IDs, in declaration order after vanilla's IDs.
 // hidden: engine registry installation; mods declare identities through Registrar.
 #[doc(hidden)]
-pub fn custom_stat_declarations() -> &'static [String] {
-    installed().map_or(&[], |parts| &parts.custom_stats)
+pub fn custom_stat_declarations() -> InstalledRef<[String]> {
+    installed().map_or(InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| &installed.custom_stats)
+    })
 }

@@ -264,7 +264,7 @@ pub(super) struct Containers<'a> {
     world: &'a World,
     behaviours: &'a Behaviours,
     items: &'a Items,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &'a horizon_world::registry::BlockRegistry,
     /// Brewing recipes, for what a brewing stand accepts (not needed for signals).
     brewing: Option<&'a horizon_client::brewing::Brewing>,
     /// The level's mobs, for the cat half of `ChestBlock.isChestBlockedAt`.
@@ -789,7 +789,7 @@ pub(super) fn container_signal(level: &mut super::GameLevel<'_>, pos: BlockPos) 
         world: &*level.world,
         behaviours: level.behaviours,
         items: level.items,
-        registry: level.registry,
+        registry: &level.registry,
         brewing: None,
         mobs: level.entities().mobs,
     };
@@ -806,7 +806,7 @@ pub(super) fn container_signal(level: &mut super::GameLevel<'_>, pos: BlockPos) 
         world: &*level.world,
         behaviours: level.behaviours,
         items: level.items,
-        registry: level.registry,
+        registry: &level.registry,
         brewing: None,
         mobs: level.entities().mobs,
     };
@@ -819,7 +819,7 @@ pub(super) fn container_signal(level: &mut super::GameLevel<'_>, pos: BlockPos) 
 /// block to the comparator.
 pub(super) fn shelf_signal(
     world: &World,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     state: BlockStateId,
     pos: BlockPos,
     direction: Direction,
@@ -869,7 +869,7 @@ impl Game<'_> {
             world: &self.world,
             behaviours: self.res.behaviours(),
             items: self.items(),
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             brewing: Some(&self.stations().brewing),
             mobs: &self.mobs,
         }
@@ -1488,7 +1488,7 @@ impl Game<'_> {
                 };
                 let resource = ItemResource::of(&snapshot);
                 let item = mod_api::__private::item_key_id(snapshot.item()).unwrap();
-                if game.part_move_canceled(from, at, item) {
+                if game.part_move_canceled(from, at, &item) {
                     continue;
                 }
                 let (source, index) = hopper.locate(slot).ok_or(())?;
@@ -3021,19 +3021,14 @@ mod furnace_fuel_transfer_tests {
                 (fuel_bucket, true),
                 (ItemStack::new("minecraft:bucket", 1), false),
             ] {
-                game.world.block_entities.insert(
-                    hopper_pos,
-                    BlockEntity::Chest(vec![Some(stack.clone()); 5]),
-                );
+                game.world
+                    .block_entities
+                    .insert(hopper_pos, BlockEntity::Chest(vec![Some(stack.clone()); 5]));
                 game.world.block_entities.insert(
                     furnace_pos,
                     BlockEntity::Furnace(crate::containers::Furnace {
                         kind: crate::containers::FurnaceKind::Furnace,
-                        items: [
-                            None,
-                            Some(ItemStack::new("minecraft:bucket", 1)),
-                            None,
-                        ],
+                        items: [None, Some(ItemStack::new("minecraft:bucket", 1)), None],
                         lit_remaining: 0,
                         lit_total: 0,
                         cooking_timer: 0,
@@ -3323,12 +3318,13 @@ mod capacity_tests {
         }
         let assets = horizon_client::assets::Assets::load(&root).unwrap();
         let registry = assets.registry;
-        let facts = horizon_client::blocks::BlockFacts::load(&root, registry).unwrap();
+        let facts = horizon_client::blocks::BlockFacts::load(&root, registry.clone()).unwrap();
         let overlay = &horizon_world::loot::PackOverlay::NONE;
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
-        let items = horizon_client::items::Items::load(&root, registry, &facts, overlay, &defaults)
-            .unwrap();
-        let behaviours = horizon_world::level::Behaviours::load(registry, &root).unwrap();
+        let items =
+            horizon_client::items::Items::load(&root, &registry, &facts, overlay, &defaults)
+                .unwrap();
+        let behaviours = horizon_world::level::Behaviours::load(registry.clone(), &root).unwrap();
         let brewing = Brewing {
             recipes: Vec::new(),
             reagents: HashSet::new(),
@@ -3369,7 +3365,7 @@ mod capacity_tests {
             world: &world,
             behaviours: &behaviours,
             items: &items,
-            registry,
+            registry: &registry,
             brewing: Some(&brewing),
         };
         for (x, &(block, kind, len, _, offered)) in (0..).zip(&cases) {
@@ -4208,7 +4204,7 @@ mod tests {
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             let hopper = (2, 65, 2);
             let chest = (2, 64, 2);
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             for (pos, block) in [(hopper, "minecraft:hopper"), (chest, "minecraft:chest")] {
                 game.world
                     .set(pos.0, pos.1, pos.2, registry.default_state(block).unwrap())
@@ -4239,7 +4235,10 @@ mod tests {
                 game.tick_hopper(hopper);
             }
             game.save_level(true).unwrap();
-            let mut loaded = game.save.load(0, 0, registry, world_biomes!(game)).unwrap();
+            let mut loaded = game
+                .save
+                .load(0, 0, &registry, world_biomes!(game))
+                .unwrap();
             let slots = |pos| {
                 loaded
                     .block_entities
@@ -4372,7 +4371,7 @@ mod tests {
             // catcher has only an item entity over it.
             let (above, hopper, below) = ((2, 66, 2), (2, 65, 2), (2, 64, 2));
             let (dropper, catcher) = ((5, 64, 2), (8, 65, 2));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             for (pos, block) in [
                 (above, "minecraft:chest"),
                 (hopper, "minecraft:hopper"),
@@ -4584,7 +4583,7 @@ mod can_take_tests {
                 world: &game.world,
                 behaviours: game.res.behaviours(),
                 items,
-                registry: game.pack.assets.registry,
+                registry: &game.pack.assets.registry,
                 brewing: None,
                 mobs: &[],
             }

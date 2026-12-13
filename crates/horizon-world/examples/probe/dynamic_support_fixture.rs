@@ -22,8 +22,8 @@ use {
     },
 };
 struct World<'a, W> {
-    collisions: &'a CachedCollisionRegistry<'a>,
-    pistons: &'a PistonBlockBindings<'a>,
+    collisions: &'a CachedCollisionRegistry,
+    pistons: &'a PistonBlockBindings,
     dynamic: &'a [Option<DynamicSupport>],
     active: Option<MovingPistonState>,
     noclip: Option<Direction>,
@@ -122,9 +122,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let collisions = CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, &registry)?;
-    let pistons = PistonBlockBindings::new(&registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let collisions =
+        CachedCollisionRegistry::from_nbt(&read("cached-collision.nbt")?, registry.clone())?;
+    let pistons = PistonBlockBindings::new(registry.clone())?;
     let dynamic = states
         .iter()
         .map(DynamicSupport::from_state)

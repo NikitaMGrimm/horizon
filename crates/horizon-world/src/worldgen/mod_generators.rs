@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 /// needs it. Positions are world blocks.
 pub trait ChunkAccess {
     /// The immutable registry whose numeric states this chunk stores.
-    fn registry(&self) -> &'static crate::registry::BlockRegistry;
+    fn registry(&self) -> &crate::registry::BlockRegistry;
     /// `ChunkAccess.getPos`.
     fn pos(&self) -> ChunkPos;
     /// The id of the level this chunk belongs to.

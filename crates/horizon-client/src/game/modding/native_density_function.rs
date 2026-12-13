@@ -80,7 +80,13 @@ fn installed_density_function_types() -> ModDensityFunctionTypes {
         .into_iter()
         .map(|(id, mod_id, density_type)| {
             let adapter = TypeAdapter {
-                owner: Owner { mod_id, id },
+                // The type table is installed once per process and kept for
+                // its lifetime, so its owner ids join the registration
+                // strings they derive from in never being freed.
+                owner: Owner {
+                    mod_id,
+                    id: Box::leak(id.clone().into_boxed_str()),
+                },
                 density_type,
             };
             (

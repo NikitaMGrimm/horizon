@@ -802,10 +802,11 @@ pub fn mob_to_nbt(
     } else {
         let effects = m.extra.effects.iter().map(|effect| {
             let show_icon = effect.show_icon;
-            let (effect, duration, amplifier) = (effect.id, effect.duration, effect.amplifier);
+            let (effect, duration, amplifier) =
+                (effect.id.clone(), effect.duration, effect.amplifier);
             let shown = !m.extra.hidden_effects.contains(&effect);
             let ambient = m.extra.ambient_effects.contains(&effect);
-            let mut e = vec![("id", string(crate::brewing::namespaced(effect)))];
+            let mut e = vec![("id", string(&crate::brewing::namespaced_string(&effect)))];
             // The codec leaves out an amplifier of 0 (its default).
             if amplifier != 0 {
                 e.push(("amplifier", Tag::Byte(amplifier.clamp(0, 255) as u8 as i8)));
@@ -2120,12 +2121,12 @@ fn mob_from_nbt_at(
             }
             m.extra.hidden_effects.retain(|h| *h != effect);
             if !particles {
-                m.extra.hidden_effects.push(effect);
+                m.extra.hidden_effects.push(effect.to_owned());
             }
             // Details.CODEC: `ambient` defaults to false.
             m.extra.ambient_effects.retain(|h| *h != effect);
             if number(e.get("ambient")).is_some_and(|a| a != 0) {
-                m.extra.ambient_effects.push(effect);
+                m.extra.ambient_effects.push(effect.to_owned());
             }
         }
         if m.extra
@@ -4780,7 +4781,7 @@ mod mob_hidden_speed_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.as_str(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
             [("minecraft:speed", 40, 1)]
         );
@@ -4806,7 +4807,7 @@ mod mob_hidden_speed_tests {
         let h = &m.extra.effect_chains[0];
         assert_eq!(
             (
-                h.id,
+                h.id.as_str(),
                 h.duration,
                 h.amplifier,
                 h.ambient,

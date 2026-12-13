@@ -12,7 +12,7 @@ use horizon_client::{
 
 /// A lectern at `pos`: the state's `has_book`, and the entity's book.
 fn lectern(game: &mut Game<'_>, pos: [i32; 3], has_book: bool, book: Option<ItemStack>) {
-    let registry = game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let default = registry.default_state("minecraft:lectern").unwrap();
     let mut state = registry.state(default).unwrap().clone();
     state
@@ -51,7 +51,7 @@ fn click(pos: [i32; 3]) -> Hit {
 /// The `has_book` of the lectern state at `pos`, and what a comparator beside
 /// it reads (`LecternBlock.getAnalogOutputSignal`).
 fn state_at(game: &Game<'_>, pos: [i32; 3]) -> (String, i32) {
-    let registry = game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let state = game.world.block(pos[0], pos[1], pos[2]);
     let has_book = registry
         .state(state)
@@ -61,7 +61,7 @@ fn state_at(game: &Game<'_>, pos: [i32; 3]) -> (String, i32) {
         .cloned()
         .unwrap_or_default();
     let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
-    let comparator = super::lectern_signal(&game.world, registry, state, at).expect("a lectern");
+    let comparator = super::lectern_signal(&game.world, &registry, state, at).expect("a lectern");
     (has_book, comparator)
 }
 

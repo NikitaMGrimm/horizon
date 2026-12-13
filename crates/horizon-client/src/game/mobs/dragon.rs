@@ -651,8 +651,8 @@ fn shrugs(direct: Option<&ProjectileKind>) -> bool {
         direct,
         Some(
             ProjectileKind::Arrow { .. }
-            | ProjectileKind::Trident { .. }
-            | ProjectileKind::WindCharge,
+                | ProjectileKind::Trident { .. }
+                | ProjectileKind::WindCharge,
         )
     )
 }
@@ -4829,7 +4829,7 @@ impl Game<'_> {
     }
     /// Iron bars connected north, south, west and east.
     fn set_bars(&mut self, pos: [i32; 3], sides: [bool; 4]) {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let Some(mut state) = registry
             .default_state("minecraft:iron_bars")
             .and_then(|d| registry.state(d).cloned())

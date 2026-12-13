@@ -281,14 +281,14 @@ fn main() -> Result<(), Error> {
     let render = Arc::new(assets.reload(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
     )?);
-    let facts = BlockFacts::load(&root, assets.registry)?;
-    let visibility = models::load_visibility(&root, assets.registry)?;
+    let facts = BlockFacts::load(&root, assets.registry.clone())?;
+    let visibility = models::load_visibility(&root, assets.registry.clone())?;
     let biomes = Arc::new(Biomes::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
     )?);
     let context = Arc::new(WorkerContext {
         tables: Arc::new(MeshTables::new(&assets, &render, &facts, visibility, None)?),
-        light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
+        light: Arc::new(LightTables::load(&root, assets.registry.clone(), &facts)?),
         biomes: biomes.clone(),
         assets: assets.clone(),
         render,
@@ -296,14 +296,19 @@ fn main() -> Result<(), Error> {
         part_tables: Default::default(),
     });
     let item_data = test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad)?;
-    let terrain_resources = horizon_client::vanillagen::TerrainResources {
-        data: None,
-        dir: &root.join("worldgen"),
-        registry: assets.registry,
-        biomes: &biomes,
-        item_data: &item_data,
+    let worldgen_dir = root.join("worldgen");
+    let terrain = || {
+        VanillaTerrain::new(
+            horizon_client::vanillagen::TerrainResources {
+                data: None,
+                dir: &worldgen_dir,
+                registry: assets.registry.clone(),
+                biomes: &biomes,
+                item_data: &item_data,
+            },
+            seed,
+        )
     };
-    let terrain = || VanillaTerrain::new(terrain_resources, seed);
     let go = |center, radius, n| -> Result<Run, Error> {
         match &simulate {
             Some(ms) => {

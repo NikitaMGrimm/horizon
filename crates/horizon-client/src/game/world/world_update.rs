@@ -159,7 +159,7 @@ impl Game<'_> {
                         "Horizon: far terrain also reads Bobby's chunks of {}",
                         remote.level
                     );
-                    let registry = self.pack.assets.registry;
+                    let registry = self.pack.assets.registry.clone();
                     let biomes = self.res.biomes().clone();
                     let dimension = &remote.dimension;
                     let layout = horizon_client::chunk::ColumnLayout::of_level(
@@ -170,7 +170,7 @@ impl Game<'_> {
                     let decode: terrain::DecodeChunk =
                         Box::new(move |root: &horizon_core::nbt::NamedTag| {
                             horizon_client::save::decode_lit(
-                                root, registry, &biomes, layout, sky_light,
+                                root, &registry, &biomes, layout, sky_light,
                             )
                         });
                     terrain::Bobby::new(bobby, decode, self.res.facts())
@@ -360,8 +360,11 @@ impl Game<'_> {
             Ok(())
         } else {
             horizon_client::spans::time("save_chunks", || {
-                self.save
-                    .save_later(&modified, self.pack.assets.registry, world_biomes!(self))?;
+                self.save.save_later(
+                    &modified,
+                    self.pack.assets.registry.clone(),
+                    world_biomes!(self),
+                )?;
                 if census.is_some() {
                     self.save.flush()?;
                 }

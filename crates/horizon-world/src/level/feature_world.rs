@@ -582,7 +582,8 @@ mod level_get_height_tests {
             );
             return;
         }
-        let data = GeneratorData::load(&root.join("worldgen"), &f.registry).expect("worldgen data");
+        let data =
+            GeneratorData::load(&root.join("worldgen"), f.registry.clone()).expect("worldgen data");
         let features = LiveFeatures::new(&data)
             .expect("features")
             .expect("feature bundle");

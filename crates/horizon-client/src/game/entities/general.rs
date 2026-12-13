@@ -532,7 +532,7 @@ pub fn general_type_catalog() -> &'static GeneralTypeCatalog {
             return catalog;
         }
         let catalog = Box::leak(Box::new(
-            GeneralTypeCatalog::freeze(declarations).unwrap_or_else(|duplicate| {
+            GeneralTypeCatalog::freeze(&declarations).unwrap_or_else(|duplicate| {
                 // Unreachable: a duplicate key was already refused at
                 // registration — every mod declares through the one
                 // registrar `register_all` runs (`parts/shared.rs`), so the

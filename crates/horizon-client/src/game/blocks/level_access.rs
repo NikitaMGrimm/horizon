@@ -573,7 +573,7 @@ impl LevelAccess for GameLevel<'_> {
     /// event), whatever its own copy of the mod list says.
     #[inline]
     fn template_suppressed(&self, state: BlockStateId) -> bool {
-        self.native_authoritative && super::code_block_owners::suppressed(self.registry, state)
+        self.native_authoritative && super::code_block_owners::suppressed(&self.registry, state)
     }
     fn before_random_tick(
         &mut self,
@@ -821,11 +821,11 @@ impl LevelAccess for GameLevel<'_> {
                 signal
             };
         }
-        if let Some(signal) = books::lectern_signal(self.world, self.registry, state, pos) {
+        if let Some(signal) = books::lectern_signal(self.world, &self.registry, state, pos) {
             return signal;
         }
         if let Some(signal) =
-            machines::shelf_signal(self.world, self.registry, state, pos, direction)
+            machines::shelf_signal(self.world, &self.registry, state, pos, direction)
         {
             return signal;
         }
@@ -853,7 +853,7 @@ impl LevelAccess for GameLevel<'_> {
     ) -> i32 {
         native_level_signals::block_entity_signal(
             self.world,
-            self.registry,
+            &self.registry,
             self.items,
             self.lid_openers,
             pos,
@@ -1207,7 +1207,7 @@ impl LevelAccess for GameLevel<'_> {
         self.load_block_entity(pos, nbt);
     }
     fn set_command_block_powered(&mut self, pos: BlockPos, powered: bool) -> Option<(bool, bool)> {
-        command_blocks::set_powered(self.world, self.registry, (pos.x, pos.y, pos.z), powered)
+        command_blocks::set_powered(self.world, &self.registry, (pos.x, pos.y, pos.z), powered)
     }
     /// `PotentSulfurBlockEntity.resetCountdown`.
     fn reset_potent_sulfur_countdown(&mut self, pos: BlockPos) {
@@ -1236,11 +1236,7 @@ mod command_harness_tick_range_tests {
         }));
         let tickets = manager.levels();
 
-        assert!(scheduled_tick_in_range(
-            &tickets,
-            true,
-            ChunkPos::new(2, 0)
-        ));
+        assert!(scheduled_tick_in_range(&tickets, true, ChunkPos::new(2, 0)));
         assert!(!scheduled_tick_in_range(
             &tickets,
             true,

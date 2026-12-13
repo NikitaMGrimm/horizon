@@ -29,7 +29,7 @@ fn names() -> [&'static str; 4] {
     ]
 }
 
-fn registry() -> &'static BlockRegistry {
+fn registry() -> std::sync::Arc<BlockRegistry> {
     let names = names();
     let states = names
         .iter()
@@ -46,7 +46,7 @@ fn registry() -> &'static BlockRegistry {
         ("defaults", Tag::Compound(defaults)),
     ]))
     .unwrap();
-    Box::leak(Box::new(registry))
+    std::sync::Arc::new(registry)
 }
 
 /// A registry whose states rotate and mirror onto themselves, so a processor
@@ -71,7 +71,7 @@ fn resources() -> StructureResources {
 
 fn list(json: Value) -> Result<ProcessorList, horizon_world::worldgen::DecodeError> {
     let resources = resources();
-    let bindings = FeatureBlockBindings::new(resources.registry, BTreeSet::new()).unwrap();
+    let bindings = FeatureBlockBindings::new(resources.registry.clone(), BTreeSet::new()).unwrap();
     ProcessorList::decode(&json.to_string(), &resources, &bindings)
 }
 

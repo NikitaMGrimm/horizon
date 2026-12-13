@@ -64,7 +64,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
         };
         let at = self.translated_at(at);
         self.game
-            .native_item_model(&mut *self.surface, item, model, at, size)
+            .native_item_model(&mut *self.surface, &item, model, at, size)
     }
     fn quad(&mut self, points: [[f32; 2]; 4], argb: u32) {
         let points = points.map(|point| self.translated_at(point));
@@ -89,7 +89,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
             return false;
         };
         let at = self.translated_at(at);
-        self.game.native_item(&mut *self.surface, item, at, size)
+        self.game.native_item(&mut *self.surface, &item, at, size)
     }
     fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
         let at = self.translated_at(at);
@@ -407,7 +407,7 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
             return false;
         };
         self.game
-            .native_draw_block(&mut *self.surface, block, properties)
+            .native_draw_block(&mut *self.surface, &block, properties)
     }
     fn item(
         &mut self,

@@ -11,9 +11,9 @@ use std::collections::HashSet;
 
 const STATES: [&str; 2] = ["minecraft:air", "minecraft:torch"];
 
-fn blocks() -> &'static BlockRegistry {
+fn blocks() -> std::sync::Arc<BlockRegistry> {
     let names = || Tag::List(STATES.iter().map(|s| Tag::String((*s).into())).collect());
-    Box::leak(Box::new(
+    std::sync::Arc::new(
         BlockRegistry::from_nbt(&Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
             ("states", names()),
@@ -26,7 +26,7 @@ fn blocks() -> &'static BlockRegistry {
             ),
         ]))
         .unwrap(),
-    ))
+    )
 }
 
 /// A pack overlay root holding `files` (path, JSON).
@@ -48,10 +48,10 @@ fn pack(files: &[(&str, serde_json::Value)]) -> std::path::PathBuf {
 struct Scene {
     world: World,
     facts: crate::blocks::BlockFacts,
-    collision: BlockCollisionRegistry<'static>,
+    collision: BlockCollisionRegistry,
 }
 
-fn scene(blocks: &'static BlockRegistry) -> Scene {
+fn scene(blocks: std::sync::Arc<BlockRegistry>) -> Scene {
     let names = || Tag::List(STATES.iter().map(|s| Tag::String((*s).into())).collect());
     let cached = CachedCollisionRegistry::from_nbt(
         &Tag::compound([
@@ -144,7 +144,7 @@ fn disable_particles_stops_only_its_blocks_own_particles() {
     let engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     let state = |name| blocks.default_state(name).unwrap();
     assert!(engine.polytone_disables_particles(state("minecraft:torch")));
@@ -162,7 +162,7 @@ fn disable_particles_stops_only_its_blocks_own_particles() {
 fn a_block_emitter_spawns_a_custom_particle_its_values_seed() {
     let blocks = blocks();
     let root = spark_pack();
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -173,7 +173,7 @@ fn a_block_emitter_spawns_a_custom_particle_its_values_seed() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     // Air has no emitters; the torch fires its first emitter only.
     engine.polytone_animate(&level, [1, 64, 2]);
@@ -206,7 +206,7 @@ fn light_level_is_a_floor_under_the_block_light() {
             serde_json::json!({"targets": ["minecraft:torch"], "particle_emitters": [{"particle": "test:spark", "chance": "1"}]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -217,7 +217,7 @@ fn light_level_is_a_floor_under_the_block_light() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     engine.polytone_animate(&level, [1, 64, 1]);
     let PendingParticle::Ordinary(p) = engine.pending.pop().unwrap() else {
@@ -234,7 +234,7 @@ fn light_level_is_a_floor_under_the_block_light() {
 fn the_ticker_moves_the_particle_and_removes_it() {
     let blocks = blocks();
     let root = spark_pack();
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -245,7 +245,7 @@ fn the_ticker_moves_the_particle_and_removes_it() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     engine.polytone_animate(&level, [1, 64, 1]);
     let PendingParticle::Ordinary(mut p) = engine.pending.pop().unwrap() else {
@@ -286,7 +286,7 @@ fn entity_emitters_run_on_their_entity_near_the_camera_up_to_the_limit() {
             ]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -349,7 +349,7 @@ fn no_particle_spawns_within_the_exclusion_radius_of_its_type() {
             ]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -403,7 +403,7 @@ fn a_rising_movement_aligned_particle_hangs_its_texture_below() {
             serde_json::json!({"emitters": [{"particle": "test:spark", "chance": "1", "dy": "0.01"}]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -414,7 +414,7 @@ fn a_rising_movement_aligned_particle_hangs_its_texture_below() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     let rect = crate::hud::Rect {
         u0: 0.0,
@@ -460,7 +460,7 @@ fn an_additive_custom_particle_takes_the_particle_shader_overlay() {
             serde_json::json!({"emitters": [{"particle": "test:spark", "chance": "1"}]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -471,7 +471,7 @@ fn an_additive_custom_particle_takes_the_particle_shader_overlay() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     let rect = crate::hud::Rect {
         u0: 0.0,
@@ -525,7 +525,7 @@ fn a_particles_emitter_respects_the_exclusion_radius_of_its_children() {
             serde_json::json!({"emitters": [{"particle": "test:holder", "chance": "1"}]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -536,7 +536,7 @@ fn a_particles_emitter_respects_the_exclusion_radius_of_its_children() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     engine.polytone_entity(&level, "minecraft:player", [1.0, 70.0, 1.0]);
     for _ in 0..10 {
@@ -578,7 +578,7 @@ fn a_gpu_particle_is_a_record_drawn_until_its_life_ends() {
             serde_json::json!({"emitters": [{"particle": "test:rain"}, {"particle": "test:glow"}]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -589,7 +589,7 @@ fn a_gpu_particle_is_a_record_drawn_until_its_life_ends() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     let rect = crate::hud::Rect {
         u0: 0.0,
@@ -648,7 +648,7 @@ fn a_colormap_tints_the_particle_and_sound_emitters_play() {
             serde_json::json!({"emitters": [{"particle": "test:leaf"}]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -659,7 +659,7 @@ fn a_colormap_tints_the_particle_and_sound_emitters_play() {
     let registry = Arc::new(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     // The chunk's biome is id 0: plains, whose foliage is #336699.
     registry.set_biomes(&Arc::new(crate::biome::Biomes::from_jsons(&[(
@@ -793,7 +793,7 @@ fn a_resting_particle_with_physics_lives_out_its_life() {
             serde_json::json!({"emitters": [{"particle": "test:rest", "chance": "1"}]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -804,7 +804,7 @@ fn a_resting_particle_with_physics_lives_out_its_life() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     engine.polytone_entity(&level, "minecraft:player", [1.5, 70.0, 1.5]);
     let PendingParticle::Ordinary(mut p) = engine.pending.pop().unwrap() else {
@@ -822,7 +822,7 @@ fn a_resting_particle_with_physics_lives_out_its_life() {
 }
 
 /// `scene`, with the torch a full block of collision: something a particle's box can start in.
-fn solid_scene(blocks: &'static BlockRegistry) -> Scene {
+fn solid_scene(blocks: std::sync::Arc<BlockRegistry>) -> Scene {
     use horizon_core::geometry::{Axis, VoxelShape};
     let tag = |shape: VoxelShape| {
         let sizes = shape.sizes();
@@ -860,7 +860,7 @@ fn solid_scene(blocks: &'static BlockRegistry) -> Scene {
             ),
             ("cached_shapes", Tag::IntArray(vec![0, 1])),
         ]),
-        blocks,
+        blocks.clone(),
     )
     .unwrap();
     Scene {
@@ -919,7 +919,7 @@ fn a_particle_with_physics_born_inside_a_block_never_joins() {
             serde_json::json!({"emitters": [{"particle": "test:ghost", "chance": "1"}]}),
         ),
     ]);
-    let scene = solid_scene(blocks);
+    let scene = solid_scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -930,7 +930,7 @@ fn a_particle_with_physics_born_inside_a_block_never_joins() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     // The solid block is at (1, 64, 1): its bottom face is y 64.
     // Spawns one particle, lets the engine take it in and tick it: whether it joined, and
@@ -998,7 +998,7 @@ fn a_particle_that_never_joins_takes_no_place_under_its_limit() {
                 {"particle": "test:exc", "chance": "1", "x": "1"}]}),
         ),
     ]);
-    let scene = solid_scene(blocks);
+    let scene = solid_scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -1009,7 +1009,7 @@ fn a_particle_that_never_joins_takes_no_place_under_its_limit() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     let mut joined = |entity: &str| {
         engine.particles.clear();
@@ -1090,7 +1090,7 @@ fn block_and_biome_tags_pick_where_an_emitter_runs() {
             serde_json::json!({"values": ["minecraft:desert"]}),
         ),
     ]);
-    let scene = scene(blocks);
+    let scene = scene(blocks.clone());
     let level = ParticleLevel {
         world: &scene.world,
         facts: &scene.facts,
@@ -1101,7 +1101,7 @@ fn block_and_biome_tags_pick_where_an_emitter_runs() {
     let mut engine = engine(Registry::read(
         &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         Default::default(),
-        blocks,
+        blocks.clone(),
     ));
     // The test chunk's biome is the table's first: a cold one first, then a warm one.
     let first = |name: &str| {

@@ -280,7 +280,7 @@ impl Game<'_> {
     /// The other half of the open double chest and whether the open one is
     /// the right half (`ChestBlock.getConnectedDirection`).
     pub(super) fn chest_partner(&self, key: (i32, i32, i32)) -> Option<((i32, i32, i32), bool)> {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let state = registry.state(self.world.block(key.0, key.1, key.2))?;
         if !is_chest_block(&state.name) {
             return None;
@@ -734,7 +734,7 @@ mod reach_tests {
         game.player = Some(
             PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).expect("a player position"),
         );
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let half = |kind: &str| {
             let mut state = registry
                 .state(registry.default_state("minecraft:chest").unwrap())
@@ -841,7 +841,7 @@ mod lock_tests {
         let mut resources = None;
         let mut game = server_game(&mut resources);
         game.options.dedicated = None;
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let half = |kind: &str| {
             let mut state = registry
                 .state(registry.default_state("minecraft:chest").unwrap())

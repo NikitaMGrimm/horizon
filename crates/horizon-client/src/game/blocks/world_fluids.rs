@@ -81,7 +81,7 @@ impl Game<'_> {
             return false;
         }
         let Some(kind) = mod_api::__private::fluid_id(fluid)
-            .and_then(FluidKind::from_name)
+            .and_then(|id| FluidKind::from_name(&id))
             .filter(|kind| *kind != FluidKind::Empty)
         else {
             return false;
@@ -170,7 +170,7 @@ impl Game<'_> {
         self.after_commit(After::FluidEffects(Box::new(FluidEffects {
             level,
             pos,
-            fluid: FluidKind::from_name(id),
+            fluid: FluidKind::from_name(&id),
             pickup,
             player,
         })));

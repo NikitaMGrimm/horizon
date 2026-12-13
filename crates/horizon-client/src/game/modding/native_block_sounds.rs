@@ -200,7 +200,7 @@ mod tests {
         // The client library asks the mods through the executable's callbacks.
         crate::entry::install_client_hooks();
         with_game(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let player = Some((7, "minecraft:player"));
             let creeper = Some((8, "minecraft:creeper"));
             let sniffer = Some((9, "minecraft:sniffer"));

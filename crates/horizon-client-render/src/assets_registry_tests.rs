@@ -70,16 +70,16 @@ fn asset_loading_shares_equal_roots_only_within_the_installed_metadata_epoch() {
         let first = Assets::load(first_root.path()).unwrap();
         let equal = Assets::load(equal_root.path()).unwrap();
         assert!(
-            std::ptr::eq(first.registry, equal.registry),
+            std::sync::Arc::ptr_eq(&first.registry, &equal.registry),
             "resource paths are not registry identities"
         );
         mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
         let epoch = Assets::load(first_root.path()).unwrap();
-        assert!(!std::ptr::eq(first.registry, epoch.registry));
+        assert!(!std::sync::Arc::ptr_eq(&first.registry, &epoch.registry));
         mod_platform::testing::with_mods(other_mods, || {
             mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
             let other = Assets::load(first_root.path()).unwrap();
-            assert!(!std::ptr::eq(first.registry, other.registry));
+            assert!(!std::sync::Arc::ptr_eq(&first.registry, &other.registry));
         });
     });
 }

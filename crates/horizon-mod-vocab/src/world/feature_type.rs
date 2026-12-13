@@ -143,7 +143,7 @@ pub(crate) struct FeatureTypeInfo {
 #[doc(hidden)]
 pub struct FeatureTypeDeclaration {
     /// The namespaced id (`mymod:boulder`).
-    pub id: &'static str,
+    pub id: String,
     /// The `[mod] id` of the mod that registered it.
     pub mod_id: &'static str,
     /// The config schema.
@@ -159,7 +159,7 @@ pub fn feature_type_declarations() -> Vec<FeatureTypeDeclaration> {
     crate::parts::installed_feature_type_list()
         .iter()
         .map(|info| FeatureTypeDeclaration {
-            id: &info.id,
+            id: info.id.to_string(),
             mod_id: info.mod_id,
             config: info.config.clone(),
             feature_type: info.feature_type.clone(),

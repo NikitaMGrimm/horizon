@@ -121,27 +121,33 @@ pub struct ArmAngles {
     pub left: [f32; 3],
 }
 
-fn table() -> &'static [PoseInfo] {
+fn table() -> crate::parts::InstalledRef<[PoseInfo]> {
     #[cfg(any(test, feature = "testing"))]
-    if let Some(table) = TEST_POSES.get() {
-        return table;
+    if let Some(table) = TEST_POSES.with_borrow(|poses| poses.clone()) {
+        return crate::parts::InstalledRef::owned(table);
     }
-    crate::parts::installed().map_or(&[], |installed| installed.arm_poses.as_slice())
+    crate::parts::installed().map_or(crate::parts::InstalledRef::static_ref(&[]), |handle| {
+        handle.ref_of(|installed| installed.arm_poses.as_slice())
+    })
 }
 
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
-    static TEST_POSES: std::cell::Cell<Option<&'static [PoseInfo]>> = const { std::cell::Cell::new(None) };
+    static TEST_POSES: std::cell::RefCell<Option<std::sync::Arc<[PoseInfo]>>> =
+        const { std::cell::RefCell::new(None) };
 }
 #[cfg(any(test, feature = "testing"))]
-pub(crate) struct RestorePoses(Option<&'static [PoseInfo]>);
+pub(crate) struct RestorePoses(Option<std::sync::Arc<[PoseInfo]>>);
 #[cfg(any(test, feature = "testing"))]
 impl Drop for RestorePoses {
     fn drop(&mut self) {
-        TEST_POSES.set(self.0);
+        let previous = TEST_POSES.with_borrow_mut(|poses| std::mem::replace(poses, self.0.take()));
+        drop(previous);
     }
 }
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn test_table(poses: Vec<PoseInfo>) -> RestorePoses {
-    RestorePoses(TEST_POSES.replace(Some(Box::leak(poses.into_boxed_slice()))))
+    let previous = TEST_POSES
+        .with_borrow_mut(|current| current.replace(std::sync::Arc::from(poses.into_boxed_slice())));
+    RestorePoses(previous)
 }

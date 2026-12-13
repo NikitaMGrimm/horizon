@@ -172,7 +172,7 @@ fn write_json(path: &Path, name: &str, value: Value) {
     fs::write(file, value.to_string()).unwrap();
 }
 
-static REGISTRY: LazyLock<BlockRegistry> = LazyLock::new(fixture_registry);
+static REGISTRY: LazyLock<Arc<BlockRegistry>> = LazyLock::new(|| Arc::new(fixture_registry()));
 
 fn fixture_registry() -> BlockRegistry {
     let mut states = vec![
@@ -228,9 +228,9 @@ fn a_native_wrap_uses_fresh_baked_faces_and_reaches_the_render_catalog() {
         }),
     );
     publish_panel(path, 127, 16, "first");
-    let registry = &*REGISTRY;
+    let registry = REGISTRY.clone();
     let assets = Assets {
-        registry,
+        registry: registry.clone(),
         properties: Properties::for_tests(&vec![(false, false, false, false); registry.len()]),
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),

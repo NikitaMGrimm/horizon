@@ -30,7 +30,7 @@ mod tests {
         let metadata = block_metadata_table().unwrap();
         let state = BlockStateId(2).try_into_api().unwrap();
         let exact = StatePredicate::block(
-            metadata,
+            &*metadata,
             state.block(),
             &[StateConstraint::new("left", "true")],
         )
@@ -51,14 +51,15 @@ mod tests {
         assert!(matches(&filter, 2));
         assert!(!matches(&filter, 1));
         let wildcard =
-            compile_filter(&StatePredicate::block(metadata, state.block(), &[]).unwrap()).unwrap();
+            compile_filter(&StatePredicate::block(&*metadata, state.block(), &[]).unwrap())
+                .unwrap();
         assert!(matches(&wildcard, 1));
         assert!(matches(&wildcard, 2));
         let tag =
             mod_api::__private::tag_key(&mod_api::Identifier::parse("minecraft:stairs").unwrap())
                 .unwrap();
         let tag_filter = |constraints: &[StateConstraint]| {
-            compile_filter(&StatePredicate::tag(metadata, &Tags, tag, constraints).unwrap())
+            compile_filter(&StatePredicate::tag(&*metadata, &Tags, tag, constraints).unwrap())
                 .unwrap()
         };
         assert!(matches(&tag_filter(&[]), 2));
@@ -75,7 +76,7 @@ mod tests {
         let empty = mod_api::__private::tag_key(&mod_api::Identifier::parse("test:empty").unwrap())
             .unwrap();
         let empty = StatePredicate::tag(
-            metadata,
+            &*metadata,
             &Tags,
             empty,
             &[StateConstraint::new("unknown", "anything")],
@@ -89,7 +90,7 @@ mod tests {
         let _registry = registry();
         let state = BlockStateId(2).try_into_api().unwrap();
         let good =
-            StatePredicate::block(block_metadata_table().unwrap(), state.block(), &[]).unwrap();
+            StatePredicate::block(&*block_metadata_table().unwrap(), state.block(), &[]).unwrap();
         let bad = StatePredicate::from(StatePredicateRecord::new(
             StatePredicateTarget::Block(state.block()),
             vec![StateConstraint::new("unknown", "true")],
@@ -123,15 +124,15 @@ mod tests {
         );
         assert_eq!(
             palette[0]
-                .property(block_metadata_table().unwrap(), "left")
+                .property(&*block_metadata_table().unwrap(), "left")
                 .unwrap(),
-            Some("false")
+            Some("false".to_owned())
         );
         assert_eq!(
             palette[1]
-                .property(block_metadata_table().unwrap(), "right")
+                .property(&*block_metadata_table().unwrap(), "right")
                 .unwrap(),
-            Some("true")
+            Some("true".to_owned())
         );
     }
 }

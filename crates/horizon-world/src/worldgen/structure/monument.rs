@@ -1545,9 +1545,9 @@ mod tests {
         )
         .unwrap();
         *registry_tag.get_mut("DataVersion").unwrap() = Tag::Int(crate::DATA_VERSION);
-        let registry = Box::leak(Box::new(BlockRegistry::from_nbt(&registry_tag).unwrap()));
+        let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             StateTransforms::default(),
             std::path::Path::new("unused"),
             BTreeMap::new(),

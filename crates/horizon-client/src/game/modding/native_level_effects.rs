@@ -110,7 +110,7 @@ impl Game<'_> {
         let Some(dimension) = self.native_level_dimension(level) else {
             return false;
         };
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let state_ok = |id| registry.state(id).is_some();
         if !mod_particles_ok(options, state, state_ok, at, spread, speed) {
             return false;
@@ -147,7 +147,7 @@ impl Game<'_> {
         if positions.len() > MAX_PARTICLE_POSITIONS {
             return false;
         }
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let state_ok = |id| registry.state(id).is_some();
         if !positions
             .iter()

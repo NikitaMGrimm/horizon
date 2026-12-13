@@ -7,7 +7,7 @@ impl SaveDir {
     pub(super) fn encoding_for_save_later(
         &self,
         chunks: &[Arc<Chunk>],
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biomes: &Arc<Biomes>,
     ) -> Result<Arc<Encoding>> {
         biomes.ensure_saveable()?;
@@ -44,9 +44,9 @@ mod tests {
 
     #[test]
     fn backpressure_unblocks_below_cap_without_draining_queue() {
-        static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
+        static REGISTRY: OnceLock<Arc<BlockRegistry>> = OnceLock::new();
         let (registry, biomes) = loot_tests::fixture();
-        let registry = REGISTRY.get_or_init(|| registry);
+        let registry = REGISTRY.get_or_init(|| Arc::new(registry));
         let biomes = Arc::new(biomes);
 
         let dir =
@@ -92,7 +92,7 @@ mod tests {
         let waiter = std::thread::spawn(move || {
             let chunk = Arc::new(Chunk::empty(0, 0));
             let res = save_waiter
-                .encoding_for_save_later(&[chunk], registry, &biomes_waiter)
+                .encoding_for_save_later(&[chunk], registry.clone(), &biomes_waiter)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
             let _ = done_tx.send(res);

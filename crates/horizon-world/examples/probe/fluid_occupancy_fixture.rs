@@ -22,15 +22,15 @@ fn bounds(v: &Value) -> Aabb {
         Vec3::new(number(&v[3]), number(&v[4]), number(&v[5])),
     )
 }
-struct World<'a, 'r> {
+struct World<'a> {
     out: &'a mut dyn Write,
     calls: i64,
     fail: i64,
     min: i32,
     height: i32,
-    sections: Vec<BlockSection<'r>>,
+    sections: Vec<BlockSection>,
 }
-impl World<'_, '_> {
+impl World<'_> {
     fn query(&mut self, s: impl AsRef<str>) -> io::Result<()> {
         writeln!(self.out, "{}", s.as_ref())?;
         let n = self.calls;
@@ -42,7 +42,7 @@ impl World<'_, '_> {
         }
     }
 }
-impl FluidOccupancyWorld for World<'_, '_> {
+impl FluidOccupancyWorld for World<'_> {
     type Error = io::Error;
     type Chunk = ();
     fn minimum_section_y(&mut self) -> io::Result<i32> {
@@ -56,7 +56,7 @@ impl FluidOccupancyWorld for World<'_, '_> {
     fn chunk(&mut self, x: i32, z: i32) -> io::Result<()> {
         self.query(format!("chunk {x} {z}"))
     }
-    fn section(&mut self, _: (), y: i32) -> io::Result<&BlockSection<'_>> {
+    fn section(&mut self, _: (), y: i32) -> io::Result<&BlockSection> {
         self.query(format!("section {y}"))?;
         Ok(&self.sections[(y - (self.min >> 4)) as usize])
     }
@@ -72,17 +72,17 @@ impl FluidOccupancyWorld for World<'_, '_> {
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).unwrap();
     let dir = Path::new(&arg);
-    let registry = BlockRegistry::from_nbt(
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(
         &nbt::read_named(
             &fs::read(dir.join("block-registry.nbt"))?,
             Limits::default(),
         )?
         .0
         .tag,
-    )?;
-    let fluid = FluidPresence::new(&registry)?;
+    )?);
+    let fluid = FluidPresence::new(registry.clone())?;
     assert!(fluid.has_fluid(BlockStateId(u32::MAX)).is_err());
-    assert!(std::ptr::eq(fluid.registry(), &registry));
+    assert!(std::ptr::eq(fluid.registry(), &*registry));
     {
         let air = registry.default_state("minecraft:air").unwrap();
         let mut sink = io::sink();
@@ -92,7 +92,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             fail: -1,
             min: 0,
             height: 16,
-            sections: vec![BlockSection::uniform(air, &registry)?],
+            sections: vec![BlockSection::uniform(air, registry.clone())?],
         };
         let bad = Aabb::new(Vec3::new(f64::NAN, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0));
         assert!(matches!(
@@ -121,7 +121,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .0
             .tag,
         )?;
-        let foreign_presence = FluidPresence::new(&foreign)?;
+        let foreign_presence = FluidPresence::new(std::sync::Arc::new(foreign))?;
         assert!(matches!(
             contains_any_liquid(&mut w, &foreign_presence, box_, 100),
             Err(FluidOccupancyError::Data(_))
@@ -147,7 +147,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             min,
             height,
             sections: (0..height / 16)
-                .map(|_| BlockSection::uniform(base, &registry))
+                .map(|_| BlockSection::uniform(base, registry.clone()))
                 .collect::<io::Result<Vec<_>>>()?,
         };
         for op in f["ops"].as_array().unwrap() {

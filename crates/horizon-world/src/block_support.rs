@@ -60,7 +60,7 @@ impl SupportType {
     }
 }
 
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, sync::Arc};
 use {
     crate::{
         collision::CachedCollisionRegistry,
@@ -71,19 +71,19 @@ use {
 };
 /// Cached branch of BlockState.isFaceSturdy. Dynamic support-shape selection
 /// stays explicit as None, even when a context-free approximation looks obvious.
-pub struct CachedBlockSupportRegistry<'r> {
-    pub(crate) shapes: CachedCollisionRegistry<'r>,
+pub struct CachedBlockSupportRegistry {
+    pub(crate) shapes: CachedCollisionRegistry,
     pub(crate) states: Vec<Option<[u8; 3]>>,
 }
-impl<'r> CachedBlockSupportRegistry<'r> {
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+impl CachedBlockSupportRegistry {
+    pub fn from_nbt(tag: &Tag, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         Self::from_table(BlockTable::check(tag, registry, "support")?)
     }
-    pub fn from_table(table: BlockTable<'_, 'r>) -> io::Result<Self> {
+    pub fn from_table(table: BlockTable<'_>) -> io::Result<Self> {
         if table.get("Kind") != Some(&Tag::String("block_support".into())) {
             return Err(invalid("wrong cached support data kind"));
         }
-        let registry = table.registry();
+        let registry = table.registry_arc();
         let shapes = CachedCollisionRegistry::from_table(table)?;
         let mut cache = HashMap::new();
         let mut states = Vec::with_capacity(registry.len());
@@ -121,7 +121,7 @@ impl<'r> CachedBlockSupportRegistry<'r> {
         }
         Ok(Self { shapes, states })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
+    pub fn registry(&self) -> &BlockRegistry {
         self.shapes.registry()
     }
     pub fn cached_state_count(&self) -> usize {
@@ -154,8 +154,8 @@ impl<'r> CachedBlockSupportRegistry<'r> {
 use crate::dynamic_support::{DynamicSupport, DynamicSupportError, DynamicSupportWorld};
 /// Unified cached/dynamic support dispatch. Block-entity queries remain owned by
 /// the world, including the moving-piston entity's collision calculation.
-pub struct BlockSupportRegistry<'r> {
-    pub(crate) cached: CachedBlockSupportRegistry<'r>,
+pub struct BlockSupportRegistry {
+    pub(crate) cached: CachedBlockSupportRegistry,
     pub(crate) dynamic: HashMap<BlockStateId, DynamicSupport>,
 }
 #[derive(Debug)]
@@ -174,16 +174,16 @@ impl<E: std::fmt::Display> std::fmt::Display for SupportQueryError<E> {
     }
 }
 impl<E: std::error::Error + 'static> std::error::Error for SupportQueryError<E> {}
-impl<'r> BlockSupportRegistry<'r> {
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+impl BlockSupportRegistry {
+    pub fn from_nbt(tag: &Tag, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         Self::from_table(BlockTable::check(tag, registry, "support")?)
     }
-    pub fn from_table(table: BlockTable<'_, 'r>) -> io::Result<Self> {
+    pub fn from_table(table: BlockTable<'_>) -> io::Result<Self> {
         Self::from_cached(CachedBlockSupportRegistry::from_table(table)?)
     }
     /// The cached faces, with the states they leave out (`cached_shape`
     /// `None`) answered by their dynamic support.
-    pub(crate) fn from_cached(cached: CachedBlockSupportRegistry<'r>) -> io::Result<Self> {
+    pub(crate) fn from_cached(cached: CachedBlockSupportRegistry) -> io::Result<Self> {
         let registry = cached.registry();
         let mut dynamic = HashMap::new();
         for id in 0..registry.len() {
@@ -196,7 +196,7 @@ impl<'r> BlockSupportRegistry<'r> {
         }
         Ok(Self { cached, dynamic })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
+    pub fn registry(&self) -> &BlockRegistry {
         self.cached.registry()
     }
     pub fn is_face_sturdy<W: DynamicSupportWorld>(

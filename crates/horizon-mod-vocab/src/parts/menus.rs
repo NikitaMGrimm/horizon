@@ -11,9 +11,9 @@ pub(crate) struct MenuBookDeclaration {
 }
 
 impl HookParts {
-    pub(crate) fn menu<'k>(
+    pub(crate) fn menu<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn MenuPart>] {
         attached(&self.menus, id)
     }

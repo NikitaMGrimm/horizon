@@ -8,7 +8,7 @@ pub fn stack(value: &ApiStack, items: &Items) -> Result<EngineStack, StackWriteE
     let name = mod_api::__private::item_key_id(value.item()).ok_or(StackWriteError::UnknownItem)?;
     let (name, _) = items
         .items
-        .get_key_value(name)
+        .get_key_value(name.as_str())
         .ok_or(StackWriteError::UnknownItem)?;
     encode_stack(value, name.clone())
 }

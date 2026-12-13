@@ -40,8 +40,8 @@ fn registry() -> BlockRegistry {
 }
 #[test]
 fn rule_decoding_bounds_nested_and_branching_data() {
-    let registry = registry();
-    let bindings = FeatureBlockBindings::new(&registry, BTreeSet::new()).unwrap();
+    let registry = std::sync::Arc::new(registry());
+    let bindings = FeatureBlockBindings::new(registry.clone(), BTreeSet::new()).unwrap();
     let leaf = r#"{"predicate_type":"always_true"}"#;
     let mut nested = leaf.to_owned();
     for _ in 0..130 {
@@ -60,14 +60,14 @@ fn rule_decoding_bounds_nested_and_branching_data() {
 }
 #[test]
 fn binding_rejects_unknown_tag_blocks_and_duplicate_canonical_tags() {
-    let registry = registry();
+    let registry = std::sync::Arc::new(registry());
     let tags = BTreeMap::from([("horizon:test".into(), vec!["missing".into()])]);
-    assert!(FeatureBlockBindings::with_tags(&registry, BTreeSet::new(), &tags).is_err());
+    assert!(FeatureBlockBindings::with_tags(registry.clone(), BTreeSet::new(), &tags).is_err());
     let tags = BTreeMap::from([
         ("test".into(), vec!["stone".into()]),
         ("minecraft:test".into(), vec!["air".into()]),
     ]);
-    assert!(FeatureBlockBindings::with_tags(&registry, BTreeSet::new(), &tags).is_err());
+    assert!(FeatureBlockBindings::with_tags(registry.clone(), BTreeSet::new(), &tags).is_err());
 }
 #[test]
 fn matter_phase_matches_what_a_block_is_made_of() {
@@ -100,22 +100,24 @@ fn matter_phase_matches_what_a_block_is_made_of() {
         "minecraft:rail",
         "minecraft:iron_chain",
     ];
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        ("states", Tag::List(states)),
-        (
-            "defaults",
-            Tag::Compound(
-                names
-                    .iter()
-                    .enumerate()
-                    .map(|(id, name)| ((*name).into(), Tag::Int(id as i32)))
-                    .collect(),
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("states", Tag::List(states)),
+            (
+                "defaults",
+                Tag::Compound(
+                    names
+                        .iter()
+                        .enumerate()
+                        .map(|(id, name)| ((*name).into(), Tag::Int(id as i32)))
+                        .collect(),
+                ),
             ),
-        ),
-    ]))
-    .unwrap();
-    let bindings = FeatureBlockBindings::new(&registry, BTreeSet::new()).unwrap();
+        ]))
+        .unwrap(),
+    );
+    let bindings = FeatureBlockBindings::new(registry.clone(), BTreeSet::new()).unwrap();
     let mut random = horizon_core::random::LegacyRandom::new(0);
     let matches = |phase: &str, invert: bool, random: &mut horizon_core::random::LegacyRandom| {
         let json = format!(

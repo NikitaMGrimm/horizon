@@ -48,12 +48,12 @@ impl<E: std::fmt::Display> std::fmt::Display for BlockColumnError<E> {
 }
 impl<E: std::error::Error + 'static> std::error::Error for BlockColumnError<E> {}
 impl BlockColumnFeature {
-    pub fn from_json(json: &str, bindings: &FeatureBlockBindings<'_>) -> Result<Self, DecodeError> {
+    pub fn from_json(json: &str, bindings: &FeatureBlockBindings) -> Result<Self, DecodeError> {
         Self::decode(json, bindings, 0, &mut 65536)
     }
     pub(crate) fn decode(
         json: &str,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
         depth: usize,
         remaining: &mut usize,
     ) -> Result<Self, DecodeError> {
@@ -232,12 +232,14 @@ mod ceiling_tests {
             .map(|(i, name)| ((*name).into(), Tag::Int(i as i32)))
             .collect();
         defaults.insert("minecraft:pale_moss_carpet".into(), Tag::Int(4));
-        let registry = BlockRegistry::from_nbt(&Tag::compound([
-            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
-            ("states", Tag::List(states.clone())),
-            ("defaults", Tag::Compound(defaults)),
-        ]))
-        .unwrap();
+        let registry = std::sync::Arc::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                ("states", Tag::List(states.clone())),
+                ("defaults", Tag::Compound(defaults)),
+            ]))
+            .unwrap(),
+        );
         let empty = Tag::compound([
             ("x", Tag::LongArray(vec![0])),
             ("y", Tag::LongArray(vec![0])),
@@ -254,7 +256,8 @@ mod ceiling_tests {
             ("shapes", Tag::List(vec![empty])),
             ("cached_shapes", Tag::IntArray(vec![0; states.len()])),
         ]);
-        let collisions = CachedCollisionRegistry::from_nbt(&collision_tag, &registry).unwrap();
+        let collisions =
+            CachedCollisionRegistry::from_nbt(&collision_tag, registry.clone()).unwrap();
         let blocks = names
             .iter()
             .copied()
@@ -272,12 +275,17 @@ mod ceiling_tests {
         )
         .unwrap();
         let providers =
-            StateProviderBindings::new(&registry, BTreeSet::new(), &BTreeMap::new()).unwrap();
-        let catalog = StateProviderCatalog::from_resources(&BTreeMap::new()).unwrap();
-        let placement =
-            BlockPlacementBindings::new(&registry, &properties, &BTreeSet::new(), &BTreeSet::new())
+            StateProviderBindings::new(registry.clone(), BTreeSet::new(), &BTreeMap::new())
                 .unwrap();
-        let bindings = FeatureBlockBindings::new(&registry, BTreeSet::new())
+        let catalog = StateProviderCatalog::from_resources(&BTreeMap::new()).unwrap();
+        let placement = BlockPlacementBindings::new(
+            registry.clone(),
+            &properties,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let bindings = FeatureBlockBindings::new(registry.clone(), BTreeSet::new())
             .unwrap()
             .with_state_providers(providers, catalog, placement)
             .unwrap();

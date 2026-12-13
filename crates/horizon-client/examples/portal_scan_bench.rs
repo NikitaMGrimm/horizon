@@ -103,8 +103,9 @@ fn main() -> horizon_client::Result<()> {
         .nth(1)
         .ok_or("expected prepared client resource directory")?;
     let start = Instant::now();
-    let registry = horizon_world::level::data::load_registry(Path::new(&root))?;
-    let (facts, behaviours) = BlockFacts::load_pair(Path::new(&root), &registry)?;
+    let registry =
+        std::sync::Arc::new(horizon_world::level::data::load_registry(Path::new(&root))?);
+    let (facts, behaviours) = BlockFacts::load_pair(Path::new(&root), registry.clone())?;
     println!(
         "resource_load_ms={:.3}",
         start.elapsed().as_secs_f64() * 1000.0

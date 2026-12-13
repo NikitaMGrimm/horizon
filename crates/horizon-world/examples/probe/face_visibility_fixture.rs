@@ -27,8 +27,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tag,
         )
     };
-    let registry = BlockRegistry::from_nbt(&read("block-registry.nbt")?)?;
-    let occlusion = CachedCollisionRegistry::from_nbt(&read("occlusion.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&read("block-registry.nbt")?)?);
+    let occlusion = CachedCollisionRegistry::from_nbt(&read("occlusion.nbt")?, registry.clone())?;
     let definitions: BTreeMap<String, Value> =
         serde_json::from_reader(fs::File::open(dir.join("definitions.json"))?)?;
     let definitions = definitions

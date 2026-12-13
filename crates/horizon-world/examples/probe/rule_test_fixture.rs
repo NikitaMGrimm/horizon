@@ -19,7 +19,7 @@ use {
 };
 fn fixture(
     f: &Value,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     mut random: impl RandomSource,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -50,11 +50,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).expect("private fixture directory");
     let dir = Path::new(&arg);
     let facts: Value = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         ("states", tag(&facts["states"])),
         ("defaults", tag(&facts["defaults"])),
-    ]))?;
+    ]))?);
     let integers = facts["integers"]
         .as_array()
         .unwrap()
@@ -74,7 +74,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let built =
         definitions.build(|name, _| registry.default_state(name).map(|_| name.to_owned()))?;
     assert!(built.missing.is_empty());
-    let bindings = FeatureBlockBindings::with_tags(&registry, integers, &built.tags)?;
+    let bindings = FeatureBlockBindings::with_tags(registry.clone(), integers, &built.tags)?;
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
         let f: Value = serde_json::from_str(line)?;

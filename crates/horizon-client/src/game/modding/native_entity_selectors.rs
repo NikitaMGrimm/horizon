@@ -9,6 +9,7 @@ use mod_api::SelectorSort;
 /// The frozen base selections validated when the installed mods registered their tokens.
 pub(super) fn selector_tokens() -> Vec<SelectorToken> {
     mod_api::__private::entity_selector_types()
+        .into_iter()
         .map(|(name, base)| SelectorToken {
             name: name.to_owned(),
             tooltip: base.tooltip.clone(),

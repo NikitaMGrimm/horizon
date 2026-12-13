@@ -1188,7 +1188,7 @@ fn out_of_scan_projections_keep_their_fields_both_ways() {
     );
 
     use crate::world::ticket_controller::{ControllerInfo, TEST_CONTROLLERS};
-    let table: &'static [ControllerInfo] = Box::leak(Box::new([
+    let table: std::sync::Arc<[ControllerInfo]> = std::sync::Arc::from(vec![
         ControllerInfo {
             id: "example:quarry".into(),
             mod_id: "example",
@@ -1199,12 +1199,12 @@ fn out_of_scan_projections_keep_their_fields_both_ways() {
             mod_id: "example",
             validates: true,
         },
-    ]));
-    let before = TEST_CONTROLLERS.replace(Some(table));
+    ]);
+    let before = TEST_CONTROLLERS.with_borrow_mut(|controllers| controllers.replace(table));
     let controller = TicketController { slot: 1 };
     assert_eq!(controller.slot(), 1);
     both_ways(controller, (1u32,));
-    TEST_CONTROLLERS.set(before);
+    TEST_CONTROLLERS.with_borrow_mut(|controllers| *controllers = before);
 
     let holder = AttachmentHolder::Entity(EntityRef::new(WorldEpoch::new(43), 29));
     let mut out = Writer::new();

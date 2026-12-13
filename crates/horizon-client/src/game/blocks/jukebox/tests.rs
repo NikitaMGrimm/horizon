@@ -50,7 +50,7 @@ const AT: [f64; 3] = [0.5, 64.5, 0.5];
 
 /// The jukebox at (0, 64, 0) in the state `record` names; its state id.
 fn place_jukebox(game: &mut Game<'_>, record: bool) -> BlockStateId {
-    let registry = game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let mut state = registry
         .state(registry.default_state("minecraft:jukebox").unwrap())
         .unwrap()

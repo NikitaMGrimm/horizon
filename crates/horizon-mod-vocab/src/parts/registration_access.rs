@@ -95,6 +95,7 @@ pub fn install_parts(
 /// Consume owned declarations and derive the lookup indexes here, never from caller bits.
 pub fn install_input(input: super::installation::InstalledInput) {
     let mut installed: Installed = input.into();
+    installed.epoch = super::next_parts_epoch();
     installed.keys.index_hooks();
     installed.hook_bits = installed.keys.hooks.iter().map(Option::is_some).collect();
     installed.tag_hook_bits = vec![false; HOOK_COUNT];
@@ -111,7 +112,12 @@ pub fn install_input(input: super::installation::InstalledInput) {
         }
     }
     #[cfg(any(test, feature = "testing"))]
-    TEST_PARTS.set(Some(Box::leak(Box::new(installed))));
+    {
+        // The replaced install is freed once its borrow ends and no handle from
+        // it is outstanding; dropping it here runs no lookup on this thread.
+        let previous = replace_test_installed(Some(std::sync::Arc::new(installed)));
+        drop(previous);
+    }
     #[cfg(not(any(test, feature = "testing")))]
     if INSTALLED.set(installed).is_err() {
         log::warn!("Mod parts already installed; keeping the first table");

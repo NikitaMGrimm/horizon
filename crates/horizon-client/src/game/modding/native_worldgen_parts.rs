@@ -13,7 +13,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 pub(in crate::game) type BlockTags = HashMap<String, HashSet<BlockKey>>;
 
 /// The published index, the registry it converts against and the block tags.
-type Published = (Arc<Index>, &'static BlockRegistry, Arc<BlockTags>);
+type Published = (Arc<Index>, Arc<BlockRegistry>, Arc<BlockTags>);
 
 static INDEX: RwLock<Option<Published>> = RwLock::new(None);
 
@@ -26,7 +26,7 @@ pub(in crate::game) static PUBLISHING: std::sync::Mutex<()> = std::sync::Mutex::
 pub(in crate::game) fn publish(
     parts: Option<&mod_api::Parts>,
     index: &Arc<Index>,
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     tags: Arc<BlockTags>,
 ) {
     *INDEX.write().unwrap_or_else(PoisonError::into_inner) = Some((index.clone(), registry, tags));

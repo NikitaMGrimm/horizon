@@ -284,7 +284,7 @@ pub fn state(
     name: &str,
     properties: &[(&str, &str)],
 ) -> BlockStateId {
-    block_state(resources.registry, name, properties)
+    block_state(&resources.registry, name, properties)
 }
 
 /// A block state of `registry` by block name, a bare name being vanilla's:
@@ -1027,7 +1027,7 @@ impl TemplatePiece {
             }
         }
         for (pos, final_state) in jigsaws {
-            let state = super::template::parse_state_string(resources.registry, &final_state)
+            let state = super::template::parse_state_string(&resources.registry, &final_state)
                 .unwrap_or_else(|| c.state("air"));
             c.world.set(pos, state, 3)?;
         }
@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     /// Air, sandstone, the six dispenser facings and the water a piece may tick.
-    fn registry() -> &'static BlockRegistry {
+    fn registry() -> std::sync::Arc<BlockRegistry> {
         let facings = ["north", "east", "south", "west", "up", "down"];
         let mut rows = Vec::new();
         let mut defaults = std::collections::BTreeMap::new();
@@ -1175,12 +1175,12 @@ mod tests {
         }
         let facts = serde_json::json!({"states": rows, "defaults": defaults});
         let registry = BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap();
-        Box::leak(Box::new(registry))
+        std::sync::Arc::new(registry)
     }
 
     /// The piece's world: one block everywhere, recording what the piece writes.
     struct DispenserWorld {
-        registry: &'static BlockRegistry,
+        registry: std::sync::Arc<BlockRegistry>,
         block: BlockStateId,
         sets: Vec<([i32; 3], BlockStateId)>,
         entities: Vec<([i32; 3], Compound)>,
@@ -1269,7 +1269,7 @@ mod tests {
     fn dispense(block: &str, keep: &'static [&'static str]) -> (bool, DispenserWorld) {
         let registry = registry();
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             StateTransforms::default(),
             std::path::Path::new("/nonexistent"),
             std::collections::BTreeMap::new(),
@@ -1283,7 +1283,7 @@ mod tests {
             keep,
         };
         let mut world = DispenserWorld {
-            registry,
+            registry: registry.clone(),
             block: registry.default_state(block).unwrap(),
             sets: Vec::new(),
             entities: Vec::new(),

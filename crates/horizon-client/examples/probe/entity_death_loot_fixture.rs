@@ -78,8 +78,8 @@ pub fn main() -> horizon_client::Result<()> {
     // Block loot for an enderman's carried block (BlockState.getDrops).
     let assets = Assets::load(root)?;
     let registry = assets.registry;
-    let facts = BlockFacts::load(root, registry)?;
-    let block_items = Items::load(root, registry, &facts, &PackOverlay::NONE, &defaults)?;
+    let facts = BlockFacts::load(root, registry.clone())?;
+    let block_items = Items::load(root, &registry, &facts, &PackOverlay::NONE, &defaults)?;
     // The stand-in level's random (RandomSource.create(0)), never reset.
     let mut level_random = LegacyRandom::new(0);
     let mut out = String::new();
@@ -308,7 +308,7 @@ pub fn main() -> horizon_client::Result<()> {
                     drops::Drop::CarriedBlock(state) => {
                         let tool = enderman::carried_block_tool();
                         let stacks = block_items.block_drops(
-                            registry,
+                            &registry,
                             state,
                             enderman::carried_block_roll(&tool),
                             &mut level_random,

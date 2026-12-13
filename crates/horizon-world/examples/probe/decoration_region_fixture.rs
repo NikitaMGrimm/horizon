@@ -35,7 +35,7 @@ fn n(v: &Value) -> i32 {
 struct World<'a, W> {
     out: &'a mut W,
     f: &'a Value,
-    region: TerrainRegion<'a, Properties<'a>>,
+    region: TerrainRegion<Properties<'a>>,
     biomes: BiomeRegion<DecorationBiome>,
     settings: Vec<Vec<Vec<FeatureIdentity>>>,
     writes: i32,
@@ -126,7 +126,7 @@ impl<W: Write> PlacementContext for World<'_, W> {
 }
 fn fixture(
     f: &Value,
-    registry: &BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     states: &[State],
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -160,7 +160,8 @@ fn fixture(
         .map(|i| (format!("horizon:b{i}"), DecorationBiome(i as u32)))
         .collect::<BTreeMap<_, _>>();
     let biomes = Arc::new(BiomePredicateBindings::new(&names, &BTreeMap::new())?);
-    let bindings = FeatureBlockBindings::new(registry, BTreeSet::new())?.with_biomes(biomes);
+    let bindings =
+        FeatureBlockBindings::new(registry.clone(), BTreeSet::new())?.with_biomes(biomes);
     let features = f["features"]
         .as_array()
         .unwrap()
@@ -179,7 +180,7 @@ fn fixture(
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let blocks = FeatureBlocks::from_registry(registry)?;
+    let blocks = FeatureBlocks::from_registry(&registry)?;
     let min = n(&f["min"]);
     let height = n(&f["height"]);
     let cp = ChunkPos::new(n(&f["cx"]), n(&f["cz"]));
@@ -192,7 +193,8 @@ fn fixture(
     for dz in -1..=1 {
         for dx in -1..=1 {
             let p = ChunkPos::new(cp.x + dx, cp.z + dz);
-            let mut chunk = TerrainChunk::new(p, min, height, registry, Properties(states))?;
+            let mut chunk =
+                TerrainChunk::new(p, min, height, registry.clone(), Properties(states))?;
             chunk.set_generation_stage(stage);
             for x in 0..16 {
                 for z in 0..16 {
@@ -297,7 +299,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (registry, states) = storage::load(dir)?;
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
-        fixture(&serde_json::from_str(line)?, &registry, &states, &mut out)?;
+        fixture(
+            &serde_json::from_str(line)?,
+            registry.clone(),
+            &states,
+            &mut out,
+        )?;
     }
     Ok(())
 }
