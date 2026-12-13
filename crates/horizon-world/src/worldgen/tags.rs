@@ -116,14 +116,12 @@ pub struct BuiltTags<T> {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TagBuildError {
-    TooManyTags,
     DependencyDepth,
     HashTreeBucket,
 }
 impl std::fmt::Display for TagBuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::TooManyTags => "tag definitions exceed 8192 entries",
             Self::DependencyDepth => "tag dependency depth exceeds 256",
             Self::HashTreeBucket => "tag identifiers require an unsupported Java hash tree bucket",
         })
@@ -185,9 +183,6 @@ impl TagDefinitions {
         &self,
         mut lookup: impl FnMut(&str, bool) -> Option<T>,
     ) -> Result<BuiltTags<T>, TagBuildError> {
-        if self.entries.len() > 8192 {
-            return Err(TagBuildError::TooManyTags);
-        }
         // DependencySorter owns a fresh default-sized HashMap. Required edges
         // are inserted for every tag before any optional edge is considered.
         // The resource loader creates keys with HashMap.computeIfAbsent,
@@ -472,5 +467,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["minecraft:absent", "minecraft:also_absent"]
         );
+    }
+
+    #[test]
+    fn builds_more_than_8192_block_tag_definitions_in_full() {
+        let mut definitions = TagDefinitions::default();
+        for index in 0..8193 {
+            definitions
+                .apply_json(
+                    &format!("test:block_tag/{index}"),
+                    "fixture",
+                    &format!(r##"{{"values":["test:block/{index}"]}}"##),
+                )
+                .unwrap();
+        }
+        let built = definitions.build(|id, _| Some(id.to_owned())).unwrap();
+        assert_eq!(built.tags.len(), 8193);
+        assert!(built.missing.is_empty());
+        assert_eq!(built.tags["test:block_tag/0"], ["test:block/0"]);
+        assert_eq!(built.tags["test:block_tag/8192"], ["test:block/8192"]);
+    }
+
+    #[test]
+    fn builds_more_than_8192_fluid_tag_definitions_in_full() {
+        let mut definitions = TagDefinitions::default();
+        for index in 0..8193 {
+            definitions
+                .apply_json(
+                    &format!("test:fluid_tag/{index}"),
+                    "fixture",
+                    &format!(r##"{{"values":["test:fluid/{index}"]}}"##),
+                )
+                .unwrap();
+        }
+        let built = definitions
+            .build(|id, _| {
+                id.rsplit('/')
+                    .next()
+                    .and_then(|suffix| suffix.parse::<u32>().ok())
+            })
+            .unwrap();
+        assert_eq!(built.tags.len(), 8193);
+        assert!(built.missing.is_empty());
+        assert_eq!(built.tags["test:fluid_tag/0"], [0]);
+        assert_eq!(built.tags["test:fluid_tag/8192"], [8192]);
     }
 }
