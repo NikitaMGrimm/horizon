@@ -968,6 +968,22 @@ struct LoadingOverlayPreviewInput {
     buttons: HashSet<MouseButton>,
 }
 
+/// Falling models by state and selected-model slot list, with a running
+/// count of every entry so the total cap is checked in O(1) instead of
+/// summing each state's list on every miss once the cap is reached.
+#[derive(Default)]
+struct FallingVertexCache {
+    entries: HashMap<BlockStateId, Vec<(Vec<u32>, Vec<Vertex>)>>,
+    total: usize,
+}
+
+impl FallingVertexCache {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total = 0;
+    }
+}
+
 struct Game<'a> {
     /// Shared with an integrated server; `collision` and `motion` borrow from it.
     res: Arc<Resources>,
@@ -1586,7 +1602,7 @@ struct Game<'a> {
     random_tick_sections: horizon_client::random_tick_sections::RandomTickSections,
     level_events: Vec<LevelEvent>,
     /// Falling models by state and selected-model slot list; cleared on pack/atlas replacement.
-    falling_vertices: RefCell<HashMap<BlockStateId, Vec<(Vec<u32>, Vec<Vertex>)>>>,
+    falling_vertices: RefCell<FallingVertexCache>,
     /// Scratch for one falling model's slot list, reused across the blocks of a frame.
     falling_slots: RefCell<Vec<u32>>,
     /// `falling` by network id, for the packets that name one (`mob_index::IdIndex`).

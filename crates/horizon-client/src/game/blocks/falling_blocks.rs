@@ -42,22 +42,22 @@ impl Game<'_> {
         let start = out.len();
         {
             let mut cache = self.falling_vertices.borrow_mut();
-            let hit = cache.get(&state).and_then(|entries| {
+            let hit = cache.entries.get(&state).and_then(|entries| {
                 entries
                     .iter()
                     .position(|(key, _)| key.as_slice() == slots.as_slice())
             });
             match hit {
                 Some(i) => {
-                    let vertices = &cache.get(&state).unwrap()[i].1;
+                    let vertices = &cache.entries.get(&state).unwrap()[i].1;
                     out.extend_from_slice(vertices);
                 }
                 None => {
-                    let vertices = self.falling_model_uncached(state, seed, &slots);
-                    let total: usize = cache.values().map(Vec::len).sum();
-                    let per_state = cache.get(&state).map_or(0, Vec::len);
-                    if per_state < FALLING_CACHE_PER_STATE && total < FALLING_CACHE_TOTAL {
-                        let entry = cache.entry(state).or_default();
+                    let vertices = self.falling_model_uncached(state, seed);
+                    let per_state = cache.entries.get(&state).map_or(0, Vec::len);
+                    if per_state < FALLING_CACHE_PER_STATE && cache.total < FALLING_CACHE_TOTAL {
+                        cache.total += 1;
+                        let entry = cache.entries.entry(state).or_default();
                         entry.push((slots.clone(), vertices));
                         out.extend_from_slice(&entry.last().unwrap().1);
                     } else {
@@ -78,20 +78,11 @@ impl Game<'_> {
 
     /// One falling model's vertices at the origin, as the cache builds them
     /// on a miss: the seeded models' faces in order, at their own untransformed
-    /// positions. `slots` is the selection being built, for the caller to key
-    /// the result by; when it does not match the seeded models (never in
-    /// practice: both walk the same selection) the vertices are still built.
-    fn falling_model_uncached(
-        &self,
-        state: BlockStateId,
-        seed: i64,
-        slots: &[u32],
-    ) -> Vec<Vertex> {
+    /// positions.
+    fn falling_model_uncached(&self, state: BlockStateId, seed: i64) -> Vec<Vertex> {
         let Ok(models) = self.pack.render.model_catalog.collect_seeded(state, seed) else {
             return Vec::new();
         };
-        debug_assert_eq!(models.len(), slots.len());
-        let _ = slots;
         let mut vertices = Vec::new();
         self.block_model_vertices(state, seed, glam::Mat4::IDENTITY, 0, false, &mut vertices);
         // Preserve the original coordinates, including signed zero, rather

@@ -79,7 +79,8 @@ impl MobIndex {
 /// unique (falling blocks, primed TNT, dropped items, experience orbs), as
 /// [`MobIndex`] is for mobs. A hit is checked against the list, so a stale
 /// slot left by a removal, a swap, a dimension change or a reused id can
-/// never answer wrongly: it misses, falls back to the linear search and
+/// never answer wrongly: it misses, adds just the tail slot when the entry
+/// was appended last, and otherwise falls back to the linear search and
 /// rebuilds. The map holds at most one slot per list entry, and [`Self::clear`]
 /// empties it when the list itself is cleared. A server burst (thousands of
 /// falling blocks landing in one tick) stays O(1) per lookup instead of
@@ -92,13 +93,21 @@ pub struct IdIndex {
 impl IdIndex {
     /// The position of the entry with this id, as
     /// `items.iter().position(|item| id_of(item) == id)`: the cache when its
-    /// slot still holds the id, otherwise the linear search (which rebuilds
-    /// the cache when it finds the entry).
+    /// slot still holds the id, otherwise the tail (a fresh spawn is appended
+    /// last, so its slot is added without a rebuild), otherwise the linear
+    /// search (which rebuilds the cache when it finds the entry).
     pub fn find<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32, id: u32) -> Option<usize> {
         if let Some(&i) = self.slots.get(&id)
             && items.get(i as usize).is_some_and(|item| id_of(item) == id)
         {
             return Some(i as usize);
+        }
+        if let Some(last) = items.last()
+            && id_of(last) == id
+        {
+            let i = items.len() - 1;
+            self.slots.insert(id, i as u32);
+            return Some(i);
         }
         let i = items.iter().position(|item| id_of(item) == id)?;
         self.rebuild(items, id_of);
@@ -106,7 +115,7 @@ impl IdIndex {
     }
 
     /// Fills the cache from `items`, replacing the old slots.
-    pub fn rebuild<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32) {
+    fn rebuild<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32) {
         self.slots.clear();
         self.slots.reserve(items.len());
         for (i, item) in items.iter().enumerate() {
@@ -117,6 +126,9 @@ impl IdIndex {
     /// Drops every slot, for when the list itself is cleared.
     pub fn clear(&mut self) {
         self.slots.clear();
+        if self.slots.capacity() > 1024 {
+            self.slots.shrink_to(1024);
+        }
     }
 }
 
@@ -192,5 +204,38 @@ mod tests {
         check(&mut index, &ids);
         index.clear();
         check(&mut index, &[5]);
+    }
+
+    /// A spawn appended to the tail is found by adding only its slot: the
+    /// entries already cached keep their slots (a rebuild would clear them,
+    /// sentinel included), so a burst of spawns stays O(1) per lookup
+    /// instead of rescanning and rebuilding for every fresh entity.
+    #[test]
+    fn a_tail_push_is_found_without_a_rebuild() {
+        let mut index = IdIndex::default();
+        let mut ids = vec![7, 3, 9, 12];
+        // Seed the cache (a miss on 7 rebuilds from the whole list).
+        assert_eq!(index.find(&ids, |&m| m, 7), Some(0));
+        assert_eq!(index.slots.len(), ids.len());
+        // A slot no list entry owns: it survives only if no rebuild (which
+        // clears every slot) runs for the tail lookup below.
+        index.slots.insert(999, 0);
+        ids.push(42);
+        assert_eq!(index.find(&ids, |&m| m, 42), Some(4));
+        // Only the new slot was added; the seeded entries are untouched.
+        assert_eq!(index.slots.get(&999), Some(&0));
+        assert_eq!(index.slots.get(&7), Some(&0));
+        assert_eq!(index.slots.get(&3), Some(&1));
+        assert_eq!(index.slots.get(&9), Some(&2));
+        assert_eq!(index.slots.get(&12), Some(&3));
+        assert_eq!(index.slots.get(&42), Some(&4));
+        // And they still answer correctly, as does a second tail push.
+        for (id, at) in [(7, 0), (3, 1), (9, 2), (12, 3), (42, 4)] {
+            assert_eq!(index.find(&ids, |&m| m, id), Some(at), "id {id}");
+        }
+        ids.push(43);
+        assert_eq!(index.find(&ids, |&m| m, 43), Some(5));
+        assert_eq!(index.slots.get(&999), Some(&0));
+        assert_eq!(index.slots.get(&43), Some(&5));
     }
 }
