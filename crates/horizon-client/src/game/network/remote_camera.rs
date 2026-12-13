@@ -424,8 +424,16 @@ fn general_camera_entity(r: &super::general::GeneralRow) -> CameraEntity {
     )
 }
 /// `EntityType.ENDER_DRAGON`'s `sized(16.0F, 8.0F)`: the default eye height.
-/// The dragon is a living entity, with the default scale and camera distance.
+/// The dragon is a living entity whose `createAttributes` sets
+/// `CAMERA_DISTANCE` 16.0 (the scale stays at its 1.0 default); both read
+/// from its live map when one is built and clean, else the defaults.
 fn dragon_camera_entity(d: &super::dragon::Dragon) -> CameraEntity {
+    let attribute = |name: &str, default: f64| {
+        d.live
+            .built()
+            .and_then(|live| live.clean_value_of(name))
+            .unwrap_or(default)
+    };
     CameraEntity {
         position: at(d.position),
         previous: at(d.previous),
@@ -435,8 +443,8 @@ fn dragon_camera_entity(d: &super::dragon::Dragon) -> CameraEntity {
         y_rot_o: d.previous_yaw,
         eye_height: 6.8,
         living: Some(LivingCamera {
-            scale: 1.0,
-            camera_distance: 4.0,
+            scale: attribute("minecraft:scale", 1.0) as f32,
+            camera_distance: attribute("minecraft:camera_distance", 16.0),
             sleeping: None,
             dead: None,
         }),
@@ -505,12 +513,8 @@ pub(super) struct CameraEntities<'a> {
 }
 
 impl CameraEntities<'_> {
-    /// `ClientboundSetCameraPacket.getEntity`: the level holds the id.
-    pub(super) fn holds(&self, id: u32) -> bool {
-        self.view(id).is_some()
-    }
     /// `Camera.alignWithEntity`: the view out of the entity, `None` when the
-    /// level does not hold it.
+    /// level does not hold it (`ClientboundSetCameraPacket.getEntity`).
     pub(super) fn view(&self, id: u32) -> Option<CameraEntity> {
         if let Some(m) = self.mobs.iter().find(|m| m.id == id) {
             return Some(mob_camera_entity(m));
@@ -627,7 +631,8 @@ impl Game<'_> {
     /// `ClientPacketListener.handleSetCamera`.
     pub(in crate::game) fn remote_set_camera(&mut self, camera_id: i32) {
         let id = camera_id as u32;
-        let in_level = self.camera_entities().holds(id);
+        let view = self.camera_entities().view(id);
+        let in_level = view.is_some();
         let player = self
             .remote
             .as_ref()
@@ -635,6 +640,16 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.camera = camera_after_packet(r.camera, r.entity_id, camera_id, in_level);
         }
+        // Seed the retained view with the packet itself, so an entity
+        // removed in the same tick (or any later one) keeps its view;
+        // naming the player clears it.
+        self.spectated_camera_last.set(seeded_camera_last(
+            id,
+            view,
+            in_level,
+            player,
+            self.spectated_camera_last.get(),
+        ));
         // Minecraft.setCameraEntity, for an entity the level holds.
         if in_level || player {
             self.check_entity_post_effect(true);
@@ -742,6 +757,26 @@ fn hides_camera_entity(view_detached: bool, remote_camera_id: Option<u32>, id: u
     !view_detached && remote_camera_id == Some(id)
 }
 
+/// Retention seeding for `ClientPacketListener.handleSetCamera`: a packet
+/// naming a held entity seeds its view at once (the same tick can drop the
+/// entity), naming the player clears any retained view, and naming an
+/// entity the level does not hold changes nothing.
+fn seeded_camera_last(
+    id: u32,
+    view: Option<CameraEntity>,
+    in_level: bool,
+    player: bool,
+    current: Option<(u32, CameraEntity)>,
+) -> Option<(u32, CameraEntity)> {
+    if player {
+        None
+    } else if in_level {
+        view.map(|v| (id, v))
+    } else {
+        current
+    }
+}
+
 /// `Minecraft.cameraEntity` retention: the resolved view while the level
 /// holds the id, else the last view resolved for that same id.
 fn retained_spectated_camera(
@@ -756,7 +791,7 @@ fn retained_spectated_camera(
 mod tests {
     use super::{
         camera_after_packet, entity_post_effect, hides_camera_entity, plain_camera,
-        retained_spectated_camera, stand_camera_entity,
+        retained_spectated_camera, seeded_camera_last, stand_camera_entity,
     };
     use horizon_client::entities::ArmorStand;
     use horizon_core::geometry::Vec3;
@@ -833,5 +868,23 @@ mod tests {
             retained_spectated_camera(31, Some(fresh), retained),
             Some(fresh)
         );
+    }
+
+    /// `handleSetCamera` seeds the retained view with the packet itself, so
+    /// an entity removed in the same tick keeps it; naming an entity the
+    /// level does not hold changes nothing, and returning the camera to
+    /// the player clears the retention so no stale view can leak.
+    #[test]
+    fn set_camera_seeds_its_view_and_naming_the_player_clears_it() {
+        let view = plain_camera([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 90.0, 0.0, 90.0, 0.0, 1.62);
+        let seeded = seeded_camera_last(31, Some(view), true, false, None);
+        assert_eq!(seeded, Some((31, view)));
+        assert_eq!(retained_spectated_camera(31, None, seeded), Some(view));
+
+        assert_eq!(seeded_camera_last(99, None, false, false, seeded), seeded);
+
+        let cleared = seeded_camera_last(5, None, false, true, seeded);
+        assert_eq!(cleared, None);
+        assert_eq!(retained_spectated_camera(31, None, cleared), None);
     }
 }

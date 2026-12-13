@@ -47,7 +47,7 @@ fn a_server_camera_on_a_display_takes_the_view_from_the_player() {
     };
 
     // The packet names the display: the camera leaves the player (id 5).
-    let camera = camera_after_packet(None, 5, 21, entities.holds(21));
+    let camera = camera_after_packet(None, 5, 21, entities.view(21).is_some());
     assert_eq!(camera, Some(21));
 
     // `Camera.alignWithEntity`: the display's position and yaw, its eyes at

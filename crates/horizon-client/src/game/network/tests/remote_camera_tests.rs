@@ -2,7 +2,7 @@
 //! `Camera.alignWithEntity`: a server's camera follows any entity the level
 //! holds, not only mobs and armor stands.
 use crate::game::boats::Boat;
-use crate::game::remote_camera::{CameraEntities, mob_camera_entity};
+use crate::game::remote_camera::{CameraEntities, dragon_camera_entity, mob_camera_entity};
 use crate::game::tnt::PrimedTnt;
 use horizon_client::entities::{ItemEntity, ItemFrame, Painting};
 use horizon_client::items::ItemStack;
@@ -121,7 +121,6 @@ fn a_server_camera_takes_any_entity_the_level_holds() {
     assert_eq!((view.eye_height, view.y_rot), (0.15, 135.0));
 
     // An id the level does not hold changes nothing.
-    assert!(!entities.holds(10));
     assert!(entities.view(10).is_none());
 }
 
@@ -173,7 +172,7 @@ fn a_server_camera_on_another_player_takes_the_view() {
         dragons: &Default::default(),
     };
 
-    assert!(entities.holds(31), "the level holds the player");
+    assert!(entities.view(31).is_some(), "the level holds the player");
     let view = entities.view(31).expect("a player is a camera");
     assert_eq!(view.position, [10.5, 64.0, -3.5]);
     assert_eq!(view.previous, [10.0, 63.0, -3.5]);
@@ -475,4 +474,22 @@ fn a_sleeping_mob_holds_the_camera_asleep() {
     let awake = mob(Species::Villager, "minecraft:villager");
     let view = mob_camera_entity(&awake);
     assert_eq!(view.living.expect("a villager is living").sleeping, None);
+}
+
+/// `EnderDragon.createAttributes` sets `CAMERA_DISTANCE` 16.0, not the 4.0
+/// living default, beside the default scale; its eyes are at `sized(16.0F,
+/// 8.0F)`'s default 6.8. The dragon is living, so a detached view backs off
+/// along its yaw.
+#[test]
+fn an_ender_dragon_holds_the_camera_at_its_own_distance() {
+    let mut dragon = crate::game::dragon::Dragon::new(Vec3::new(0.5, 80.0, 0.5), 90.0, 7);
+    dragon.id = 91;
+    dragon.previous_yaw = 45.0;
+    let view = dragon_camera_entity(&dragon);
+    assert_eq!(view.position, [0.5, 80.0, 0.5]);
+    assert_eq!((view.y_rot_o, view.y_rot), (45.0, 90.0));
+    assert_eq!(view.eye_height, 6.8);
+    let living = view.living.expect("the dragon is living");
+    assert_eq!(living.camera_distance, 16.0);
+    assert_eq!(living.scale, 1.0);
 }
