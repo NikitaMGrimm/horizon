@@ -1004,7 +1004,8 @@ pub fn license_notice_warning(license: &str, path: &Path) -> Option<String> {
         let Ok(mut entry) = zip.by_index(i) else {
             continue;
         };
-        if entry.is_dir() {
+        // A binary asset is skipped before it costs any of the scan budget.
+        if entry.is_dir() || names.get(i).is_some_and(|name| binary_file(name)) {
             continue;
         }
         let mut bytes = Vec::new();
@@ -1051,12 +1052,49 @@ fn notice_licenses(license: &str) -> Vec<&'static str> {
     found
 }
 
-/// Whether `name` is a `LICENSE*`, `COPYING*` or `NOTICE*` file, by its last part.
+/// File extensions that never hold a licence notice: an asset that happens to start with
+/// a notice word is neither the notice nor worth scanning (it costs none of the scan
+/// budget in [`license_notice_warning`] either).
+const BINARY_EXTENSIONS: [&str; 9] = [
+    "png", "ogg", "wav", "wasm", "so", "dll", "dylib", "class", "jar",
+];
+
+/// Whether `name`'s last part has a [`BINARY_EXTENSIONS`] extension.
+fn binary_file(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    base.rsplit_once('.').is_some_and(|(_, ext)| {
+        BINARY_EXTENSIONS
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(ext))
+    })
+}
+
+/// Whether `name` is a licence notice file, by its last part: exactly `LICENSE`,
+/// `COPYING` or `NOTICE`, that word followed by `.` or `-` (`LICENSE.md`, `LICENSE-MIT`),
+/// or by `_` and a shouting suffix (`LICENSE_MIT`). A lookalike asset name
+/// (`license_plate.png`, `notice_board.json`) is not, and neither is a binary file
+/// (`LICENSE.png`).
 fn notice_file(name: &str) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name).to_ascii_uppercase();
-    ["LICENSE", "COPYING", "NOTICE"]
-        .iter()
-        .any(|prefix| base.starts_with(prefix))
+    if binary_file(name) {
+        return false;
+    }
+    let base = name.rsplit('/').next().unwrap_or(name);
+    ["LICENSE", "COPYING", "NOTICE"].iter().any(|word| {
+        let Some(head) = base.get(..word.len()) else {
+            return false;
+        };
+        if !head.eq_ignore_ascii_case(word) {
+            return false;
+        }
+        match base[word.len()..].chars().next() {
+            None | Some('.' | '-') => true,
+            Some('_') => {
+                let suffix = base[word.len() + 1..].split('.').next().unwrap_or("");
+                !suffix.is_empty() && !suffix.bytes().any(|b| b.is_ascii_lowercase())
+            }
+            Some(_) => false,
+        }
+    })
 }
 
 /// Whether `text` holds the operative words of one of `licences`: the permission paragraph
@@ -1078,11 +1116,13 @@ fn notice_markers(id: &str) -> &'static [&'static str] {
         "BSD-2-Clause" | "BSD-3-Clause" => &["redistributionanduseinsourceandbinaryforms"],
         "Apache-2.0" => &["apachelicenseversion20", "licensedundertheapachelicense"],
         "ISC" => &[
-            "withorwithoutfeeisherbygranted",
+            "withorwithoutfeeisherebygranted",
             "permissiontousecopymodifyandordistributethissoftware",
         ],
+        // Not the bare "software is provided as-is": the MIT and ISC texts open their
+        // warranty the same way, so only the zlib wording of the whole sentence counts.
         "zlib" => &[
-            "softwareisprovidedasis",
+            "thissoftwareisprovidedasiswithoutanyexpressorimpliedwarranty",
             "originofthissoftwaremustnotbemisrepresented",
         ],
         _ => &[],

@@ -612,7 +612,14 @@ fn a_permissive_licence_without_its_notice_warns_and_with_it_does_not() {
         assert!(warning.contains(licence), "{warning}");
     }
     // A notice file silences it, under any of the three names.
-    for name in ["LICENSE", "LICENSE.md", "COPYING", "NOTICE.txt"] {
+    for name in [
+        "LICENSE",
+        "LICENSE.md",
+        "COPYING",
+        "NOTICE.txt",
+        "LICENSE-MIT",
+        "LICENSE_MIT",
+    ] {
         let files = [(name, "the text"), ("assets/x/lang/en_us.json", "{}")];
         assert_eq!(
             license_notice_warning("MIT", &bundle(&files)),
@@ -644,6 +651,14 @@ fn a_permissive_licence_without_its_notice_warns_and_with_it_does_not() {
             "Permission to use, copy, modify, and/or distribute this software for any purpose \
              with or without fee is hereby granted.\n",
         ),
+        // The older ISC wording, without "and/or".
+        (
+            "ISC",
+            "src/lib.rs",
+            "Permission to use, copy, modify, and distribute this software for any purpose \
+             with or without fee is hereby granted, provided that the above copyright notice \
+             and this permission notice appear in all copies.\n",
+        ),
         (
             "zlib",
             "src/lib.rs",
@@ -659,6 +674,14 @@ fn a_permissive_licence_without_its_notice_warns_and_with_it_does_not() {
     // A licence name alone is not the notice: a manifest saying `license = "MIT"` warns.
     let manifest = bundle(&[("horizon-mod.toml", "id = \"x\"\nlicense = \"MIT\"\n")]);
     assert!(license_notice_warning("MIT", &manifest).is_some());
+    // Lookalike asset names are not notice files, binary or not.
+    for name in ["license_plate.png", "notice_board.json", "LICENSE.png"] {
+        let files = [(name, "{}")];
+        assert!(
+            license_notice_warning("MIT", &bundle(&files)).is_some(),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -693,4 +716,16 @@ fn only_a_permissive_licence_in_the_expression_warns() {
         )],
     );
     assert_eq!(license_notice_warning("MIT OR Apache-2.0", &apache), None);
+    // The MIT text opens its warranty like zlib's does, but it is not zlib's notice.
+    let mit = notice_bundle(
+        dir.path(),
+        3,
+        &[(
+            "src/lib.rs",
+            "// Permission is hereby granted, free of charge, to any person obtaining a copy\n\
+             // THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.\n",
+        )],
+    );
+    assert_eq!(license_notice_warning("MIT", &mit), None);
+    assert!(license_notice_warning("zlib", &mit).is_some());
 }
