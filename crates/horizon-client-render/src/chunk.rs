@@ -718,6 +718,11 @@ struct Heights {
     stale: [AtomicU64; 4],
     /// The heights came from a chunk packet rather than the sections.
     packet: bool,
+    /// The dimension minimum Y a packet map's heights are offset from: its clearing-write
+    /// rescan stops there and falls back to it, even where this column's storage pads
+    /// below the dimension (a Nether/End packet map at 0 in a `-64` column), matching
+    /// vanilla, whose chunk minimum Y is the dimension's.
+    dimension_min_y: i32,
     /// Writes to a packet map since its last read, in order (column, y, new state). Only a
     /// write at or above its column's height minus one can move the height, so deeper writes
     /// are not kept; a write clearing the top rescans below itself in the sections then
@@ -741,13 +746,14 @@ impl Heights {
     }
     /// `ChunkAccess.setHeightmap` with the packet's heights: they stand until a write moves
     /// them by `Heightmap.update`.
-    fn install(&mut self, heights: [i16; 256]) {
+    fn install(&mut self, heights: [i16; 256], dimension_min_y: i32) {
         self.heights = OnceLock::new();
         let _ = self.heights.set(Box::new(heights.map(AtomicI16::new)));
         for stale in &mut self.stale {
             *stale.get_mut() = 0;
         }
         self.packet = true;
+        self.dimension_min_y = dimension_min_y;
         self.pending_mut().clear();
     }
     fn pending_mut(&mut self) -> &mut Vec<(u16, i32, u32)> {
@@ -761,6 +767,7 @@ impl Clone for Heights {
     fn clone(&self) -> Self {
         let mut copy = Self {
             packet: self.packet,
+            dimension_min_y: self.dimension_min_y,
             ..Self::default()
         };
         // A reader can refresh a height and then clear its stale bit while we clone. Copy the
@@ -1216,17 +1223,20 @@ impl Chunk {
     /// `LevelChunk.replaceWithPacketData`'s heightmaps (`ChunkAccess.setHeightmap`): the
     /// packet's `WORLD_SURFACE` and `MOTION_BLOCKING` heights (absolute Ys, `z << 4 | x`)
     /// replace this column's maps, standing until a `set` moves them by `Heightmap.update`.
-    /// A map the packet did not send keeps deriving from the sections.
+    /// `dimension_min_y` is the dimension's minimum Y (the packet heights' offset, not
+    /// this column's storage minimum, which may pad below it). A map the packet did not
+    /// send keeps deriving from the sections.
     pub fn install_packet_heightmaps(
         &mut self,
         surface: Option<[i16; 256]>,
         motion_blocking: Option<[i16; 256]>,
+        dimension_min_y: i32,
     ) {
         if let Some(heights) = surface {
-            self.surface.install(heights);
+            self.surface.install(heights, dimension_min_y);
         }
         if let Some(heights) = motion_blocking {
-            self.motion_blocking.install(heights);
+            self.motion_blocking.install(heights, dimension_min_y);
         }
     }
     /// `getHeight(Heightmap.Types.WORLD_SURFACE, x, z)` (`x`, `z` within the
@@ -1290,7 +1300,7 @@ impl Chunk {
         }
         let mut height = i32::from(heights[i].load(Ordering::Relaxed));
         for (_, y, state) in mine {
-            height = self.packet_height_update(i, height, y, state, counts);
+            height = self.packet_height_update(i, height, y, state, counts, map.dimension_min_y);
         }
         heights[i].store(height as i16, Ordering::Relaxed);
         map.stale[word].fetch_and(!bit, Ordering::Release);
@@ -1307,6 +1317,7 @@ impl Chunk {
         y: i32,
         state: u32,
         counts: &impl Fn(u32) -> bool,
+        floor: i32,
     ) -> i32 {
         if y <= height - 2 {
             return height;
@@ -1315,16 +1326,24 @@ impl Chunk {
             return if y >= height { y + 1 } else { height };
         }
         if y == height - 1 {
-            return self.column_height_below(i, y, counts);
+            return self.column_height_below(i, y, counts, floor);
         }
         height
     }
     /// [`Self::prime`] for column `i` alone.
     fn column_height(&self, i: usize, counts: impl Fn(u32) -> bool) -> i16 {
-        self.column_height_below(i, self.max_y(), &counts) as i16
+        self.column_height_below(i, self.max_y(), &counts, self.min_y) as i16
     }
-    /// One above the highest counting block in column `i` below `below`, or the minimum Y.
-    fn column_height_below(&self, i: usize, below: i32, counts: &impl Fn(u32) -> bool) -> i32 {
+    /// One above the highest counting block in column `i` at or above `floor` and below
+    /// `below`, or `floor` itself: a derived map's floor is this column's minimum Y, a
+    /// packet map's its dimension's (see [`Heights::dimension_min_y`]).
+    fn column_height_below(
+        &self,
+        i: usize,
+        below: i32,
+        counts: &impl Fn(u32) -> bool,
+        floor: i32,
+    ) -> i32 {
         for (s, section) in self.sections.iter().enumerate().rev() {
             let base = self.min_y + s as i32 * 16;
             if base >= below {
@@ -1333,15 +1352,16 @@ impl Chunk {
             if section.blocks.uniform().is_some_and(|v| !counts(v)) {
                 continue;
             }
+            let lo = (floor - base).max(0);
             let top = (below - 1 - base).min(15);
-            if let Some(dy) = (0..=top)
+            if let Some(dy) = (lo..=top)
                 .rev()
                 .find(|&dy| counts(section.blocks.get((dy as usize) << 8 | i)))
             {
                 return base + dy + 1;
             }
         }
-        self.min_y
+        floor
     }
     /// `Heightmap.primeHeightmaps`: each section from the top, skipping
     /// those of one state that doesn't count, until every column is found.
@@ -1790,7 +1810,7 @@ mod tests {
         let mut chunk = Chunk::empty(0, 0);
         // The sections' own surface at (3, 3) is 11, far from the packet's 50 / 40 below.
         chunk.set(3, 10, 3, 1);
-        chunk.install_packet_heightmaps(Some([50; 256]), Some([40; 256]));
+        chunk.install_packet_heightmaps(Some([50; 256]), Some([40; 256]), MIN_Y);
         assert_eq!(chunk.world_surface(3, 3, |v| v == 0), 50);
         assert_eq!(chunk.motion_blocking(3, 3, |v| v != 0), 40);
         assert_eq!(chunk.world_surface(0, 0, |v| v == 0), 50);
@@ -1815,6 +1835,23 @@ mod tests {
         chunk.set(3, 70, 3, 0);
         assert_eq!(chunk.world_surface(3, 3, |v| v == 0), 31);
         assert_eq!(chunk.motion_blocking(3, 3, |v| v != 0), 31);
+    }
+    /// A Nether/End packet map (dimension minimum Y 0) on a column whose storage pads
+    /// down to -64: clearing the block at Y 0 drops the height back to the dimension
+    /// minimum, not to a padded block below it or the storage minimum.
+    #[test]
+    fn packet_heightmaps_stop_at_the_dimension_minimum() {
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.set(3, -10, 3, 1);
+        chunk.install_packet_heightmaps(Some([0; 256]), Some([0; 256]), 0);
+        assert_eq!(chunk.world_surface(3, 3, |v| v == 0), 0);
+        assert_eq!(chunk.motion_blocking(3, 3, |v| v != 0), 0);
+        chunk.set(3, 0, 3, 1);
+        assert_eq!(chunk.world_surface(3, 3, |v| v == 0), 1);
+        assert_eq!(chunk.motion_blocking(3, 3, |v| v != 0), 1);
+        chunk.set(3, 0, 3, 0);
+        assert_eq!(chunk.world_surface(3, 3, |v| v == 0), 0);
+        assert_eq!(chunk.motion_blocking(3, 3, |v| v != 0), 0);
     }
     /// Chunk snapshots can be cloned while helper threads refresh a stale height. No snapshot
     /// may retain the old height with its stale bit cleared, for either map.

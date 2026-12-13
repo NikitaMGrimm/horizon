@@ -620,6 +620,7 @@ impl ChunkFormat {
         chunk.install_packet_heightmaps(
             self.packet_heightmap(&p.chunk.heightmaps, 1),
             self.packet_heightmap(&p.chunk.heightmaps, 4),
+            self.min_y,
         );
         chunk.lit = true;
         chunk.light_loaded = true;
