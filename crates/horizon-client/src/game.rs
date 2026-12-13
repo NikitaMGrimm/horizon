@@ -5089,13 +5089,13 @@ impl Game<'_> {
                     self.tick_armor_stands_if(|a| late_stands.contains(&a.join) && a.join < born)
                 })?;
                 if !moved.is_empty() {
-                    // `positionRider` for the late stands' riders: the mobs'
-                    // seating ran before these stands travelled, so a rider
-                    // would sit where its stand stood last tick. Seating
-                    // only (not `sync_riders`, whose bookkeeping the mobs
-                    // already did): a stand that moved seats its passengers
-                    // now, as a passenger ticking after its vehicle does.
-                    self.position_riders();
+                    // `positionRider` for the late stands' passengers: the
+                    // mobs' seating ran before these stands travelled, so a
+                    // rider would sit where its stand stood last tick. Only
+                    // the moved stands' passengers are re-seated (their
+                    // chains included) — a second full seating pass would
+                    // re-run the boat seats, which are not idempotent.
+                    self.position_stand_riders(&moved);
                 }
             }
             // Dead, despawned or gone into a hive.

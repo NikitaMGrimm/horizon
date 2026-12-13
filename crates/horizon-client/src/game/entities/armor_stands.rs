@@ -4529,4 +4529,49 @@ mod stand_shulker_join_order_tests {
             "the rider sits on the stand's head after its late move, not a tick behind"
         );
     }
+
+    /// Regression: re-seating a late stand's passengers must not re-run the
+    /// boat seats. `seat_boat_mobs` turns a boat rider's head by the boat's
+    /// rotation delta on every call, so a second full seating pass in the
+    /// same tick would apply that delta twice to a rider whose boat turned.
+    #[test]
+    #[ignore = "daily"]
+    fn reseating_a_moved_stand_leaves_a_turning_boats_rider_head_alone() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.player = Some(
+            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
+        );
+        game.block_ticks
+            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
+            .unwrap();
+        assert!(game.run_command("forceload add 0 0"));
+        assert!(game.run_command("summon minecraft:oak_boat 2.5 200.0 2.5"));
+        assert!(game.run_command("summon minecraft:cow 2.5 201.0 2.5"));
+        assert!(game.run_command("summon minecraft:armor_stand 8.5 200.0 8.5"));
+        assert_eq!(game.boats.len(), 1);
+        let boat_id = game.boats[0].id;
+        let stand_id = game.armor_stands[0].id;
+        let cow = game
+            .mobs
+            .iter()
+            .position(|m| m.species() == horizon_client::mobs::Species::Cow)
+            .expect("the cow");
+        game.mobs[cow].extra.mount = Some(boat_id);
+        game.mobs[cow].head_yaw = 0.0;
+        let boat_i = game.boats.locate(game.boats[0].join).expect("the boat");
+        game.boats.update(boat_i, |b| b.delta_rotation = 7.0);
+        // The tick's seating: the boat turned 7 degrees under its rider.
+        game.position_riders();
+        assert_eq!(game.mobs[cow].head_yaw, 7.0, "the delta applied once");
+        // A stand elsewhere moved in the late pass: its passengers alone are
+        // re-seated, so the boat rider's head is not turned again.
+        game.position_stand_riders(&[stand_id]);
+        assert_eq!(
+            game.mobs[cow].head_yaw, 7.0,
+            "the late stand's re-seat must not re-apply the boat's delta"
+        );
+    }
 }
