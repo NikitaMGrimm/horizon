@@ -38,7 +38,16 @@ once per loop iteration next to winit's events.
   move vector directly (a half-tilted stick walks slowly, like Bedrock),
   instead of being rounded to WASD. The forward/back/left/right flags other
   code reads (sprint start, boats, minecarts, the server's input packet) are
-  set when the stick passes a threshold. On a server (not this game's own
+  the keys of the one of 8 headings the stick is nearest, from 0.3 of its tilt
+  (`gamepad::eight_direction_keys`), so a light diagonal holds both keys. Once
+  held they keep a margin, 0.05 of the tilt and 3 degrees past a sector's
+  edge, so a thumb resting on an edge doesn't flicker a key (two rising edges
+  of forward would be vanilla's double-tap sprint). In single player sprint
+  reads the stick's forward key, so the stick hard left with a little forward
+  strafes rather than sprinting sideways; on a server it reads the stick's and
+  the keyboard's keys together, as the server does. A context change (a screen,
+  a lost focus) lets the keys go. A mod's `ControllerMove` vector sets its keys
+  by each axis past 0.3. On a server (not this game's own
   server thread) the stick moves as those keys do, in 8 directions at full
   speed, as the server only hears the keys: an anticheat predicting from them
   pulls back a player moving at the stick's own angle and speed.
@@ -828,7 +837,7 @@ shared, so gilrs keeps reading the same pad), the HID API on Windows.
   `SDL_HINT_JOYSTICK_ENHANCED_REPORTS`: "break Windows DirectInput for other
   applications"), so there a pad on Bluetooth gets no output unless
   `HORIZON_DUALSENSE_BT=1`. Doing it for everyone means reading the pad's
-  input ourselves over HID, as SDL does (a later MR). A pad on both cables is
+  input ourselves over HID, as SDL does (a later PR). A pad on both cables is
   written over USB.
 - **Writer thread.** Writes block (a Bluetooth write can take milliseconds),
   so a thread owns the pad: the game hands it the state to show and timed
@@ -1238,10 +1247,10 @@ real pad, which is how to check a change without the game.
   works out of the box.
 - Text entry uses Steam's keyboard (Steam + X).
 
-## MR plan
+## PR plan
 
 The first round (input layer, menus, glyphs and options, rumble) shipped in
-MRs #120, #129, #145 and #149. The second round, each shippable alone:
+PRs #120, #129, #145 and #149. The second round, each shippable alone:
 
 1. **Focus navigation** (this section above): focus targets and vanilla's
    arrow-key step, vanilla's focus highlight, the on-screen keyboard.
@@ -1253,5 +1262,5 @@ MRs #120, #129, #145 and #149. The second round, each shippable alone:
 4. **Launcher**: the same focus navigation in the gpui launcher.
 
 Each is tested with unit tests (focus steps, prompt contexts, report bytes),
-the injected pad and vscreen screenshots; each MR says what still needs a
+the injected pad and vscreen screenshots; each PR says what still needs a
 real controller.

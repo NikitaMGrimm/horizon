@@ -7,9 +7,9 @@ Create a project, edit its JSON files, then build and run it.
 
 ```sh
 # A prebuilt binary for Linux x86_64/aarch64, macOS x86_64/arm64 or Windows x86_64:
-cargo binstall --git https://gitlab.com/horizon-rust/horizon cargo-horizon-mod
+cargo binstall --git https://github.com/horizon-rust/horizon cargo-horizon-mod
 # Or build it from source, without cargo-binstall:
-cargo install --git https://gitlab.com/horizon-rust/horizon cargo-horizon-mod
+cargo install --git https://github.com/horizon-rust/horizon cargo-horizon-mod
 cargo horizon-mod new my-mod        # a content mod: manifest, one block with its model, loot and recipe
 cd my-mod
 cargo horizon-mod run               # build my-mod.hmod, then start the game with it turned on
@@ -122,6 +122,10 @@ Use `cargo horizon-mod build --wasm` to build a Rust mod as `mod.wasm`. A wasm p
 requires a matching `[wasm]` declaration. Loading refuses an undeclared or missing module, a module
 over 64 MiB, invalid WebAssembly or shared-group structure, or bytes that do not match the declared SHA-512.
 
+Each launch shares one full package validation across code admission, content
+selection and the installed-mod list. Explicit installs and resource reloads
+read the current packages again; the startup result is not a disk cache.
+
 ### Java jars as external assets
 
 From a content or native mod's project folder:
@@ -151,6 +155,17 @@ file in it is refused. A jar that takes no `data/` is client-only: servers and h
 ([Taking part of a jar](../reference/manifest.md#original-java-jar-layers)). Listing a jar already listed with
 another `take` is an error; edit its entry instead.
 
+A file Modrinth does not carry (a CurseForge jar) is named by the address it is downloaded from:
+
+```sh
+cargo horizon-mod use-jar /path/to/original-mod.jar --url https://edge.forgecdn.net/files/1/2/original-mod-1.0.jar
+```
+
+The address must be `https`, with no port and no user info, and the bytes still have to hash to the `sha512`, so
+where a file comes from never decides what is loaded. The launcher fetches such a file when its cache lacks it,
+after asking the player, from that address and no other host; a jar with no `url` is looked up on Modrinth by its
+SHA-512. The game itself never downloads.
+
 Jar bytes stay outside the mod project and `.hmod`: `cargo horizon-mod use-jar` stages the verified jar into
 `<game home>/jars/<sha512>.jar` (`$HORIZON_HOME/jars` when set), and `cargo horizon-mod run` copies staged jars into
 any custom `--home` passed to the game. Its `assets/` and `data/` are passive pack layers below the Horizon mod's own
@@ -162,7 +177,7 @@ A jar reference supplies assets and data, not the original Java behavior: port t
 
 A content mod has capability `registries` and carries `assets/` and `data/` in the `.hmod`. It adds blocks and items
 by declaring them in `data/<id>/horizon/block/*.json` and `data/<id>/horizon/item/*.json`, each copying a vanilla
-template ([modpacks.md](https://gitlab.com/horizon-rust/horizon/-/blob/main/docs/modpacks.md#registries-02-data-driven-blocks-items-and-mob-effects)), and creative tabs, mob
+template ([modpacks.md](https://github.com/horizon-rust/horizon/blob/main/docs/modpacks.md#registries-02-data-driven-blocks-items-and-mob-effects)), and creative tabs, mob
 effects, entity types and menu types (each below) in `creative_tab/`, `mob_effect/`, `entity_type/` and `menu/` beside
 them. `fluid/` gives a fluid a client look (`sprite`, an atlas sprite id, and `tint`, `0xAARRGGBB`, both optional), as
 NeoForge's `IClientFluidTypeExtensions`; the fluid needs no block, and a recipe page draws its well from it. Its `world`
@@ -576,12 +591,12 @@ to an item's class, such as a bow's draw or a shield's block, belongs to vanilla
 { "template": "minecraft:fishing_rod", "components": { "minecraft:max_damage": 128 } }
 ```
 
-Native mods can register component types before content loads. A content item
-can set a registered type with a JSON value, such as `"sample:charge": {"charge": 42}`.
+Code mods register component types through the `component_types` hook before content loads.
+A content item can set a registered type with a JSON value, such as `"sample:charge": {"charge": 42}`.
 JSON values become NBT values. Values must fit the network NBT limits and
 round-trip through saved NBT; negative zero is not supported. A key such as
 `"!sample:charge": {}` removes the template's default. Unknown types fail when Horizon builds the content root;
-`cargo horizon-mod check` cannot check native registrations.
+`cargo horizon-mod check` cannot validate types supplied by code at runtime.
 
 `crafting_remainder` names what the item leaves in the crafting grid when a
 recipe uses it, as a milk bucket leaves a bucket (vanilla's
@@ -730,6 +745,18 @@ only for attributes the template has; one it lacks stops the content root's buil
 { "template": "minecraft:zombie", "attributes": { "minecraft:max_health": 40.0, "minecraft:movement_speed": 0.3 } }
 ```
 
+A living type can declare its own box, `width` and `height` in blocks, as NeoForge's
+`EntityType.Builder.sized(width, height)` does. They come together, each finite and above 0, or the content root's
+build stops naming the file and the field. Its eyes are then vanilla's default for that box, `0.85 * height`. Left out,
+the type keeps its template's box and eyes. The box is what it collides, is hit and fits through gaps with; its model
+is still its template's, drawn at the template's size. A rider sits at the top of the declared box, vanilla's default
+seat for it, unless `passenger_attachments` places the seats; where the type itself rides, it sits as its template
+does:
+
+```json
+{ "template": "minecraft:zombie", "width": 0.6, "height": 1.8 }
+```
+
 A living type can set `sounds.ambient`, `sounds.hurt`, `sounds.death` and `sounds.step`:
 
 ```json
@@ -753,6 +780,14 @@ with the entity and sound slot in the error. These four slots cover ordinary amb
 hurt, death and footstep playback; additional events such as trading interactions or
 projectile attacks keep their existing sounds. Native and wasm packages use this same
 content definition and resource table.
+
+A native mod gives a living type rules of its own each tick, as a Java mod overrides `Entity.tick`: attach an
+[entity part](../concepts/parts/entity-parts-and-mob-goals.md) to the type and implement `general_entity_tick`. It
+runs once per tick for each mob of the type that ticked, right after its template's own tick and before its
+`entity_tick_post`, with a `ServerHost` to write with; a mob whose `entity_tick_pre` a mod canceled, or that its own
+tick removed, hears none. A part attached to a vanilla type (`minecraft:wandering_trader`) hears no such tick. Each
+call hands the mob list back to the game for the part, as a per-entity Pre or Post does, so a type with many mobs
+pays for that on each of them.
 
 A code mod can also register an attribute type of its own with `Registrar::declare_attribute(path, default,
 min, max, syncable, sentiment, tooltip)` (vanilla's `RangedAttribute` in the attribute registry). Only both-side
@@ -876,8 +911,8 @@ container's faces and `inputs`, so leave result slots out of `inputs`. The data 
 mod's own screen (`screen`); without one it closes again. Clients join a server only with the same mods' menu
 types, as with its blocks, and a client that isn't Horizon's is never sent one: the block opens nothing for it. Its
 clicks run on the server's vanilla menu engine (`menu::Kind::Mod`), shift-clicks routed as `ChestMenu`'s, and a native
-mod can decide what a slot takes in code with `menu_slot_rules` ([hook notes](https://gitlab.com/horizon-rust/horizon/-/blob/main/crates/horizon-mod-vocab/src/hooks/menu_slot_rules.rs))
-and how far away the menu stays open with `menu_still_valid` ([hook notes](https://gitlab.com/horizon-rust/horizon/-/blob/main/crates/horizon-mod-vocab/src/hooks/menu_still_valid.rs)).
+mod can decide what a slot takes in code with `menu_slot_rules` ([hook notes](https://github.com/horizon-rust/horizon/blob/main/crates/horizon-mod-vocab/src/hooks/menu_slot_rules.rs))
+and how far away the menu stays open with `menu_still_valid` ([hook notes](https://github.com/horizon-rust/horizon/blob/main/crates/horizon-mod-vocab/src/hooks/menu_still_valid.rs)).
 The declaration specifies per-slot rules through `results`; clicks are handled by the server.
 
 ##### Lending ingredients and linking containers
@@ -950,7 +985,7 @@ The namespace collision fence applies. `minecraft`, `c` and
 the other's): the game keeps the first in load order and leaves the other's content out, with "mods A and B both use
 the namespace N; turn one of them off" in the log. Paths use vanilla's resource characters, at most 65,536 files, 16
 MiB each and 512 MiB in all. A mod whose content is refused is left out, with the reason in the log. The game reads
-this content into its block and item tables (`horizon_client::mod_content`, [modpacks.md](https://gitlab.com/horizon-rust/horizon/-/blob/main/docs/modpacks.md)). A tag entry
+this content into its block and item tables (`horizon_client::mod_content`, [modpacks.md](https://github.com/horizon-rust/horizon/blob/main/docs/modpacks.md)). A tag entry
 naming an id nobody registers (a block a port left out, another mod's item) is dropped, so the rest of the tag
 loads; vanilla would drop the whole tag.
 
@@ -1104,7 +1139,7 @@ file and attribute. A client plays these from the biome data the server sends. I
 three ambient sound fields together make the one `ambient_sounds` value, and a value out of range refuses the mods at
 startup.
 
-**When they apply.** Modifiers are applied while the world's worldgen data is loaded, before any chunk is generated: the content build writes the modified biomes into the content root, and when a world opens, `horizon_client::vanillagen::biome_modifiers_over_packs` applies them again over the world's data packs (`shared_data_with` for the generator, `packed_biomes` for the game's biome table), so a pack that replaces a vanilla biome keeps the mods' changes and a pack's own biome a tag selects gets them. Modifiers a mod declares in code (`Registrar::declare_biome_modifier`) register before any world opens and are read at the same moment. The generator's data is loaded once per bundle and set of packs and shared by the world's dimensions, so a modifier never applies halfway through a world. The dedicated server is the same game run headless (`horizon-client --dedicated`, [server.md](https://gitlab.com/horizon-rust/horizon/-/blob/main/docs/server.md)), so it takes this path too; `horizon-server` only supervises it.
+**When they apply.** Modifiers are applied while the world's worldgen data is loaded, before any chunk is generated: the content build writes the modified biomes into the content root, and when a world opens, `horizon_client::vanillagen::biome_modifiers_over_packs` applies them again over the world's data packs (`shared_data_with` for the generator, `packed_biomes` for the game's biome table), so a pack that replaces a vanilla biome keeps the mods' changes and a pack's own biome a tag selects gets them. Modifiers a mod declares in code (`Registrar::declare_biome_modifier`) register before any world opens and are read at the same moment. The generator's data is loaded once per bundle and set of packs and shared by the world's dimensions, so a modifier never applies halfway through a world. The dedicated server is the same game run headless (`horizon-client --dedicated`, [server.md](https://github.com/horizon-rust/horizon/blob/main/docs/server.md)), so it takes this path too; `horizon-server` only supervises it.
 
 A biome holder set can also use Horizon's own `horizon:climate` type, alone or nested in those boolean sets; it is not
 a NeoForge format. It filters each biome's base `temperature` and `downfall` (the names in

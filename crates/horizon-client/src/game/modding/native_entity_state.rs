@@ -780,6 +780,7 @@ mod tests {
 
             game.spawn_item(
                 ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
                     item: "minecraft:stone".into(),
                     count: 1,
                     damage: 0,
@@ -832,6 +833,7 @@ mod tests {
 
             game.spawn_item(
                 ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
                     item: "minecraft:stone".into(),
                     count: 1,
                     damage: 0,
@@ -932,6 +934,7 @@ mod tests {
             // The other kinds the level carries through portals.
             game.spawn_item(
                 ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
                     item: "minecraft:stone".into(),
                     count: 1,
                     damage: 0,
@@ -1249,7 +1252,7 @@ mod tests {
             remote.entity_id = 7;
             remote.profile = 42;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-            game.spawn_entity(15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
             // A handle this client really shows, so the refusal is the client
             // side's and not a fabricated id that never resolved.
             let entity = game.entity(15).unwrap();
@@ -1271,6 +1274,7 @@ mod tests {
         with_game(|game| {
             game.spawn_item(
                 ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
                     item: "minecraft:stone".into(),
                     count: 1,
                     damage: 0,
@@ -1423,7 +1427,7 @@ mod tests {
             assert_eq!(local.fluid_heights(host), Some(Vec::new()));
             assert_eq!(local.eye_fluid(host), Some(None));
 
-            game.spawn_entity(15, "minecraft:zombie", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(15, 15, "minecraft:zombie", [2.0, 0.0, 0.0], [0.0; 3]);
             let zombie = game.entity(15).unwrap();
             // No water or lava in the world: these answers must come from the last
             // client fluid update, without a fresh world query or a server body.
@@ -1468,7 +1472,7 @@ mod tests {
                 assert_eq!(zombie.fluid_heights(host), Some(expected));
                 assert_eq!(zombie.eye_fluid(host), Some(eye.map(str::to_owned)));
             }
-            game.spawn_entity(16, "minecraft:armor_stand", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(16, 16, "minecraft:armor_stand", [2.0, 0.0, 0.0], [0.0; 3]);
             let stand = game.entity(16).unwrap();
             let host = &*game as &dyn mod_api::ClientHost;
             assert_eq!(stand.fluid_heights(host), None);
@@ -1600,7 +1604,8 @@ mod fuse_tests {
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;
         }
-        let mut game = crate::game::native_machines::tests::server_game();
+        let mut resources = None;
+        let mut game = crate::game::native_machines::tests::server_game(&mut resources);
         let zombie_kind = game
             .res
             .mob_types()

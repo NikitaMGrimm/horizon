@@ -342,7 +342,7 @@ impl Game<'_> {
             spectator,
             gliding,
         };
-        Some(climbing::on_climbable(&mut world, &self.motion.climbing).unwrap_or(false))
+        Some(climbing::on_climbable(&mut world, self.world_climbing()).unwrap_or(false))
     }
     /// `Player.onClimbable` at the current player's feet (never while flying).
     pub(super) fn player_on_climbable(&self) -> bool {
@@ -374,7 +374,7 @@ impl Game<'_> {
             spectator: false,
             gliding: mob.extra.fall_flying,
         };
-        climbing::on_climbable(&mut world, &self.motion.climbing).unwrap_or(false)
+        climbing::on_climbable(&mut world, self.world_climbing()).unwrap_or(false)
     }
 
     /// Whether the entity is a baby (`LivingEntity.isBaby`): a mob answers
@@ -709,7 +709,7 @@ pub(in crate::game) mod tests {
         g.loaded = true;
         g.loading = false;
         g.load_timeout = 0;
-        g.dimension = game.dim.id().to_owned();
+        g.dimension = game.dim.id().into();
         // The test client's initial column has already arrived, so the
         // real tracker can pair the other guest and publish dirty flags.
         g.sent_chunks.insert((0, 0));
@@ -1170,7 +1170,7 @@ pub(in crate::game) mod tests {
             bed(game, "minecraft:red_bed", [5, 64, 5]);
             let motion = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
             let mut fake = Guest::connectionless(14, 14, "fake14".into(), 14, [0.0; 3], motion);
-            fake.dimension = game.dim.id().to_owned();
+            fake.dimension = game.dim.id().into();
             game.lan.as_mut().unwrap().hub.guests.push(fake);
             let fake = game.living(game.entity(14).unwrap()).unwrap();
             for conn in [12, 13, 14] {
