@@ -369,7 +369,7 @@ impl Launcher {
                 horizon_launcher::developer_install::instance_status(tag, backend::is_prepared(tag))
             });
         // A soft dark scrim keeps the line readable over the brightest sky (a low sun, snow).
-        ui::text(15., FontWeight::NORMAL, ink::STRONG)
+        ui::tabular(ui::text(15., FontWeight::NORMAL, ink::STRONG))
             .mt(px(10.))
             .ml(px(-10.))
             .px(px(10.))
@@ -474,7 +474,7 @@ impl Launcher {
                 }
                 (_, true, _) => Some((
                     tr("Preparing").into(),
-                    horizon_launcher::mojang::progress().map(|(d, n)| d as f32 / n.max(1) as f32),
+                    home::download_progress().map(|(d, n)| d as f32 / n.max(1) as f32),
                 )),
                 (_, _, true) => Some((
                     self.play_step
@@ -647,7 +647,7 @@ impl Launcher {
                         .bg(accent),
                 )
                 .child(
-                    div()
+                    ui::tabular(div())
                         .relative()
                         .flex()
                         .flex_1()
@@ -727,7 +727,7 @@ impl Launcher {
                 } else {
                     (ready, owner)
                 };
-                let press = play_press(ready, owner, false);
+                let press = play_press(ready, owner, self.pending_build_import.is_some());
                 let build_first =
                     needs_build && update.is_none() && matches!(press, PlayPress::Play);
                 let (label, icon) = match &update {
@@ -870,7 +870,7 @@ impl Launcher {
         let more = keyboard(more, &t);
         let mut wrap = div().relative().child(group.child(more));
         if open {
-            let locked = any_game_active || !busy_none;
+            let locked = any_game_active || !busy_none || self.pending_build_import.is_some();
             let mut items: Vec<(&'static str, SharedString, String, bool, PlayItem)> = Vec::new();
             if !tag.is_empty() {
                 let version = backend::game_version(tag);

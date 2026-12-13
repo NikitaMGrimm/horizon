@@ -151,6 +151,12 @@ struct Watchdog {
     next_nanos: AtomicU64,
     tick_nanos: AtomicU64,
     running: AtomicBool,
+    /// The tick loop's last snapshot of the random tick rate and the level
+    /// stats (`ServerWatchdog.run`'s "Performance stats"), taken before the
+    /// tick it is about to run: the watchdog thread cannot ask a stuck
+    /// server thread for them. Seeded with the vanilla default rate until
+    /// the first snapshot lands.
+    stats: Mutex<(String, String)>,
 }
 
 /// Stop monitoring on every exit from the tick loop, including an error or panic.
@@ -176,6 +182,7 @@ impl Watchdog {
             next_nanos: AtomicU64::new(0),
             tick_nanos: AtomicU64::new(50_000_000),
             running: AtomicBool::new(true),
+            stats: Mutex::new(("3".to_owned(), String::new())),
         });
         let shared = watchdog.clone();
         std::thread::Builder::new()
@@ -183,6 +190,11 @@ impl Watchdog {
             .spawn(move || shared.run(max))
             .ok()?;
         Some(watchdog)
+    }
+    /// The tick loop's fresh watchdog snapshot: the random tick rate and the
+    /// level stats, as `ServerWatchdog.run` reads them from the server.
+    fn set_stats(&self, random_tick_rate: String, level_stats: String) {
+        *self.stats.lock().unwrap_or_else(|e| e.into_inner()) = (random_tick_rate, level_stats);
     }
     /// The tick loop is about to run the tick due at `next`.
     fn tick_due(&self, next: Instant, tick: Duration) {
@@ -220,11 +232,17 @@ impl Watchdog {
                 let message = format!(
                     "ServerWatchdog detected that a single server tick took {took} seconds (should be max {should})"
                 );
+                // The snapshot's random_tick_speed and level stats, taken by
+                // the tick loop before it hung.
+                let (random_tick_rate, level_stats) =
+                    self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 match horizon_client::crash::report_watchdog(
                     std::path::Path::new("."),
                     "server",
                     message,
                     stack,
+                    random_tick_rate,
+                    level_stats,
                 ) {
                     Some(path) => log_from(
                         "Server Watchdog",
@@ -246,6 +264,144 @@ impl Watchdog {
             let wait = (next + max).saturating_sub(now).max(1_000_000);
             std::thread::sleep(Duration::from_nanos(wait));
         }
+    }
+}
+
+/// `ServerLevel.getTypeCount`: the five commonest types by count, `id:count`
+/// joined by commas (vanilla's order for equal counts is its hash map's; the
+/// id breaks ties here so a report reads the same from one run to the next).
+fn watchdog_type_counts(counts: &[(String, u32)]) -> String {
+    let mut sorted: Vec<&(String, u32)> = counts.iter().filter(|(_, n)| *n > 0).collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    sorted
+        .iter()
+        .take(5)
+        .map(|(id, n)| format!("{id}:{n}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// One level's watchdog stats line (`ServerLevel.getWatchdogStats`), on
+/// Horizon's counters: vanilla's first entity field and its chunk-source
+/// `E:` are the entity manager's internal counts, which Horizon does not
+/// keep, so the entity total stands in for them. Vanilla counts a level's
+/// players inside that same entity total and type list, so the placed
+/// player count joins the registry counts as `minecraft:player`.
+fn watchdog_level_line(
+    dimension: &str,
+    players: usize,
+    entities: &[(String, u32)],
+    block_entities: &[(String, u32)],
+    block_ticks: usize,
+    fluid_ticks: usize,
+    chunks: u32,
+) -> String {
+    let mut all_entities: Vec<(String, u32)> = entities.to_vec();
+    if players > 0 {
+        all_entities.push(("minecraft:player".to_owned(), players as u32));
+    }
+    let entities_total: u32 = all_entities.iter().map(|(_, n)| *n).sum();
+    let block_entities_total: u32 = block_entities.iter().map(|(_, n)| *n).sum();
+    format!(
+        "{dimension}: players: {players}, entities: {entities_total} [{}], \
+         block_entities: {block_entities_total} [{}], block_ticks: {block_ticks}, \
+         fluid_ticks: {fluid_ticks}, chunk_source: Chunks[S] W: {chunks} E: {entities_total}",
+        watchdog_type_counts(&all_entities),
+        watchdog_type_counts(block_entities),
+    )
+}
+
+impl Game<'_> {
+    /// `ServerWatchdog.run`'s "Performance stats" snapshot: the random tick
+    /// rate (`GameRules.RANDOM_TICK_SPEED`) and every level's stats
+    /// (`MinecraftServer.getAllLevels`, each `dimension: getWatchdogStats`),
+    /// joined by `",\n"` as vanilla joins them.
+    pub(super) fn watchdog_stats(&self) -> (String, String) {
+        let random_tick_rate = self
+            .ui
+            .rules
+            .int_at(horizon_client::gamerules::vanilla::RANDOM_TICK_SPEED)
+            .to_string();
+        let mut ticks: std::collections::HashMap<String, (usize, usize)> =
+            std::collections::HashMap::new();
+        ticks.insert(
+            self.dim.id().to_owned(),
+            (
+                self.block_ticks.blocks.count(),
+                self.block_ticks.fluids.count(),
+            ),
+        );
+        for (dim, blocks, fluids) in self.levels.parked_tick_counts() {
+            ticks.insert(dim.id().to_owned(), (blocks, fluids));
+        }
+        let mut players: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        if let Some(host) = &self.lan {
+            for guest in &host.hub.guests {
+                // Only a placed online guest is one of the level's players
+                // (`Guest::placed_in`, `ServerLevel.players`): a mod's fake
+                // player or an unplaced guest is not counted.
+                if guest.placed_in(&guest.dimension) {
+                    *players.entry(guest.dimension.to_string()).or_default() += 1;
+                }
+            }
+        }
+        let level_stats = self
+            .level_counts()
+            .iter()
+            .map(|level| {
+                let (block_ticks, fluid_ticks) =
+                    ticks.get(&level.dimension).copied().unwrap_or_default();
+                watchdog_level_line(
+                    &level.dimension,
+                    players.get(&level.dimension).copied().unwrap_or_default(),
+                    &level.entities,
+                    &level.block_entities,
+                    block_ticks,
+                    fluid_ticks,
+                    level.chunks,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",\n");
+        (random_tick_rate, level_stats)
+    }
+}
+
+#[cfg(test)]
+mod watchdog_stats_tests {
+    use super::watchdog_level_line;
+
+    /// `ServerLevel.getWatchdogStats`' template with the five commonest
+    /// types (`getTypeCount`): counts descending, ties by id.
+    #[test]
+    fn a_level_stats_line_matches_the_vanilla_template() {
+        let line = watchdog_level_line(
+            "minecraft:overworld",
+            2,
+            &[
+                ("minecraft:pig".into(), 2),
+                ("minecraft:cow".into(), 5),
+                ("minecraft:sheep".into(), 5),
+                ("minecraft:zombie".into(), 1),
+                ("minecraft:chicken".into(), 3),
+                ("minecraft:bat".into(), 4),
+                ("minecraft:slime".into(), 9),
+            ],
+            &[("minecraft:chest".into(), 7)],
+            3,
+            4,
+            9,
+        );
+        // The 2 players join the entity total (29 + 2) as vanilla counts
+        // them inside it, but fall below the five commonest types.
+        assert_eq!(
+            line,
+            "minecraft:overworld: players: 2, entities: 31 \
+             [minecraft:slime:9,minecraft:cow:5,minecraft:sheep:5,minecraft:bat:4,minecraft:chicken:3], \
+             block_entities: 7 [minecraft:chest:7], block_ticks: 3, \
+             fluid_ticks: 4, chunk_source: Chunks[S] W: 9 E: 31"
+        );
     }
 }
 
@@ -364,6 +520,55 @@ pub(super) fn request_restart(supervised: bool, stop: &mut bool) -> Text {
     Text::translate("horizon.commands.restart.restarting", &[])
 }
 
+/// `DedicatedServer.convertOldUsers`: each of OldUsersConverter's conversions
+/// in vanilla's order (user bans, IP bans, ops, whitelist, the world's old
+/// player files), each tried up to three times with `waitForRetry`'s five
+/// seconds between tries. True when any of them ended converted (one with
+/// nothing to convert counts), as vanilla's `||` of the five.
+fn convert_old_users(props: &ServerProperties, world_dir: &Path) -> bool {
+    use horizon_server_files::old_users;
+    let online = props.online_mode;
+    let retried = |what: &str, convert: &mut dyn FnMut() -> bool| {
+        for tries in 0..3 {
+            if tries > 0 {
+                log(
+                    "WARN",
+                    &format!(
+                        "Encountered a problem while converting the {what}, retrying in a few seconds"
+                    ),
+                );
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            if convert() {
+                return true;
+            }
+        }
+        false
+    };
+    let users = retried("user banlist", &mut || {
+        old_users::convert_user_banlist(online)
+    });
+    let ips = retried("ip banlist", &mut || {
+        old_users::convert_ip_banlist_in(Path::new("."))
+    });
+    let ops = retried("op list", &mut || {
+        old_users::convert_ops_list(online, props.op_permission_level)
+    });
+    let white = retried("whitelist", &mut || old_users::convert_white_list(online));
+    let players = retried("player save files", &mut || {
+        let mut resolved = Vec::new();
+        let converted = old_users::convert_players_in(world_dir, online, &mut resolved);
+        // The callback's `nameToIdCache().add` for each profile found.
+        if let Some(cache) = USER_CACHE.lock().unwrap().as_mut() {
+            for user in resolved {
+                cache.add(user);
+            }
+        }
+        converted
+    });
+    users || ips || ops || white || players
+}
+
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
 /// usercache.json (Services.nameToIdCache): used by the server thread only.
 static USER_CACHE: Mutex<Option<UserCache>> = Mutex::new(None);
@@ -376,6 +581,29 @@ pub(super) fn player_joined(id: u128, name: &str) {
             name: name.to_owned(),
         });
     }
+}
+
+/// `Services.create` for an integrated server: its `nameToIdCache` is the
+/// `usercache.json` of the game directory the client was created with, and
+/// the integrated server's joins fill it as a dedicated server's do.
+pub(super) fn install_user_cache(cache: UserCache) {
+    *USER_CACHE.lock().unwrap() = Some(cache);
+}
+
+/// `Services.create`'s load for an integrated server: the game directory's
+/// `usercache.json`, with the warnings Main logs.
+pub(super) fn load_integrated_user_cache(dir: &std::path::Path) {
+    let (cache, warnings) = UserCache::load(dir.join("usercache.json"));
+    for warning in warnings {
+        log_from("main", "WARN", &warning);
+    }
+    install_user_cache(cache);
+}
+
+/// The integrated server stopped: its cache goes with it, so the next
+/// world's load (or a dedicated one's) is the only one speaking.
+pub(super) fn clear_user_cache() {
+    *USER_CACHE.lock().unwrap() = None;
 }
 
 /// A player in the user cache by id, on a dedicated server.
@@ -1119,14 +1347,26 @@ impl Lists {
             events::record(&kind, &e.user.name, e.user.id, serde_json::json!({}));
         });
         l.bans.watch(|change| {
+            let added = matches!(change, Change::Added(_));
             let (kind, e) = listed("bans", change);
             events::record(&kind, &e.user.name, e.user.id, ban_fields(&e));
+            crate::game::native_ban_changes::queue(
+                mod_api::BanListKind::Players,
+                added,
+                crate::game::native_server_bans::player_record(&e),
+            );
         });
         l.ip_bans.watch(|change| {
+            let added = matches!(change, Change::Added(_));
             let (kind, e) = listed("ip_bans", change);
             let mut fields = ban_fields(&e);
             fields["ip"] = e.user.clone().into();
             events::record_server(&kind, fields);
+            crate::game::native_ban_changes::queue(
+                mod_api::BanListKind::Ips,
+                added,
+                crate::game::native_server_bans::ip_record(&e),
+            );
         });
         // DedicatedPlayerList's constructor order and its LOGGER.warn lines.
         let warn = |what: &str, r: std::result::Result<(), String>| {
@@ -1416,6 +1656,68 @@ struct ServerState {
     force_game_mode: bool,
 }
 
+/// The dedicated server's emergency save: `MinecraftServer.runServer`'s
+/// finally, reached from the panic hook instead of the tick loop's own stop.
+///
+/// A panic on a worker thread ends the process (`crash::install`), and a
+/// process that ends does not save. The hook (`run_dedicated`) therefore asks
+/// the tick loop to stop вЂ” `stop_now` reads [`Self::stop`] вЂ” and waits, bounded,
+/// for the ordinary teardown to save players and worlds
+/// (`stop_dedicated` в†’ `finish_server_save`), as single player's server does
+/// (`world/integrated.rs`).
+#[derive(Default)]
+pub(super) struct EmergencyStop {
+    /// The server thread, known once `run_dedicated` starts.
+    server: OnceLock<std::thread::ThreadId>,
+    /// The crashing thread asked the tick loop to stop. Shared with the
+    /// streaming waits so a worker panic interrupts them before teardown.
+    stop: Arc<AtomicBool>,
+    /// The run ended, its last save included: what the hook waits for.
+    finished: AtomicBool,
+}
+
+impl EmergencyStop {
+    fn stop_requested(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Run on the crashing worker, inside the panic hook: ask the server to
+    /// stop and wait for its teardown, at most `timeout`. Returns whether the
+    /// run finished; false when the wait timed out.
+    fn request_and_wait(&self, timeout: Duration) -> bool {
+        // A panic on the server thread itself unwinds through the tick loop's
+        // own handler, which saves (`server_lifecycle`); waiting here would
+        // wait for this very thread.
+        if self.server.get() == Some(&std::thread::current().id())
+            || self.finished.load(Ordering::Acquire)
+        {
+            return true;
+        }
+        log::warn!("Horizon: saving the world before the crash");
+        self.stop.store(true, Ordering::Relaxed);
+        let started = Instant::now();
+        while !self.finished.load(Ordering::Acquire) {
+            let Some(left) = timeout.checked_sub(started.elapsed()) else {
+                log::warn!(
+                    "Horizon: the world did not save within {} s",
+                    timeout.as_secs()
+                );
+                return false;
+            };
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
+        true
+    }
+}
+
+/// Marks the run finished however it ends, so a waiting hook never outlives it.
+struct Finished(Arc<EmergencyStop>);
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.0.finished.store(true, Ordering::Release);
+    }
+}
+
 /// `BanIpCommands.banIp`'s `commands.banip.info`: the count of affected players and
 /// `EntitySelector.joinNames` of them (their `Player.getDisplayName`, a gray ", " between
 /// them). None when no one is affected, as vanilla sends no line then.
@@ -1502,7 +1804,45 @@ impl Game<'_> {
     /// DedicatedServer.initServer and MinecraftServer.runServer.
     // The epoch starts at world open; failures before that send no lifecycle event.
     pub(super) fn run_dedicated(&mut self) -> Result<()> {
-        self.run_server_lifecycle(true, Self::run_dedicated_inner)
+        // A worker's panic ends the process from the panic hook (`crash::install`):
+        // this server has to save before that, as single player's does
+        // (`world/integrated.rs`). Registered before any worker starts; the hook
+        // asks the tick loop to stop and waits for the teardown's own save.
+        let emergency = Arc::new(EmergencyStop::default());
+        _ = emergency.server.set(std::thread::current().id());
+        self.emergency_save = Some(emergency.clone());
+        let registered = horizon_client::crash::on_emergency_save({
+            let emergency = emergency.clone();
+            move || {
+                emergency.request_and_wait(Duration::from_secs(30));
+            }
+        });
+        let finished = Finished(emergency.clone());
+        let result = self.run_server_lifecycle(true, Self::run_dedicated_inner);
+        // Everything the stop saves has been saved: the crashing worker may go.
+        drop(finished);
+        self.emergency_save = None;
+        drop(registered);
+        result
+    }
+
+    /// Whether a panic on another thread asked this server to stop and save
+    /// (`EmergencyStop`): the startup waits end and the ordinary teardown saves.
+    pub(super) fn stopped_by_a_crash(&self) -> bool {
+        self.emergency_save
+            .as_ref()
+            .is_some_and(|emergency| emergency.stop_requested())
+    }
+
+    /// Hand the emergency signal to a level's streaming once the server makes
+    /// it (the world's at open, each other dimension's as it opens): the
+    /// streaming that `run_dedicated_inner` registers first is the placeholder
+    /// the world replaces, and a forced load or a save waiting on a panicked
+    /// worker must see the stop.
+    pub(super) fn share_emergency(&self, streaming: &horizon_client::streaming::Streaming) {
+        if let Some(emergency) = &self.emergency_save {
+            streaming.register_emergency(emergency.stop.clone());
+        }
     }
 
     fn run_dedicated_inner(&mut self, startup_began: &mut bool) -> Result<()> {
@@ -1513,6 +1853,9 @@ impl Game<'_> {
             .then(super::integrated::take_server_core)
             .flatten();
         self.join_world_rest()?;
+        // The emergency signal reaches each level's streaming as the server
+        // makes it (`share_emergency`), so its waits exit promptly on a
+        // worker panic, before the teardown reaches abort_generation.
         let Setup {
             props,
             universe,
@@ -1532,6 +1875,9 @@ impl Game<'_> {
         // Main's WorldLoader: a new world's dimensions come from
         // server.properties before the server starts.
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
+        // Main.main's `validateAndCreateAccess`, before anything reads or writes the world: a
+        // world holding a symbolic link is refused, so no write goes through one.
+        horizon_client::title::world_management::validate_world_folder(&world_dir)?;
         let new_world = !world_dir.join("level.dat").exists();
         if new_world {
             self.write_world_gen(&world_dir, &props, bonus_chest)?;
@@ -1636,22 +1982,27 @@ impl Game<'_> {
                 "To change this, set \"online-mode\" to \"true\" in the server.properties file.",
             );
         }
-        // DedicatedServer.initServer's OldUsersConverter.convertOldUsers, in
-        // its order: user ban list, IP ban list, op list, whitelist. A failure
-        // leaves the old file for the next start, as vanilla's retries do
-        // (Horizon tries once).
-        use horizon_server_files::old_users;
-        if !old_users::convert_user_banlist(props.online_mode) {
-            log("WARN", "Could not convert banned-players.txt");
+        // DedicatedServer.initServer: convertOldUsers, then the name cache saved
+        // when it says so, then areOldUserlistsRemoved, which stops the start.
+        if convert_old_users(&props, &world_dir)
+            && let Some(cache) = USER_CACHE.lock().unwrap().as_ref()
+        {
+            cache.save();
         }
-        if !old_users::convert_ip_banlist() {
-            log("WARN", "Could not convert banned-ips.txt");
-        }
-        if !old_users::convert_ops_list(props.online_mode, props.op_permission_level) {
-            log("WARN", "Could not convert ops.txt");
-        }
-        if !old_users::convert_white_list(props.online_mode) {
-            log("WARN", "Could not convert white-list.txt");
+        let left = horizon_server_files::old_users::old_userlists_left_in(Path::new("."));
+        if !left.is_empty() {
+            log(
+                "WARN",
+                "**** FAILED TO START THE SERVER AFTER ACCOUNT CONVERSION!",
+            );
+            log(
+                "WARN",
+                "** please remove the following files and restart the server:",
+            );
+            for name in left {
+                log("WARN", &format!("* {name}"));
+            }
+            return Ok(());
         }
         let mut lists = Lists::load();
         lists.use_whitelist = props.white_list;
@@ -1698,7 +2049,7 @@ impl Game<'_> {
         self.finish_open_world(prepared)?;
         // Main.main's `access.saveDataTag`: the packs loaded, so their selection is the world's.
         if let Some(safe_mode) = safe_mode {
-            safe_mode.keep(self.fns.enabled());
+            safe_mode.keep(self);
         }
         // Two mods take over one vanilla root and no `command-override` line picks one.
         let conflicts = self.native_commands.conflicts();
@@ -1783,6 +2134,11 @@ impl Game<'_> {
                  turn on Velocity forwarding (forwarding.secret, docs/velocity-forwarding.md) or turn [transfer] off"
                 .into());
         }
+        // What the server keeps of the far terrain it samples (read before any is).
+        horizon_client::lod_net::configure(horizon_client::lod_net::Caches::from_properties(
+            props.raw.get(horizon_client::lod_net::MEMORY_PROPERTY),
+            props.raw.get(horizon_client::lod_net::DISK_PROPERTY),
+        ));
         let accept_older_clients = props
             .raw
             .get(horizon_client::lan::ACCEPT_OLDER_CLIENTS)
@@ -2041,8 +2397,13 @@ impl Game<'_> {
         self.fns.permission = Some(props.function_permission_level.clamp(0, 4) as u8);
         let watchdog = Watchdog::start(props.max_tick_time);
         let _stop_watchdog = StopWatchdog(watchdog.clone());
-        let mut braked = Instant::now();
         let mut overload_warned: Option<Instant> = None;
+        // When the watchdog last took its performance-stats snapshot from
+        // this loop; the watchdog thread cannot reach a stuck tick for it.
+        // The snapshot walks every entity and block entity, so it refreshes
+        // every 30 s (the first at once): the watchdog only fires after
+        // `max-tick-time` (60 s by default), so a fresher one buys nothing.
+        let mut watchdog_stats_at: Option<Instant> = None;
         // `/stop`, or a stop signal (the shutdown hook's `halt`): either way the players and levels are
         // saved below, after the wait `[transfer]` may make (transfer.rs).
         while !self.stop_now(&state) {
@@ -2052,6 +2413,11 @@ impl Game<'_> {
             // (`server_prelude` with `server_console`, `server_after`; `tick_other` is the rest).
             let stretch = horizon_client::server_perf::spans::Stretch::start();
             if let Some(watchdog) = &watchdog {
+                if watchdog_stats_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+                    let (random_tick_rate, level_stats) = self.watchdog_stats();
+                    watchdog.set_stats(random_tick_rate, level_stats);
+                    watchdog_stats_at = Some(Instant::now());
+                }
                 watchdog.tick_due(next, self.clock.tick_duration());
             }
             // The console's lines and the control socket run in the tick too
@@ -2180,15 +2546,6 @@ impl Game<'_> {
                 || self.wire_bytes(),
             );
             self.poll_server_memory_snapshot(&mut state);
-            // The far ring's brake, once a second on the average tick.
-            if braked.elapsed() >= Duration::from_secs(1)
-                && let Some(host) = self.lan.as_mut()
-                && let Some(far) = host.hub.far.as_mut()
-            {
-                braked = Instant::now();
-                let mspt = self.clock.average_nanos() as f64 / 1e6;
-                far.brake(mspt, host.hub.config.view_distance);
-            }
             state.ticked(Instant::now());
             // MinecraftServer.runServer: a server more than a second's ticks
             // behind skips them and says so, at most every 15 seconds.
@@ -2223,6 +2580,10 @@ impl Game<'_> {
         if self.is_dedicated_server() {
             if self.level.spawn.is_none() {
                 let [x, y, z] = loop {
+                    if self.stopped_by_a_crash() {
+                        return Err("a worker panicked while the world was loading".into());
+                    }
+                    self.update_world();
                     if let Some(pos) = self.find_world_spawn()? {
                         break pos;
                     }
@@ -2522,7 +2883,7 @@ impl Game<'_> {
     }
 
     /// `ServerCommandEvent` / `RemoteServerCommandEvent`: the mods hear a console or RCON line
-    /// (the slash dropped) before it is read; false when one canceled it.
+    /// (as `console_command` reads it: one leading slash already dropped) before it is read; false when one canceled it.
     fn console_line_allowed(&mut self, line: &str) -> bool {
         let mut canceled = false;
         self.native_console_command(mod_api::__private::ConsoleCommandCall {
@@ -2562,6 +2923,14 @@ impl Game<'_> {
             match self.as_console_in_overworld(|g| g.state_digest_sync(&rest)) {
                 Ok(()) => log("INFO", "digest-sync done"),
                 Err(e) => log("WARN", &format!("digest-sync: {e}")),
+            }
+            return;
+        }
+        #[cfg(feature = "state-digest")]
+        if command == "rng-tape-load" {
+            match self.as_console_in_overworld(|g| g.state_digest_tape_load()) {
+                Ok(()) => log("INFO", "rng-tape done"),
+                Err(e) => log("WARN", &format!("rng-tape: {e}")),
             }
             return;
         }
@@ -3003,21 +3372,12 @@ impl Game<'_> {
         log("INFO", "Stopping server");
         self.native_players_leaving();
         log("INFO", "Saving players");
-        // PlayerList.removeAll: each player leaves (the leave stat) and is saved, their file
-        // with the vehicle they alone ride, then their records. A crash's too: the world is
-        // saved next, and no player after it, so what a player takes along is in exactly one
-        // of the two. A player the crash interrupted is unplaced and keeps their last file.
-        self.award_leave_game_to_all();
-        self.save_leaving_guests();
-        if let Some(h) = self.lan.as_mut() {
-            let conns: Vec<u32> = h.hub.guests.iter().map(|g| g.conn).collect();
-            for conn in conns {
-                h.hub.kick(
-                    conn,
-                    translatable("multiplayer.disconnect.server_shutdown", &[]),
-                );
-            }
-        }
+        // PlayerList.removeAll and the shutdown kick, shared with the integrated stop: each
+        // player leaves (the leave stat) and is saved, their file with the vehicle they alone
+        // ride, then their records. A crash's too: the world is saved next, and no player
+        // after it, so what a player takes along is in exactly one of the two. A player the
+        // crash interrupted is unplaced and keeps their last file.
+        self.remove_all_players(false);
         self.lan_recorder_stop();
         std::thread::sleep(Duration::from_millis(100));
         log("INFO", "Saving worlds");
@@ -3178,18 +3538,15 @@ impl Game<'_> {
             // `IntegratedServer.stopServer`'s steps; `save_guest` skips the guest unplaced above.
             return self.stop_integrated(true);
         }
-        self.native_lifecycle.begin_close();
-        // The players leave and are saved before the world, as in `stop_dedicated`.
-        self.native_players_leaving();
-        self.award_leave_game_to_all();
-        self.save_leaving_guests();
-        log("INFO", "Saving worlds");
-        self.save_game()?;
-        self.log_saved_levels();
-        self.native_lifecycle_world_closed();
-        self.friends_lan_closed();
-        self.lan_disconnect(false);
-        Err(format!("the server thread panicked: {message}").into())
+        // A dedicated crash's stop is `stop_dedicated`'s: the players leave and are
+        // saved before the world, the recorder stops, `finish_server_save` saves,
+        // flushes, closes the sharing and releases the session lock, and the ledger
+        // stays unmarked (crashed). Its save error, if any, stands; otherwise the
+        // crash is the error, as before.
+        match self.stop_dedicated(true) {
+            Ok(()) => Err(format!("the server thread panicked: {message}").into()),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -3406,6 +3763,53 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
+    /// An emergency save waits for the server's run to save and give up on the
+    /// timeout; on the server thread itself it returns at once, as the tick
+    /// loop's own handler saves there. Mirrors `world/integrated.rs`'s
+    /// `emergency_save_waits_for_finished_and_times_out`.
+    #[test]
+    fn an_emergency_save_waits_for_the_run_and_gives_up_at_the_timeout() {
+        use super::{EmergencyStop, Finished};
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        // A run that saves when it is asked to: the guard marks it finished as
+        // the server's teardown does on its way out.
+        let emergency = std::sync::Arc::new(EmergencyStop::default());
+        let server = {
+            let emergency = emergency.clone();
+            std::thread::spawn(move || {
+                let _finished = Finished(emergency.clone());
+                while !emergency.stop.load(Ordering::Relaxed) {
+                    std::thread::yield_now();
+                }
+            })
+        };
+        let id = server.thread().id();
+        emergency.server.set(id).unwrap();
+        assert!(emergency.request_and_wait(Duration::from_secs(2)));
+        assert!(emergency.finished.load(Ordering::Acquire));
+        assert!(emergency.stop.load(Ordering::Relaxed));
+        server.join().unwrap();
+        // A run that already ended needs nothing, and asks for no stop.
+        let over = EmergencyStop::default();
+        over.finished.store(true, Ordering::Release);
+        assert!(over.request_and_wait(Duration::ZERO));
+        assert!(!over.stop.load(Ordering::Relaxed));
+        // A run that does not finish in time: bounded, and the stop is still asked.
+        let stuck = EmergencyStop::default();
+        stuck.server.set(id).unwrap();
+        let started = Instant::now();
+        assert!(!stuck.request_and_wait(Duration::from_millis(20)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(stuck.stop.load(Ordering::Relaxed));
+        // On the server thread's own panic the tick loop saves: no wait, no stop.
+        let own = EmergencyStop::default();
+        own.server.set(std::thread::current().id()).unwrap();
+        assert!(own.request_and_wait(Duration::ZERO));
+        assert!(!own.stop.load(Ordering::Relaxed));
+    }
+
     /// Run a failed upgrade after the supervisor's last startup poll and exercise the real drop
     /// path while management fetches its final event.
     #[test]
@@ -3442,10 +3846,10 @@ mod tests {
             &world.join("level.dat"),
             horizon_core::nbt::Tag::compound([(
                 "Data",
-                horizon_core::nbt::Tag::compound([(
-                    "DataVersion",
-                    horizon_core::nbt::Tag::Int(4899),
-                )]),
+                horizon_core::nbt::Tag::compound([
+                    ("version", horizon_core::nbt::Tag::Int(19133)),
+                    ("DataVersion", horizon_core::nbt::Tag::Int(4899)),
+                ]),
             )]),
         )
         .unwrap();
@@ -4448,7 +4852,10 @@ mod force_upgrade_tests {
             &dir.join("level.dat"),
             Tag::compound([(
                 "Data",
-                Tag::compound([("DataVersion", Tag::Int(horizon_world::DATA_VERSION))]),
+                Tag::compound([
+                    ("version", Tag::Int(19133)),
+                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ]),
             )]),
         )
         .unwrap();

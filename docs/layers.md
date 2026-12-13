@@ -79,7 +79,7 @@ Vanilla Minecraft: Java Edition 26.3, and nothing else.
 
 ### Portable crates
 
-`horizon-core`, `horizon-world`, `horizon-protocol`, `horizon-items`, `horizon-command`, `horizon-client-core`
+`horizon-core`, `horizon-simd`, `horizon-world`, `horizon-protocol`, `horizon-items`, `horizon-command`, `horizon-client-core`
 and `horizon-assets` hold vanilla's rules and data with no desktop in them. `horizon-threads` and
 `horizon-guest-stack` provide the desktop-free execution plumbing: worker scheduling, sampling and stack
 reservations, and `horizon-java-properties` reads and writes Java-properties files with the standard library alone. These portable crates have no window, GPU, sound, gamepad or clipboard library, no HTTP client,
@@ -99,8 +99,9 @@ public API that mods, desktop-class ports and the Horizon layer build on.
 - **Belongs:** the mod API and mod formats, the native mod host, the shader API and pack formats beyond vanilla
   (OptiFine, Polytone, `shaders/`), HDR, controllers, splitscreen, replay recording and playback, the HUD widget
   framework, UI pages and the settings system, agent control (`horizon-ctl`, MCP), the dedicated server's anticheat and chat
-  filter, native chunk encoding (`horizon-chunk-codec`), modpack porting, the opt-in native chunk store
-  (`horizon-chunk-store`), the design tokens of non-vanilla screens.
+  filter, native chunk encoding (`horizon-chunk-codec`), the opt-in native chunk store (`horizon-chunk-store`),
+  and its SaveDir backend (`horizon-chunk-native`),
+  modpack porting, the design tokens of non-vanilla screens.
 - **Exposes what vanilla already uses.** FOV changes, potion effects, the player's state, screens, rendering
   hooks and so on become public API with stable types (arismoko/horizon#1608's patterns). Then a mod, a port or a
   Horizon feature builds on them instead of editing or copying engine code.
@@ -596,6 +597,8 @@ gives every crate its layer. It fails when:
 - a pull request adds an entry to `allowed` or `optional` for a crate that already had a layer (a crate newly split
   out of another may carry the old crate's exceptions, and an `allowed` entry may move to `optional`);
 - shipped code depends on a tool;
+- two crates listed together in `independent` depend on each other in either direction (e.g. `horizon-gameplay` and
+  `horizon-client-gameplay`);
 - a `portable.pending` crate depends on anything beyond its entry, or a pull request adds to an entry.
 
 Each failure names the section of this page that applies. An `allowed` or `optional` entry that has no dependency
@@ -626,7 +629,9 @@ fails when:
   the catalog and its own new hook-notes sections; existing guest dispatch must match after accounting for the new
   hook and generated helper numbering. A new host call may add its own guest forwarder: a wasm guest links a call
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
-  after one it brings in, as long as they keep their order. Every other forwarder stays as it was.
+  after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
+  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms; an existing
+  handler's stay as they were. Every other forwarder stays as it was.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 
