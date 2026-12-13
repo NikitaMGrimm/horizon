@@ -51,13 +51,14 @@ GUIDE = "https://github.com/{repo}/blob/main/docs/release-flow.md#stale-pull-req
 
 # A review counts as a comment: a reply in a review thread is a review of its own.
 ACTIVITY = """timelineItems(itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REOPENED_EVENT,
-    READY_FOR_REVIEW_EVENT, PULL_REQUEST_REVIEW], last: 30) {
+    READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, PULL_REQUEST_REVIEW], last: 30) {
     nodes {
       __typename
       ... on PullRequestCommit { commit { committedDate } }
       ... on HeadRefForcePushedEvent { createdAt actor { login } }
       ... on ReopenedEvent { createdAt actor { login } }
       ... on ReadyForReviewEvent { createdAt actor { login } }
+      ... on ConvertToDraftEvent { createdAt actor { login } }
       ... on PullRequestReview { submittedAt author { login __typename } }
     }
   }"""
@@ -120,8 +121,9 @@ def login_of(node: dict) -> str:
 
 def author_activity(pr: dict) -> datetime:
     """The newest thing the pull request's author did: opened it, pushed a commit, reopened it, marked it ready for
-    review, commented, reviewed, or replied in a review thread. A maintainer's comment or a CI rerun does not reset
-    this clock: otherwise a PR that conflicts after the author has gone quiet is never swept (#19327)."""
+    review, converted it to a draft, commented, reviewed, or replied in a review thread. A maintainer's comment or
+    a CI rerun does not reset this clock: otherwise a PR that conflicts after the author has gone quiet is never
+    swept (#19327)."""
     author = login_of(pr)
     times = [pr["createdAt"], *pushed_at(pr, reruns=False)]
     for thread in pr["reviewThreads"]["nodes"]:
@@ -135,7 +137,8 @@ def author_activity(pr: dict) -> datetime:
         elif kind == "PullRequestCommit":
             times.append((item.get("commit") or {}).get("committedDate"))
         elif (((item.get("actor") or {}).get("login")) or "").lower() == author:
-            # Reopened, ready for review, force-pushed: a maintainer doing it does not reset the author's clock.
+            # Reopened, ready for review, converted to a draft, force-pushed: a maintainer doing it does not
+            # reset the author's clock.
             times.append(item.get("createdAt"))
     times += [c["createdAt"] for c in pr["comments"]["nodes"]
               if not is_bot(c) and login_of(c) == author]

@@ -172,6 +172,18 @@ class DraftTests(unittest.TestCase):
                                                 "actor": {"login": actor}})
             self.assertEqual(decide(p), outcome)
 
+    def test_converting_to_a_draft_resets_only_an_authors_clock(self):
+        # An author who converts a long-waiting ready pull request to a draft to rework it has just acted;
+        # without the event in `ACTIVITY` the next sweep would mark it stale at once. The query is a
+        # machine-consumed contract, so pin it here: the synthetic timeline alone would pass either way.
+        self.assertIn("CONVERT_TO_DRAFT_EVENT", sp.ACTIVITY)
+        self.assertIn("ConvertToDraftEvent", sp.ACTIVITY)
+        for actor, outcome in (("author", "skip"), ("maintainer", "warn")):
+            p = pr(draft=True, idle=10)
+            p["timelineItems"]["nodes"].append({"__typename": "ConvertToDraftEvent", "createdAt": ago(1),
+                                                "actor": {"login": actor}})
+            self.assertEqual(decide(p), outcome)
+
     def test_draft_exclusions_still_apply(self):
         for p in (pr(draft=True, base="feature"), pr(draft=True, queue=True), pr(draft=True, labels=["keep-open"]),
                   pr(draft=True, labels=["proposal"]), pr(draft=True, labels=["tracker"]),
