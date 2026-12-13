@@ -2553,17 +2553,25 @@ fn a_loaded_lecterns_page_saves_clamped() {
     let (pos, entity) = decode_block_entity(&source).expect("lectern");
     let full = full_block_entity_data(pos, &entity, "minecraft:lectern", Some(&source), None, None);
     assert_eq!(number(full.get("Page")), Some(1));
-    // The plain encode clamps the same way, for a page set outside the book.
+    // A loaded pageless book counts 0 pages, so `loadAdditional`'s clamp loads
+    // page -1 and the save writes -1; a freshly placed pageless book starts at
+    // page 0 (`setBook`) and saves 0. The encode writes the field as it stands.
+    let pageless = r#"{id:"minecraft:lectern",x:1,y:64,z:2,Page:3,Book:{id:"minecraft:writable_book",count:1}}"#;
+    assert_eq!(saved_page(pageless, None), Some(-1));
+    let source = horizon_core::nbt::parse_snbt(pageless).unwrap().0;
+    let (pos, entity) = decode_block_entity(&source).expect("lectern");
+    let encoded = block_entity_encode::encode(pos, &entity, "minecraft:lectern");
+    assert_eq!(number(encoded.get("Page")), Some(-1));
     let crate::containers::BlockEntity::Lectern(mut l) = entity else {
         panic!("not a lectern");
     };
-    l.page = 7;
+    l.page = 0;
     let encoded = block_entity_encode::encode(
         pos,
         &crate::containers::BlockEntity::Lectern(l),
         "minecraft:lectern",
     );
-    assert_eq!(number(encoded.get("Page")), Some(1));
+    assert_eq!(number(encoded.get("Page")), Some(0));
 }
 /// `BeaconBlockEntity.loadAdditional` never reads `Levels`: a load-faithful
 /// save before the first tick writes 0, not the stored levels, and once the
