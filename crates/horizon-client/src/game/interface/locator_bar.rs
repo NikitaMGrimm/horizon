@@ -101,7 +101,7 @@ impl Game<'_> {
             ));
         }
         if let Some(r) = &self.remote {
-            let entity = r.player_entity(id).or_else(|| r.tracked_entity(id))?;
+            let entity = r.player_entity(id).or_else(|| r.entity_id_by_uuid(id))?;
             if let Some(m) = self.mobs.iter().find(|m| m.id == entity) {
                 return Some(at(v(m.position), v(m.previous), m.eye_height()));
             }

@@ -290,7 +290,7 @@ mod tests {
             game.inventory[0] = Some(weapon);
             game.spawn_entity(
                 25,
-                u128::from(25),
+                25,
                 "minecraft:pig",
                 [9.449999988079071, eye_height - 0.45, 0.0],
                 [0.0; 3],

@@ -2528,7 +2528,7 @@ impl Remote {
     }
     /// The entity id of a tracked entity, by the UUID its spawn carried
     /// (`Level.getEntity(UUID)` for any entity, not only players).
-    pub(super) fn tracked_entity(&self, uuid: u128) -> Option<u32> {
+    pub(super) fn entity_id_by_uuid(&self, uuid: u128) -> Option<u32> {
         self.entities
             .iter()
             .find(|(_, t)| t.uuid == uuid)

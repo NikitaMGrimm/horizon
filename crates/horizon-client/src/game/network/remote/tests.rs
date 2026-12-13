@@ -4281,9 +4281,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
     game.connect_local(client, "SeatTest").unwrap();
     game.remote.as_mut().unwrap().entity_id = 7;
     game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-    game.spawn_entity(40, u128::from(40), "minecraft:player", [2.0, 64.0, 3.0], [0.0; 3]);
-    game.spawn_entity(41, u128::from(41), "minecraft:player", [0.0, 64.0, 0.0], [0.0; 3]);
-    game.spawn_entity(42, u128::from(42), "minecraft:area_effect_cloud", [0.0; 3], [0.0; 3]);
+    game.spawn_entity(40, 40, "minecraft:player", [2.0, 64.0, 3.0], [0.0; 3]);
+    game.spawn_entity(41, 41, "minecraft:player", [0.0, 64.0, 0.0], [0.0; 3]);
+    game.spawn_entity(42, 42, "minecraft:area_effect_cloud", [0.0; 3], [0.0; 3]);
     let set = |g: &mut Game<'_>, vehicle, passengers: Vec<i32>| {
         g.handle_packet(C::SetPassengers(play::SetPassengers {
             vehicle,
@@ -5887,7 +5887,7 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(client, "mannequin-client").unwrap();
         game.remote.as_mut().unwrap().entity_id = 42;
-        game.spawn_entity(66, u128::from(66), "minecraft:mannequin", [0.5, 64.0, 0.5], [0.0; 3]);
+        game.spawn_entity(66, 66, "minecraft:mannequin", [0.5, 64.0, 0.5], [0.0; 3]);
 
         data(
             game,
