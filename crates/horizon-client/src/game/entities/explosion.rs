@@ -2933,6 +2933,19 @@ mod tests {
             finite_velocity_add(Vec3::new(f64::MAX, 2.0, 3.0), Vec3::new(f64::MAX, 0.25, -0.5)),
             None
         );
+        // An already non-finite current velocity stays as it is: no finite
+        // push sums back to a finite velocity.
+        for current in [
+            Vec3::new(f64::NAN, 2.0, 3.0),
+            Vec3::new(1.0, f64::INFINITY, 3.0),
+            Vec3::new(1.0, 2.0, f64::NEG_INFINITY),
+        ] {
+            assert_eq!(
+                finite_velocity_add(current, good),
+                None,
+                "current {current:?}"
+            );
+        }
 
         let mut test_level = horizon_client::health::TestLevel::new(0);
         let items = horizon_client::items::Items::for_tests(Default::default());
@@ -2954,6 +2967,9 @@ mod tests {
                 Vec3::new(f64::MAX, 2.0, 3.0),
                 Vec3::new(f64::MAX, 0.25, -0.5),
             ),
+            // Already non-finite: the push changes nothing.
+            (Vec3::new(f64::NAN, 2.0, 3.0), good),
+            (Vec3::new(1.0, f64::INFINITY, 3.0), good),
         ] {
             let mut m = mob(velocity);
             let health = m.health;
@@ -2972,6 +2988,21 @@ mod tests {
         m.push_from_explosion(good);
         assert_eq!(m.velocity, Vec3::new(1.5, 2.25, 2.5));
         assert!(m.needs_sync);
+
+        // A projectile's own override rejects the same pushes whole, and
+        // applies a finite one.
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+        let mut p = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
+        p.velocity = start;
+        p.push_from_explosion(Vec3::new(0.5, f64::INFINITY, -0.5));
+        assert_eq!(p.velocity, start, "projectile push rejected whole");
+        assert!(!p.needs_sync);
+        p.push_from_explosion(Vec3::new(f64::NAN, 0.25, -0.5));
+        assert_eq!(p.velocity, start, "projectile push rejected whole");
+        assert!(!p.needs_sync);
+        p.push_from_explosion(good);
+        assert_eq!(p.velocity, Vec3::new(1.5, 2.25, 2.5));
+        assert!(p.needs_sync);
     }
 
     #[test]

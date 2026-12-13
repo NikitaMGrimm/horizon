@@ -61,7 +61,7 @@ pub(super) enum ThunderHit {
 /// component (finite + finite overflowing to infinity included), is
 /// rejected whole and the existing velocity stands. `None` for a rejected
 /// push, so callers apply (and report) only a push that was accepted.
-pub(super) fn finite_velocity_add(current: Vec3, push: Vec3) -> Option<Vec3> {
+pub(in crate::game) fn finite_velocity_add(current: Vec3, push: Vec3) -> Option<Vec3> {
     if !push.is_finite() {
         return None;
     }
