@@ -6,6 +6,7 @@ use super::{Game, Hit, InteractTarget};
 use horizon_assets::{
     bake::bake_model, item_model::OwnerState, model::CuboidModel, resolve::ModelLibrary,
 };
+use horizon_client::gfx::native_entity::EntityKind;
 use horizon_client::{entities::ItemFrame, items::ItemStack, mesher::Vertex};
 use horizon_core::{
     geometry::{Aabb, Vec3},
@@ -395,7 +396,7 @@ impl Game<'_> {
         // added; ItemStack.useOn then counts the use.
         let ctx = self.player_context(None);
         self.post_game_event("minecraft:entity_place", center(&frame), ctx);
-        self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
+        self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
         // The unmodelled rest of the loaded data (`data`, `Tags`...) stays with the frame.
         let mut raw = configured;
         if let horizon_core::nbt::Tag::Compound(map) = &mut raw {
@@ -417,6 +418,15 @@ impl Game<'_> {
         let reach: f64 = self.entity_reach;
         let mut best: Option<(usize, f64)> = None;
         for (i, f) in self.item_frames.iter().enumerate() {
+            let mut canceled = false;
+            self.native_client_targeting(
+                if f.glow { "glow_item_frame" } else { "item_frame" },
+                f.id as i32,
+                &mut canceled,
+            );
+            if canceled {
+                continue;
+            }
             let (lo, hi) = f.bounds();
             let (mut t0, mut t1) = (0.0f64, reach);
             let mut hit = true;
@@ -502,7 +512,7 @@ impl Game<'_> {
             action = "rotate";
         }
         let p = self.item_frames[i].pos;
-        self.world.modified.insert((p[0] >> 4, p[2] >> 4));
+        self.world.mark_dirty((p[0] >> 4, p[2] >> 4));
         self.frame_output_changed(p);
         // ItemFrame.interact: BLOCK_CHANGE by the player after setItem or
         // setRotation, then the held item is consumed.
@@ -647,7 +657,7 @@ impl Game<'_> {
             self.audio
                 .play(&sound(&f, "remove_item"), Some(at), 1.0, 1.0);
         }
-        self.world.modified.insert((f.pos[0] >> 4, f.pos[2] >> 4));
+        self.world.mark_dirty((f.pos[0] >> 4, f.pos[2] >> 4));
         if by_player
             && let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
         {
@@ -676,6 +686,17 @@ impl Game<'_> {
             self.audio.play(&name, Some(at), 1.0, 1.0);
         }
         self.frame_output_changed(pos);
+    }
+    /// `ItemFrame.readAdditionalSaveData`: `setItem(stack, false)` on a fresh
+    /// load. The caller already clamped the stack to one with
+    /// `ItemFrame::set_item`, the old stack is empty so `removeFramedMap`
+    /// does nothing, and `false` skips the neighbour update — only the add
+    /// sound for a held item remains, after the clamp.
+    pub(in crate::game) fn play_loaded_frame_add_item(&mut self, f: &ItemFrame) {
+        if f.item.is_some() {
+            self.audio
+                .play(&sound(f, "add_item"), Some(center(f)), 1.0, 1.0);
+        }
     }
     /// `ItemFrame.setItem` / `setRotation`: `updateNeighbourForOutputSignal`, so
     /// the comparators reading the frame take its new signal.
@@ -813,7 +834,7 @@ impl Game<'_> {
         // ItemFrame.dropItem(level, causedBy): BLOCK_CHANGE after the drops.
         let ctx = self.who_context(None, None);
         self.post_game_event("minecraft:block_change", center(&f), ctx);
-        self.world.modified.insert((f.pos[0] >> 4, f.pos[2] >> 4));
+        self.world.mark_dirty((f.pos[0] >> 4, f.pos[2] >> 4));
         if f.item.is_some() {
             self.frame_output_changed(f.pos);
         }
@@ -1080,6 +1101,8 @@ impl Game<'_> {
                 let entity_start = out.len();
                 self.mark_entity(entity_start, item.kind);
                 self.mark_motion(entity_start, Self::MOTION_FRAME_ITEM | u64::from(item.id));
+                self.mark_material(entity_start, &stack.item, EntityKind::Item);
+                let posed = self.posed_vertices();
                 let light = horizon_client::block_entity_render::vertex_light(item.light);
                 let mut dynamic_state: Option<horizon_client::item_render::ItemRenderState> = None;
                 let (state, hdr) = if item.owner.is_none()
@@ -1114,6 +1137,7 @@ impl Game<'_> {
                 if item.cull {
                     self.cull_skinned(out, entity_start, skinned);
                 }
+                self.lit_item(entity_start..out.len(), posed);
                 if let Some(owned) = dynamic_state {
                     scratch_layers = owned.layers;
                 }

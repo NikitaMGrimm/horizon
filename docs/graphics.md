@@ -25,7 +25,7 @@ pack supplies the file. The selected mode is saved in `options.txt` and is not c
 
 With VSync off, **Present Mode: Mailbox** uses FIFO on surfaces that do not support Mailbox, so
 the explicit tear-free choice never becomes Immediate. **Auto** still follows vanilla's selection.
-The F3 display shows the mode that the surface actually uses. With Mailbox or Immediate the swapchain keeps 7 images, since only the newest frame is shown: a compositor that scans fullscreen frames out directly (GNOME on Wayland) returns images only at each refresh, and with the 3 images FIFO keeps the frame rate stopped at the refresh rate even with VSync off.
+The F3 display shows the mode that the surface actually uses. On Wayland, with Mailbox or Immediate the swapchain keeps 7 images, since only the newest frame is shown: a compositor that scans fullscreen frames out directly (GNOME on Wayland) returns images only at each refresh, and with the 3 images FIFO keeps the frame rate stopped at the refresh rate even with VSync off. Everywhere else the swapchain keeps 3 images in every mode: the presenter returns them as frames complete, and queueing more ahead only piles submissions on the GPU (on Windows Vulkan an Intel integrated GPU lost its device repeatedly above 100 FPS with 6 ahead in Immediate, #23086).
 
 Each preset is a fixed table (`graphics_preset.rs`), so picking one gives the same settings whatever was set before:
 
@@ -145,7 +145,7 @@ Ordinary Overworld atmospheric fog extends with the selected LOD distance. Fog O
 
 The setting is stored as `lodDistance` in `horizon-graphics.txt`; `0` disables it. Far Detail (Full or Reduced) sets how finely the distant terrain is drawn (Reduced draws about a quarter of the far quads). Existing `renderDistance` in `options.txt` keeps its normal meaning for full chunks.
 
-The block textures' video memory is `textureBudgetMiB` in `horizon-graphics.txt` (no Video Settings row yet): `0`, the default, keeps Horizon's own 256 MiB, which samples a high-resolution resource pack's block textures down (to 128 px); a larger number in MiB (up to 16384) keeps more of it. It applies when resources next load.
+The block textures' video memory is `textureBudgetMiB` in `horizon-graphics.txt` (no Video Settings row yet): `0`, the default, keeps Horizon's own 256 MiB (64 MiB on a machine with at most 4 GiB of RAM, 128 MiB with at most 8 GiB), which samples a high-resolution resource pack's block textures down (to 128 px); a larger number in MiB (up to 16384) keeps more of it. It applies when resources next load.
 
 The LabPBR maps of a shader pack's resource packs have their own budget, `pbrBudgetMiB` in `horizon-graphics.txt` (no Video Settings row yet): `0`, the default, gives each map set a quarter of `textureBudgetMiB`; a number in MiB (up to 16384) sets it directly, so the maps and the colours can be sized apart. It applies when resources next load.
 

@@ -516,7 +516,7 @@ impl Game<'_> {
             ));
         }
         let id = self.next_entity.checked_add(1)?;
-        let entity_id = i32::try_from(id).ok()?;
+        let entity_id = id as i32;
         let motion = PlayerMotion::new(
             self.motion,
             horizon_core::geometry::Vec3::new(0.0, 0.0, 0.0),
@@ -525,7 +525,7 @@ impl Game<'_> {
         let host = self.lan.as_mut()?;
         let conn = host.hub.lan.shared.next_id()?;
         let mut guest = Guest::connectionless(conn, uuid, name.into(), entity_id, [0.0; 3], motion);
-        guest.dimension = level.dimension_id().to_owned();
+        guest.dimension = level.dimension_id().into();
         host.hub.guests.push(guest);
         host.play
             .insert(conn, super::lan_actions::GuestPlay::default());
@@ -1250,14 +1250,14 @@ impl Game<'_> {
             let dim = match self.lan_acting {
                 Some(conn) => {
                     let g = self.command_guest(conn)?;
-                    Dim::from_id(&g.dimension).key()
+                    Dim::from_name(g.dimension).key()
                 }
                 None => self.dim.key(),
             };
             return Some(dim);
         }
         if let Some(guest) = self.online_player_record(player) {
-            return Some(Dim::from_id(&guest.dimension).key());
+            return Some(Dim::from_name(guest.dimension).key());
         }
         if self.serving.is_some()
             && self.player(player.uuid()) == Some(player)
@@ -1689,7 +1689,7 @@ impl Game<'_> {
     /// `ClientInformation` said, false for the player running the server and
     /// for an acting player with no connection. None for a stale or
     /// unavailable player.
-    pub(super) fn player_text_filtering(&self, player: PlayerRef) -> Option<bool> {
+    pub(crate) fn player_text_filtering(&self, player: PlayerRef) -> Option<bool> {
         if let Some(guest) = self.online_player_record(player) {
             return Some(guest.info.text_filtering);
         }
@@ -6743,6 +6743,39 @@ pub(super) mod fake_action_tests {
             );
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn fake_player_creation_continues_past_i32_max() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            super::super::bossbars::audience_tests::add_real_and_fake(game);
+            let level = game.level(game.dim.id()).unwrap();
+            game.next_entity = i32::MAX as u32;
+
+            let expected_id = (i32::MAX as u32) + 1;
+            let player = game
+                .fake_player(level, 3, "past_signed")
+                .expect("fake player creation must succeed past i32::MAX");
+            assert_eq!(player.entity().id(), expected_id);
+            assert_eq!(game.next_entity, expected_id);
+
+            let guest = game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guests
+                .iter()
+                .find(|g| g.uuid == 3)
+                .expect("fake guest must be stored");
+            assert_eq!(guest.entity_id, expected_id as i32);
+            assert_eq!(game.fake_player(level, 3, "past_signed"), Some(player));
+            assert!(game.player_remove_fake(player));
+
+            game.next_entity = u32::MAX;
+            assert_eq!(game.fake_player(level, 4, "overflow"), None);
+        });
+    }
 }
 
 #[cfg(test)]
@@ -6754,7 +6787,7 @@ mod player_rule_tests {
     fn in_this_level(game: &mut Game<'_>) {
         let level = game.dim.id().to_owned();
         game.lan.as_mut().unwrap().hub.guests.update_all(|g| {
-            g.dimension = level.clone();
+            g.dimension = level.as_str().into();
         });
     }
 

@@ -78,6 +78,9 @@ pub struct SavedBody {
     /// (LivingEntity): a wind charge's launch goes on measuring its fall from the
     /// impact point after a rejoin.
     pub impulse: horizon_world::living_fall::ImpulseContext,
+    /// `spawn_extra_particles_on_fall` (ServerPlayer): the explosion-impact
+    /// launch still throws its extra particles on the landing after a rejoin.
+    pub spawn_extra_particles_on_fall: bool,
 }
 
 impl SavedBody {
@@ -95,6 +98,7 @@ impl SavedBody {
             invulnerable: motion.health.permanently_invulnerable,
             invulnerable_time: motion.health.invulnerable_time,
             impulse: motion.impulse,
+            spawn_extra_particles_on_fall: motion.spawn_extra_particles_on_fall,
         }
     }
     /// Put it on a new body.
@@ -110,6 +114,7 @@ impl SavedBody {
         motion.health.permanently_invulnerable = self.invulnerable;
         motion.health.invulnerable_time = self.invulnerable_time;
         motion.impulse = self.impulse;
+        motion.spawn_extra_particles_on_fall = self.spawn_extra_particles_on_fall;
     }
 }
 
@@ -165,6 +170,12 @@ pub enum InboxItem {
     Raw(
         Box<crate::raw_payloads::Delivery>,
         crate::net::ingress::ReceiveLease<super::NetEvent>,
+    ),
+    /// An acknowledgement retained while the player was frozen in a handover: the engine
+    /// handles it without asking the `serverbound_packet` listeners, which never hear it.
+    Kept(
+        play::Serverbound,
+        Option<crate::net::ingress::ReceiveLease<super::NetEvent>>,
     ),
 }
 #[cfg(test)]
@@ -447,6 +458,8 @@ pub struct Guest {
     pub far_queue: Vec<(i32, i32)>,
     /// Where the bounded far-ring scan resumes; reset when the view changes.
     pub far_cursor: usize,
+    /// First far column waiting for a read slot or its result.
+    pub far_retry: Option<usize>,
     /// PlayerChunkSender: batches sent but not yet acknowledged, how many
     /// may be (1 until the client's first acknowledgement, then 10), the
     /// rate the client asks for and the chunks the next batch may hold.
@@ -655,7 +668,9 @@ pub struct Guest {
     pub abilities: super::abilities::PlayerAbilities,
     /// The level the player is in (`ServerPlayer.level().dimension()`): the
     /// hub's level passes only reach the players in theirs.
-    pub dimension: String,
+    /// Interned (`horizon_core::LevelName`): it reads as a `str`, and comparing two players' levels
+    /// compares two ids, not two heap strings, on the per-player passes of a crowd.
+    pub dimension: horizon_core::LevelName,
     /// The open block container, if any.
     pub menu: Option<super::menu::Menu>,
     pub next_window: i32,
@@ -953,6 +968,7 @@ impl Guest {
             chunk_queue: Vec::new(),
             far_queue: Vec::new(),
             far_cursor: 0,
+            far_retry: None,
             unacknowledged: 0,
             max_unacknowledged: 1,
             chunks_per_tick: 9.0,
@@ -1095,6 +1111,14 @@ impl Guest {
         }
         if self.record.is_some() {
             self.note_change(packet);
+        }
+        // Far terrain judges nothing of this player until the tick settles it in its new
+        // level, so no tile of the old one is queued after the packet that leaves it.
+        if matches!(
+            packet,
+            play::Clientbound::Respawn(_) | play::Clientbound::Login(_)
+        ) {
+            self.sender.level_changing();
         }
         if let play::Clientbound::Ping(p) = packet {
             self.pings
@@ -1382,6 +1406,17 @@ impl Guest {
         let _ = body.apply_saved_attributes(self.carried_attributes.as_ref());
         body.attribute("minecraft:max_health")
             .map_or(20.0, |max| max as f32)
+    }
+    /// The largest extent from the feet that the stored body's box (whatever its dimensions: scale, an
+    /// `entity_size` listener) or any pose's box at its scale can reach, in blocks: 1.8 for a body of the standing
+    /// size, and for a guest without a body.
+    pub fn body_extent(&self) -> f64 {
+        self.motion.as_ref().map_or(1.8, |m| {
+            let d = m.dimensions;
+            f64::from(d.height)
+                .max(f64::from(d.width) / 2.0)
+                .max(1.8 * f64::from(m.scale))
+        })
     }
     /// `Entity.getBoundingBox`.
     pub fn bounds(&self) -> Aabb {
@@ -2361,7 +2396,12 @@ pub(super) fn network_stack(
                 horizon_protocol::item::component::BLOCK_STATE,
             ),
         ] {
-            if d.other(&format!("!{name}")).is_some() {
+            // `StackData::other` answers "!name" from the list alone (it is none of the fields it answers by
+            // name): read it there, without building the key text for each built-in and stack.
+            if d.other
+                .iter()
+                .any(|(key, _)| key.strip_prefix('!') == Some(name))
+            {
                 stack.removed.push(kind);
             } else if let Some(value) = d.other(name)
                 && let Some(component) = builtin_component(name, value, synced_id)
@@ -2666,7 +2706,7 @@ pub(super) fn network_stack(
                 horizon_protocol::item::component::WRITABLE_BOOK_CONTENT,
                 horizon_protocol::item::Component::WritableBook {
                     pages: d.writable_pages.clone(),
-                    filtered: Vec::new(),
+                    filtered: d.writable_filtered().to_vec(),
                 },
             ));
         }
@@ -2790,10 +2830,15 @@ pub(super) fn network_stack(
     if s.data()
         .is_some_and(|d| d.other("!minecraft:tooltip_style").is_some())
     {
-        stack
+        if !stack
             .removed
-            .push(horizon_protocol::item::component::TOOLTIP_STYLE);
-    } else if let Some(style) = s.tooltip_style() {
+            .contains(&horizon_protocol::item::component::TOOLTIP_STYLE)
+        {
+            stack
+                .removed
+                .push(horizon_protocol::item::component::TOOLTIP_STYLE);
+        }
+    } else if let Some(style) = s.tooltip_style(None) {
         stack.added.push((
             horizon_protocol::item::component::TOOLTIP_STYLE,
             horizon_protocol::item::Component::Ident(style),
@@ -3041,6 +3086,90 @@ mod tests {
         assert_eq!(p.properties[0].1, "mine");
     }
 
+    /// A player told of another level is unsettled at far terrain before the packet is queued:
+    /// until the tick settles it again, its requests wait and no tile is sent.
+    #[test]
+    fn a_respawn_unsettles_the_players_far_terrain() {
+        use crate::lod_net::{Request, Service, Wire};
+        #[derive(Default)]
+        struct Tap(std::sync::Mutex<Vec<Vec<u8>>>);
+        impl Wire for Tap {
+            fn send(&self, data: Vec<u8>) {
+                self.0.lock().unwrap().push(data);
+            }
+            fn backlog(&self) -> usize {
+                0
+            }
+        }
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let guest = Guest::new(
+            super::Joined {
+                conn: 3,
+                uuid: 3,
+                name: "Alex".into(),
+                properties: Vec::new(),
+                info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "horizon".into(),
+                sender: super::PlayerSender::new(tx, Default::default()),
+                latency: Default::default(),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+            },
+            13,
+            [0.0, 64.0, 0.0],
+            8,
+        );
+        let service = Service::with_workers(64, Vec::new(), 1);
+        let tap = Arc::new(Tap::default());
+        let seat = service.front().seat(3, tap.clone());
+        guest.sender.set_far_seat(&seat);
+        // Out of reach, so that a judged request is refused at once.
+        let far_off = |id| {
+            Request {
+                id,
+                x: 1 << 20,
+                z: 0,
+                stride: 1,
+                approximate: false,
+            }
+            .encode()
+        };
+        let now = std::time::Instant::now();
+        seat.settle([0.0; 3], "minecraft:overworld", None);
+        seat.request(&far_off(1), now);
+        assert_eq!(tap.0.lock().unwrap().len(), 1);
+        guest.send(&play::Clientbound::Respawn(play::Respawn {
+            spawn: play::SpawnInfo {
+                dimension_type: 1,
+                dimension: "minecraft:the_nether".into(),
+                seed: 1,
+                game_type: 0,
+                previous_game_type: None,
+                debug: false,
+                flat: false,
+                last_death: None,
+                portal_cooldown: 0,
+                sea_level: 32,
+            },
+            keep: 3,
+        }));
+        seat.request(&far_off(2), now);
+        assert_eq!(
+            tap.0.lock().unwrap().len(),
+            1,
+            "judged against the old level"
+        );
+        seat.settle([0.0; 3], "minecraft:the_nether", None);
+        assert_eq!(tap.0.lock().unwrap().len(), 2);
+        // Any other packet leaves it settled.
+        guest.send(&play::Clientbound::SetTime(play::SetTime {
+            game_time: 0,
+            clocks: Vec::new(),
+        }));
+        seat.request(&far_off(3), now);
+        assert_eq!(tap.0.lock().unwrap().len(), 3);
+    }
+
     /// A consumable a client made goes out as `Consumable.STREAM_CODEC`. A byte
     /// flag is `Codec.BOOL` (non-zero is true). An unknown animation is refused.
     #[test]
@@ -3087,7 +3216,9 @@ mod tests {
     fn builtin_predicate_streams_keep_typed_conjunctions_and_reject_whole_unknown_forms() {
         let ids = |registry: &str, name: &str| match (registry, name) {
             ("minecraft:block", "minecraft:chest") => Some(245),
-            ("minecraft:data_component_type", "minecraft:custom_name") => Some(6),
+            ("minecraft:data_component_type", "minecraft:custom_name") => {
+                Some(component::CUSTOM_NAME)
+            }
             ("minecraft:data_component_predicate_type", "minecraft:custom_data") => Some(4),
             _ => None,
         };
@@ -3381,8 +3512,10 @@ mod tests {
     #[test]
     fn a_stacks_tooltip_display_reaches_the_client() {
         let synced_id = |registry: &str, name: &str| match (registry, name) {
-            ("minecraft:data_component_type", "minecraft:enchantments") => Some(13),
-            ("minecraft:data_component_type", "minecraft:lore") => Some(9),
+            ("minecraft:data_component_type", "minecraft:enchantments") => {
+                Some(component::ENCHANTMENTS)
+            }
+            ("minecraft:data_component_type", "minecraft:lore") => Some(component::LORE),
             _ => None,
         };
         let mut pickaxe = ItemStack::new("minecraft:diamond_pickaxe", 1);
@@ -3411,7 +3544,7 @@ mod tests {
             sent.component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
                 hide: true,
-                hidden: vec![13, 9],
+                hidden: vec![component::ENCHANTMENTS, component::LORE],
             })
         );
         // The raid captain's banner adds its hidden layers to the stack's own.
@@ -3429,7 +3562,7 @@ mod tests {
             sent.component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
                 hide: false,
-                hidden: vec![9, component::BANNER_PATTERNS],
+                hidden: vec![component::LORE, component::BANNER_PATTERNS],
             })
         );
     }
@@ -3776,6 +3909,22 @@ mod tests {
                 &format!("scale {scale}"),
             );
         }
+    }
+
+    /// `body_extent()` is the stored body's largest reach from the feet (1.8 without a body): what a splash potion
+    /// widens its search by.
+    #[test]
+    fn body_extent_follows_the_stored_body() {
+        let Some((_assets, resources)) = resources() else {
+            return;
+        };
+        let mut g = guest_at([0.5, 64.0, 0.5]);
+        assert_eq!(g.body_extent(), 1.8);
+        let mut m = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5)).unwrap();
+        set_base(&mut m, "minecraft:scale", 2.0);
+        m.set_pose(Pose::Standing).unwrap();
+        g.motion = Some(Box::new(m));
+        assert!((g.body_extent() - 3.6).abs() < 1e-5, "{}", g.body_extent());
     }
 
     #[test]
