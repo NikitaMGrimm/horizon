@@ -919,6 +919,27 @@ impl Game<'_> {
                     horizon_client::projectiles::ProjectileKind::Arrow { .. }
                 ) && self.creatures.projectiles[index].arrow.is_some();
                 if is_arrow {
+                    // `Entity.load` cannot change the entity's class: a
+                    // spectral arrow (its own type, recognized by
+                    // `is_spectral_arrow` however it was fired) stays one,
+                    // and a plain arrow never becomes one, whatever `id`
+                    // the compound carries. The loader keys its spectral
+                    // reads (the flag, the `Duration` default and the
+                    // pickup-item default) off `id`, so rewrite it from
+                    // the resident class before decoding.
+                    let was_spectral = self.creatures.projectiles[index].is_spectral_arrow();
+                    set_key(
+                        &mut tag,
+                        "id",
+                        Tag::String(
+                            if was_spectral {
+                                "minecraft:spectral_arrow"
+                            } else {
+                                "minecraft:arrow"
+                            }
+                            .into(),
+                        ),
+                    );
                     let (mut fresh, in_block) = entity_nbt::arrow_from_nbt(
                         &tag,
                         self.saved_player_uuid(),
@@ -928,26 +949,16 @@ impl Game<'_> {
                     if let Some(a) = fresh.arrow.as_mut() {
                         self.clean_stack(&mut a.pickup_item);
                     }
-                    // `Entity.load` cannot change the entity's class: a
-                    // resident spectral arrow stays one (and re-reads its
-                    // glow `Duration`, 200 when the compound has none) even
-                    // when the compound carries no spectral `id`.
-                    if self.creatures.projectiles[index]
-                        .arrow
-                        .as_ref()
-                        .is_some_and(|a| a.spectral)
-                    {
-                        let a = fresh.arrow.as_mut().ok_or_else(stale)?;
-                        a.spectral = true;
-                        a.read_spectral_duration(&tag);
-                    }
                     self.claim_owner(&mut fresh);
                     // An unchanged `Owner` keeps the resident binding (guest
                     // attribution, vehicle); a changed one takes the loaded
                     // projectile's, as `Projectile.readAdditionalSaveData`'s
-                    // `setOwner` resolves it on a fresh load.
-                    let adopt_owner =
-                        fresh.owner_uuid != self.creatures.projectiles[index].owner_uuid;
+                    // `setOwner` resolves it on a fresh load. A removed
+                    // `Owner` (no UUID decoded) clears the binding even
+                    // when the resident never kept one (a live-shot arrow's
+                    // `owner` with no `owner_uuid`).
+                    let adopt_owner = fresh.owner_uuid.is_none()
+                        || fresh.owner_uuid != self.creatures.projectiles[index].owner_uuid;
                     let last_state = in_block.and_then(|t| self.state_from_nbt(&t));
                     self.creatures.projectiles.update(index, move |p| {
                         p.kind = fresh.kind.clone();
@@ -981,8 +992,13 @@ impl Game<'_> {
                             a.shake = fa.shake;
                             a.last_state = last_state;
                             a.pickup = fa.pickup;
-                            a.spectral = fa.spectral;
-                            a.spectral_duration = fa.spectral_duration;
+                            // The resident class, never the compound's `id`
+                            // (see `was_spectral` above); only a spectral
+                            // arrow adopts the decoded glow `Duration`.
+                            a.spectral = was_spectral;
+                            if was_spectral {
+                                a.spectral_duration = fa.spectral_duration;
+                            }
                             a.pickup_item = fa.pickup_item.clone();
                             a.fired_from_weapon = fa.fired_from_weapon.clone();
                             a.crossbow_hit_sound = fa.crossbow_hit_sound;
@@ -1005,14 +1021,6 @@ impl Game<'_> {
                         p.pitch = pitch;
                         p.no_gravity = entity_nbt::flag(&tag, "NoGravity");
                         p.on_ground = entity_nbt::flag(&tag, "OnGround");
-                        // `SpectralArrow.readAdditionalSaveData`: a load reads the glow
-                        // `Duration` again (200 when the compound has none), so a merge
-                        // restarts the glow the arrow's next hit gives.
-                        if let Some(a) = p.arrow.as_mut()
-                            && a.is_spectral_type()
-                        {
-                            a.read_spectral_duration(&tag);
-                        }
                     });
                 }
                 // Entity.load reads portalCooldown and leaves the portal

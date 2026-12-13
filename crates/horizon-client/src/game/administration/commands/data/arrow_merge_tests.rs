@@ -100,7 +100,8 @@ fn a_merged_compound_reloads_every_saved_arrow_field() {
         assert!(critical);
         // Identity and unsaved runtime state stay: same entity, same join,
         // same UUID (the accessor restores it over the merged one), same
-        // tick counters, pierced list and interpolation anchors.
+        // tick counters and pierced list. The interpolation anchors reset
+        // to the loaded position and rotation (`setOldPosAndRot`, below).
         assert_eq!(p.id, id);
         assert_eq!(p.join, join);
         assert!(matches!(
@@ -158,6 +159,88 @@ fn a_merged_tipped_item_recomputes_the_arrows_effect_like_a_fresh_load() {
         assert_eq!(
             a.pickup_item.item,
             fresh.arrow.as_deref().unwrap().pickup_item.item
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn merging_id_cannot_change_an_arrows_class_and_removing_owner_clears_it() {
+    with_command_game("arrow-merge-class-owner", |game| {
+        assert!(game.run_command(
+            "summon minecraft:arrow 4.5 200 4.5 {UUID:[I;4660,0,0,3],NoGravity:1b,Motion:[0d,0d,0d]}"
+        ));
+        let id = arrow(game).id;
+        let index = game
+            .creatures
+            .projectiles
+            .iter()
+            .position(|p| p.id == id)
+            .unwrap();
+        // A live-shot arrow: a resolved owner with no kept UUID.
+        game.creatures.projectiles.update(index, |p| {
+            p.owner = Some(Who::Player);
+        });
+        // `Entity.load` cannot change the entity's class: a plain arrow
+        // merged with a spectral `id` and `Duration` stays a plain arrow.
+        assert!(game.run_command(&format!(
+            "data merge entity {ARROW} {{id:\"minecraft:spectral_arrow\",Duration:600}}"
+        )));
+        let p = arrow(game);
+        assert!(!p.is_spectral_arrow());
+        assert!(!p.arrow.as_deref().unwrap().spectral);
+        assert_eq!(p.arrow.as_deref().unwrap().spectral_duration, 200);
+        assert_eq!(p.entity_type(), "minecraft:arrow");
+        // Removing `Owner` clears the resolved owner (`setOwner(null)`),
+        // even though this arrow never kept an owner UUID.
+        assert!(game.run_command(&format!("data remove entity {ARROW} Owner")));
+        let p = arrow(game);
+        assert_eq!(p.owner, None);
+        assert_eq!(p.owner_uuid, None);
+        // The other direction: a bow-fired spectral arrow (recognized by
+        // its pickup item, `spectral` flag unset) merged with a plain
+        // `id` stays spectral, re-reads `Duration`, and a missing `item`
+        // defaults back to the spectral pickup item.
+        assert!(game.run_command(
+            "summon minecraft:spectral_arrow 4.5 200 4.5 {UUID:[I;4660,0,0,4],NoGravity:1b,Motion:[0d,0d,0d],Duration:120}"
+        ));
+        let Some(Target::Projectile(sid)) = game.target_with_uuid([4660, 0, 0, 4]) else {
+            panic!("the summoned spectral arrow is a projectile");
+        };
+        let sindex = game
+            .creatures
+            .projectiles
+            .iter()
+            .position(|p| p.id == sid)
+            .unwrap();
+        game.creatures.projectiles.update(sindex, |p| {
+            p.arrow.as_mut().unwrap().spectral = false;
+        });
+        assert!(game.run_command(
+            "data merge entity 00001234-0000-0000-0000-000000000004 {id:\"minecraft:arrow\",Duration:600}"
+        ));
+        let p = game
+            .creatures
+            .projectiles
+            .iter()
+            .find(|p| p.id == sid)
+            .unwrap();
+        assert!(p.is_spectral_arrow());
+        assert!(p.arrow.as_deref().unwrap().spectral);
+        assert_eq!(p.arrow.as_deref().unwrap().spectral_duration, 600);
+        assert!(game.run_command(
+            "data remove entity 00001234-0000-0000-0000-000000000004 item"
+        ));
+        let p = game
+            .creatures
+            .projectiles
+            .iter()
+            .find(|p| p.id == sid)
+            .unwrap();
+        assert!(p.is_spectral_arrow());
+        assert_eq!(
+            &*p.arrow.as_deref().unwrap().pickup_item.item,
+            "minecraft:spectral_arrow"
         );
     });
 }
