@@ -204,11 +204,19 @@ fn original_nbt_cache_rejects_oversized_stacks_and_keeps_nested_counts() {
         },
     ));
     floats.remember(&stack, Tag::End);
+    assert_eq!(floats.original(&stack), Some(Tag::End));
     let mut negative_zero = stack.clone();
     let Component::CustomModelData { floats: values, .. } = &mut negative_zero.added[0].1 else {
         panic!("custom model data");
     };
     values[0] = -0.0;
+    assert_eq!(floats.original(&negative_zero), None);
+    // Also force the stored entry under `-0.0`'s key so `components_equal`
+    // itself is exercised on bit-pattern float comparison.
+    let pos_key = Cache::key(&stack).expect("key");
+    let neg_key = Cache::key(&negative_zero).expect("key");
+    let entry = floats.entries.remove(&pos_key).expect("stored entry");
+    floats.entries.insert(neg_key, entry);
     assert_eq!(floats.original(&negative_zero), None);
 }
 
