@@ -1657,9 +1657,15 @@ pub(crate) fn effects_from_blocks(
     };
     let lo = start_box.min_position();
     let hi = start_box.max_position();
-    for x in lo.x.floor_i32()..=hi.x.floor_i32() {
+    'start_scan: for x in lo.x.floor_i32()..=hi.x.floor_i32() {
         for y in lo.y.floor_i32()..=hi.y.floor_i32() {
             for z in lo.z.floor_i32()..=hi.z.floor_i32() {
+                // `Entity.checkInsideBlocks` stops the moment the entity
+                // dies: a dead mob is not walked, nor re-ignited while its
+                // death ticks run down.
+                if !inside.m.alive() {
+                    break 'start_scan;
+                }
                 let at = horizon_core::position::BlockPos::new(x, y, z);
                 let state = w.world.block(x, y, z);
                 let solid = w.registry.state(state).is_none_or(|d| {
@@ -1884,6 +1890,9 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 if !self.m.kind.flags.fire_immune {
                     self.m.ignite_for_ticks(300);
                     self.m.damage(self.level, 4.0, Damage::of(DamageKind::Lava));
+                    // Enderman.hurtServer / Shulker.hurtServer teleport
+                    // inside the hurt, as in lava.
+                    hurt_teleports(self.m, self.w, self.events);
                 }
             }
             // LayeredCauldronBlock.entityInside: EXTINGUISH, in this step's
@@ -7012,6 +7021,27 @@ mod burn_and_rose_tests {
             effects_from_blocks(&mut m, w, level, &mut events);
             assert_eq!(m.health, start - 4.0, "one lava hit");
             assert_eq!(m.fire_ticks, 300, "ignited to the full time");
+        });
+        assert!(ran, "the vanilla test resources must be available");
+    }
+
+    /// A dead mob is not walked (`Entity.checkInsideBlocks` stops when
+    /// `!isAlive()`): a corpse in a lava cauldron is neither hurt nor
+    /// re-ignited while its death ticks run down.
+    #[test]
+    #[ignore = "daily"]
+    fn a_dead_mob_in_a_lava_cauldron_is_not_reignited() {
+        let build = build_with("minecraft:lava_cauldron");
+        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+            let mut m = golem(types);
+            m.previous = m.position;
+            m.health = 0.0;
+            m.fire_ticks = 7;
+            let mut test_level = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            effects_from_blocks(&mut m, w, &mut test_level.level(), &mut events);
+            assert_eq!(m.health, 0.0, "no lava hit on a dead mob");
+            assert_eq!(m.fire_ticks, 7, "not re-ignited");
         });
         assert!(ran, "the vanilla test resources must be available");
     }
