@@ -385,12 +385,13 @@ fn fill(
             primary: true,
         };
         let folder = to.parent().expect("inside home");
-        download::fetch(&file, folder, &|p| progress(&file.name, p))
+        let landed = download::fetch(&file, folder, &|p| progress(&file.name, p))
             .map_err(|e| format!("{relative}: {e}"))?;
-        // What actually landed counts against the same limit too. Each download is held to
-        // its declared size, so this stays within what `listed` reserved for it; counted
-        // again here in case that ever stops being true.
-        downloaded = downloaded.saturating_add(fs::metadata(&to).map_or(0, |m| m.len()));
+        // What actually landed counts against the same limit too, at the path the download
+        // returned (its file name is normalized on the way in, so it can differ from `to`).
+        // Each download is held to its declared size, so this stays within what `listed`
+        // reserved for it; counted again here in case that ever stops being true.
+        downloaded = downloaded.saturating_add(fs::metadata(&landed).map_or(0, |m| m.len()));
         if unpacked.saturating_add(downloaded) > limit {
             return Err(crate::i18n::trf(
                 "{file} unpacks to more than {limit}: it isn't imported.",
