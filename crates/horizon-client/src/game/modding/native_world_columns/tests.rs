@@ -285,7 +285,7 @@ fn client_map_reads_retained_surfaces_and_chunk_deltas() {
                 mod_api::BlockMetadata::name(&states, top.block.block()),
                 top.block.property(&states, "axis")
             ),
-            (Ok("minecraft:oak_log".to_owned()), Ok(Some("x".to_owned())))
+            (Ok("minecraft:oak_log"), Ok(Some("x")))
         );
         assert_eq!(
             (&*top.biome, top.sky_light, top.block_light),

@@ -571,7 +571,7 @@ fn resource_ids(root: &Path) -> Arc<ResourceIds> {
 
 /// Every block's properties and their values, as `/setblock` completes them.
 pub(super) type BlockProperties = BTreeMap<String, Vec<(String, Vec<String>)>>;
-static BLOCK_PROPERTIES: Mutex<Vec<(Arc<BlockRegistry>, Arc<BlockProperties>)>> =
+static BLOCK_PROPERTIES: Mutex<Vec<(std::sync::Weak<BlockRegistry>, Arc<BlockProperties>)>> =
     Mutex::new(Vec::new());
 
 /// `BlockProperties` of a block registry, listed once: a registry never
@@ -579,10 +579,12 @@ static BLOCK_PROPERTIES: Mutex<Vec<(Arc<BlockRegistry>, Arc<BlockProperties>)>> 
 /// about 30 ms of every world opening.
 pub(super) fn block_properties(registry: &std::sync::Arc<BlockRegistry>) -> Arc<BlockProperties> {
     let mut cache = BLOCK_PROPERTIES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, properties)) = cache
-        .iter()
-        .find(|(cached, _)| std::sync::Arc::ptr_eq(cached, registry))
-    {
+    cache.retain(|(cached, _)| cached.strong_count() > 0);
+    if let Some((_, properties)) = cache.iter().find(|(cached, _)| {
+        cached
+            .upgrade()
+            .is_some_and(|live| std::sync::Arc::ptr_eq(&live, registry))
+    }) {
         return properties.clone();
     }
     let mut blocks: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
@@ -604,7 +606,7 @@ pub(super) fn block_properties(registry: &std::sync::Arc<BlockRegistry>) -> Arc<
             .map(|(k, v)| (k, v.into_iter().collect()))
             .collect(),
     );
-    cache.push((registry.clone(), properties.clone()));
+    cache.push((std::sync::Arc::downgrade(registry), properties.clone()));
     properties
 }
 

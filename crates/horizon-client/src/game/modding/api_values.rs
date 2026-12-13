@@ -284,14 +284,8 @@ fn block_values_keep_frozen_ordinals_when_world_state_ids_reorder() {
     let metadata = block_metadata_table().unwrap();
     assert_eq!(east.ordinal(), 1);
     assert_eq!(north.ordinal(), 0);
-    assert_eq!(
-        east.property(&*metadata, "facing"),
-        Ok(Some("east".to_owned()))
-    );
-    assert_eq!(
-        north.property(&*metadata, "facing"),
-        Ok(Some("north".to_owned()))
-    );
+    assert_eq!(east.property(&*metadata, "facing"), Ok(Some("east")));
+    assert_eq!(north.property(&*metadata, "facing"), Ok(Some("north")));
     let mut invalid = reordered.state(BlockStateId(1)).unwrap().clone();
     invalid.properties.insert("facing".into(), "south".into());
     assert_eq!(
@@ -319,18 +313,31 @@ pub(in crate::game) fn mod_tint_values(
 }
 
 impl super::Game<'_> {
+    pub(in crate::game) fn refresh_block_metadata(&mut self) {
+        if let Ok(table) = block_metadata_table() {
+            self.block_metadata = Some(table);
+        }
+    }
     pub(in crate::game) fn block_metadata_name(
         &self,
         block: mod_api::BlockKey,
-    ) -> Result<String, mod_api::BlockStateError> {
-        mod_api::BlockMetadata::name(&*block_metadata_table()?, block)
+    ) -> Result<&str, mod_api::BlockStateError> {
+        let table = self
+            .block_metadata
+            .as_deref()
+            .ok_or(mod_api::BlockStateError::Unavailable)?;
+        mod_api::BlockMetadata::name(table, block)
     }
     pub(in crate::game) fn block_metadata_property(
         &self,
         state: mod_api::BlockStateRecord,
         name: &str,
-    ) -> Result<Option<String>, mod_api::BlockStateError> {
-        mod_api::BlockMetadata::property(&*block_metadata_table()?, state, name)
+    ) -> Result<Option<&str>, mod_api::BlockStateError> {
+        let table = self
+            .block_metadata
+            .as_deref()
+            .ok_or(mod_api::BlockStateError::Unavailable)?;
+        mod_api::BlockMetadata::property(table, state, name)
     }
     pub(in crate::game) fn block_metadata_with(
         &self,

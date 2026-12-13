@@ -994,7 +994,7 @@ impl Game<'_> {
 
     /// Resolve the mods' parts against the tags this game plays with (`/reload` again): mods
     /// that attach parts to a block or item it doesn't have are an error.
-    pub(super) fn resolve_parts(&self) -> Result<()> {
+    pub(super) fn resolve_parts(&mut self) -> Result<()> {
         let prepared = self.prepare_parts(self.items())?;
         self.install_parts(prepared);
         self.resolve_enchant_particles();
@@ -1004,7 +1004,8 @@ impl Game<'_> {
     /// `isPrimaryItemFor` once per enchantment: the answers depend on nothing else, so path
     /// finding, spawning and enchantment selection read them with no dispatch. A server also
     /// publishes its parts for its world generation.
-    pub(super) fn install_parts(&self, prepared: PreparedParts) {
+    pub(super) fn install_parts(&mut self, prepared: PreparedParts) {
+        self.refresh_block_metadata();
         cauldron_interactions::install(prepared.cauldrons);
         if self.is_logical_server() {
             native_worldgen_parts::publish(

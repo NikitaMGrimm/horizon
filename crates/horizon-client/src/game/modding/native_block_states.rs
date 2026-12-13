@@ -12,7 +12,7 @@ use mod_api::{
     EntityTypeKey, FluidDefinition, FluidKey, FluidState, FluidStateError, FluidTypeProperties,
     ItemKey, MenuKey, StateConstraint, StateMatchError, StateProperty,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 impl Game<'_> {
     /// The exported definition of a world fluid, or a tank-only identity.
@@ -377,19 +377,21 @@ pub(super) fn match_state_properties(
 /// The command registries' block table of `registry` alone, built once: what
 /// the parser checks properties against, whether a world is open or not.
 pub(super) fn block_registries(registry: &Arc<BlockRegistry>) -> Arc<Registries> {
-    static CACHE: Mutex<Vec<(Arc<BlockRegistry>, Arc<Registries>)>> = Mutex::new(Vec::new());
+    static CACHE: Mutex<Vec<(Weak<BlockRegistry>, Arc<Registries>)>> = Mutex::new(Vec::new());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, reg)) = cache
-        .iter()
-        .find(|(cached, _)| Arc::ptr_eq(cached, registry))
-    {
+    cache.retain(|(cached, _)| cached.strong_count() > 0);
+    if let Some((_, reg)) = cache.iter().find(|(cached, _)| {
+        cached
+            .upgrade()
+            .is_some_and(|live| Arc::ptr_eq(&live, registry))
+    }) {
         return reg.clone();
     }
     let reg = Arc::new(Registries {
         blocks: (*super::chat::block_properties(registry)).clone(),
         ..Registries::default()
     });
-    cache.push((registry.clone(), reg.clone()));
+    cache.push((Arc::downgrade(registry), reg.clone()));
     reg
 }
 

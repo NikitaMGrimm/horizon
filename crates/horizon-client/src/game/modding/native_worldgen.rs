@@ -41,12 +41,9 @@ impl WorkerResources {
     ) -> BlockState {
         // Keep the engine's partial-property/default-state rules, including duplicate properties.
         // This is a cold construction query, not the indexed placed-block conversion path.
-        let name = self
-            .metadata
-            .name(block)
-            .unwrap_or_else(|_| "minecraft:air".to_owned());
+        let name = self.metadata.name(block).unwrap_or("minecraft:air");
         let state =
-            horizon_world::worldgen::structure::legacy::block_state(registry, &name, properties);
+            horizon_world::worldgen::structure::legacy::block_state(registry, name, properties);
         self.index.to_api(state).unwrap_or(self.air)
     }
     pub fn is_air(&self, state: BlockState) -> bool {
@@ -137,14 +134,8 @@ mod tests {
             assert_eq!(b.index.to_engine(north), Ok(BlockStateId(2)));
             assert_eq!(a.index.to_api(BlockStateId(1)), Ok(north));
             assert_eq!(b.index.to_api(BlockStateId(2)), Ok(north));
-            assert_eq!(
-                north.property(&*a.metadata, "facing"),
-                Ok(Some("north".to_owned()))
-            );
-            assert_eq!(
-                a.metadata.name(north.block()),
-                Ok("minecraft:stairs".to_owned())
-            );
+            assert_eq!(north.property(&*a.metadata, "facing"), Ok(Some("north")));
+            assert_eq!(a.metadata.name(north.block()), Ok("minecraft:stairs"));
         })
         .join()
         .unwrap();
@@ -195,10 +186,7 @@ mod tests {
                 assert!(Arc::ptr_eq(&worker.metadata, &old_metadata));
                 assert_eq!(worker.index.to_api(stone), Ok(state));
                 assert_eq!(worker.index.to_engine(state), Ok(stone));
-                assert_eq!(
-                    worker.metadata.name(state.block()),
-                    Ok("minecraft:stone".to_owned())
-                );
+                assert_eq!(worker.metadata.name(state.block()), Ok("minecraft:stone"));
             })
             .join()
             .unwrap();

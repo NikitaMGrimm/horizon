@@ -126,13 +126,13 @@ mod tests {
             palette[0]
                 .property(&*block_metadata_table().unwrap(), "left")
                 .unwrap(),
-            Some("false".to_owned())
+            Some("false")
         );
         assert_eq!(
             palette[1]
                 .property(&*block_metadata_table().unwrap(), "right")
                 .unwrap(),
-            Some("true".to_owned())
+            Some("true")
         );
     }
 }

@@ -64,10 +64,7 @@ fn metadata_resource_worker_reads_allocate_nothing() {
     std::thread::spawn(move || {
         COUNT.set(Some(0));
         for _ in 0..1_000 {
-            assert_eq!(
-                state.property(&*thread_metadata, "lit"),
-                Ok(Some("false".to_owned()))
-            );
+            assert_eq!(state.property(&*thread_metadata, "lit"), Ok(Some("false")));
             assert_eq!(state.property(&*thread_metadata, "missing"), Ok(None));
         }
         let count = COUNT.replace(None).unwrap();
@@ -75,8 +72,5 @@ fn metadata_resource_worker_reads_allocate_nothing() {
     })
     .join()
     .unwrap();
-    assert_eq!(
-        state.property(&*metadata, "lit"),
-        Ok(Some("false".to_owned()))
-    );
+    assert_eq!(state.property(&*metadata, "lit"), Ok(Some("false")));
 }

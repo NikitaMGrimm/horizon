@@ -83,8 +83,7 @@ pub fn destroyed_by_player_game_thread() {
                 return;
             };
             let states = host.block_states();
-            let cracked =
-                event.state.property(&states, "cracked").ok().flatten() == Some("true".to_owned());
+            let cracked = event.state.property(&states, "cracked").ok().flatten() == Some("true");
             POT_READS.with(|r| r.borrow_mut().push(cracked));
         }
     }

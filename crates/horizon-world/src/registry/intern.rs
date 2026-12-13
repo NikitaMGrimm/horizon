@@ -37,19 +37,26 @@ impl BlockRegistry {
         }
         let snapshots = snapshots.entry(mods).or_default();
         snapshots.retain(|snapshot| snapshot.data.upgrade().is_some());
-        let index = match snapshots.iter().position(|snapshot| {
-            snapshot
-                .data
-                .upgrade()
-                .is_some_and(|data| *data == *self.data)
-        }) {
-            Some(index) => index,
+        // Hold the upgraded snapshot data for the rest of the call: another
+        // thread dropping the last external owner must not free it between
+        // the search and the wrapper wrapping it below.
+        let mut held: Option<(usize, Arc<Data>)> = None;
+        for (index, snapshot) in snapshots.iter().enumerate() {
+            if let Some(data) = snapshot.data.upgrade()
+                && *data == *self.data
+            {
+                held = Some((index, data));
+                break;
+            }
+        }
+        let (index, data) = match held {
+            Some(found) => found,
             None => {
                 snapshots.push(Snapshot {
                     data: Arc::downgrade(&self.data),
                     installations: HashMap::new(),
                 });
-                snapshots.len() - 1
+                (snapshots.len() - 1, Arc::clone(&self.data))
             }
         };
         let snapshot = &mut snapshots[index];
@@ -61,7 +68,6 @@ impl BlockRegistry {
         {
             return wrapper;
         }
-        let data = snapshot.data.upgrade().expect("snapshot retained above");
         let mut registry = self;
         registry.data = data;
         let registry = Arc::new(registry);
@@ -154,9 +160,23 @@ mod tests {
     fn dropped_wrapper_is_released_and_the_next_epoch_mints_a_fresh_one() {
         let first = registry(0, false).intern((105, Some(1)));
         assert!(first.mod_worker_resource.set(Arc::new(42_u32)).is_ok());
+        let weak_first = Arc::downgrade(&first);
+        let weak_data = Arc::downgrade(&first.data);
         drop(first);
+        assert!(
+            weak_first.upgrade().is_none(),
+            "dropping the last owner releases the wrapper"
+        );
+        assert!(
+            weak_data.upgrade().is_none(),
+            "dropping the last owner releases the shared data too"
+        );
         let next = registry(0, false).intern((105, Some(2)));
         assert!(next.mod_worker_resource.get().is_none());
+        // The dropped epoch's wrapper is not resurrected from the cache.
+        let revisit = registry(0, false).intern((105, Some(1)));
+        assert!(revisit.mod_worker_resource.get().is_none());
+        assert!(!Arc::ptr_eq(&next, &revisit));
         let same_epoch = registry(0, false).intern((105, Some(2)));
         assert!(Arc::ptr_eq(&next, &same_epoch));
     }

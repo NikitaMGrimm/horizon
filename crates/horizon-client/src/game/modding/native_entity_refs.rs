@@ -1223,7 +1223,7 @@ pub(super) mod tests {
     pub(in crate::game) use horizon_guest_stack::run_on_guest_stack;
 
     /// Resolve a fixture after registration or a late Parts reinstall from its loaded table.
-    pub(in crate::game) fn resolve_parts(game: &super::Game<'_>) -> Result<(), String> {
+    pub(in crate::game) fn resolve_parts(game: &mut super::Game<'_>) -> Result<(), String> {
         crate::game::api_values::resolve_block_definitions(&game.pack.assets.registry)?;
         mod_api::__private::resolve_items(game.items().registry_order.iter().map(|id| &**id))
             .map_err(|errors| format!("fixture item keys refused: {errors:?}"))?;
@@ -1613,7 +1613,7 @@ pub(super) mod tests {
 
         // A game that opened its world resolves its parts; the harness stops
         // short of the open, so do it here for the by-state part table.
-        resolve_parts(&game).unwrap();
+        resolve_parts(&mut game).unwrap();
         // The title's save folder is under the working directory: give each test its own, so a
         // test that saves leaves the checkout clean and parallel tests don't share files.
         game.save = std::sync::Arc::new(horizon_client::save::SaveDir::new(

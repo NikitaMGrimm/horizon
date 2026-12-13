@@ -9,14 +9,14 @@ mod tests {
     impl Backend for MetadataHost {}
     crate::impl_backend_areas!(MetadataHost, except(block_states));
     impl crate::prelude::BlockStatesBackend for MetadataHost {
-        fn block_metadata_name(&self, block: BlockKey) -> Result<String, BlockStateError> {
+        fn block_metadata_name(&self, block: BlockKey) -> Result<&str, BlockStateError> {
             self.0.name(block)
         }
         fn block_metadata_property(
             &self,
             state: BlockStateRecord,
             name: &str,
-        ) -> Result<Option<String>, BlockStateError> {
+        ) -> Result<Option<&str>, BlockStateError> {
             self.0.property(state, name)
         }
         fn block_metadata_with(
@@ -63,7 +63,7 @@ mod tests {
         let host = MetadataHost(crate::__private::block_definitions().unwrap());
         let metadata = host.block_states();
         let block = crate::__private::block_key("probe:lamp").unwrap();
-        assert_eq!(metadata.name(block), Ok("probe:lamp".to_owned()));
+        assert_eq!(metadata.name(block), Ok("probe:lamp"));
         assert_eq!(
             metadata.name(mod_vocab::__private::parts_installation::block_key(999)),
             Err(BlockStateError::UnknownBlock)
@@ -76,24 +76,18 @@ mod tests {
         assert_eq!(off.state, 0);
         let on = metadata.with(off, "lit", "true").unwrap();
         assert_eq!(on.state, 1);
-        assert_eq!(metadata.property(on, "lit"), Ok(Some("true".to_owned())));
-        assert_eq!(metadata.property(off, "lit"), Ok(Some("false".to_owned())));
+        assert_eq!(metadata.property(on, "lit"), Ok(Some("true")));
+        assert_eq!(metadata.property(off, "lit"), Ok(Some("false")));
         let borrowed = crate::__private::backend_read(&host, |backend| {
             backend.block_metadata_property(off, "lit")
         })
         .unwrap()
         .unwrap();
-        assert_eq!(borrowed, Some("false".to_owned()));
+        assert_eq!(borrowed, Some("false"));
         let value = crate::BlockState::of(&metadata, block, &[]).unwrap();
         let changed = value.with(&metadata, "lit", "true").unwrap();
-        assert_eq!(
-            value.property(&metadata, "lit"),
-            Ok(Some("false".to_owned()))
-        );
-        assert_eq!(
-            changed.property(&metadata, "lit"),
-            Ok(Some("true".to_owned()))
-        );
+        assert_eq!(value.property(&metadata, "lit"), Ok(Some("false")));
+        assert_eq!(changed.property(&metadata, "lit"), Ok(Some("true")));
         assert_eq!(changed.ordinal(), 1);
         let states = crate::__private::block_state_range(block).unwrap();
         assert_eq!(

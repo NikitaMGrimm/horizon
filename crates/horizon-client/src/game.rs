@@ -1008,6 +1008,10 @@ struct Game<'a> {
     motion: &'a MotionResources,
     /// This world's frozen damage definitions and reloadable tag snapshot.
     pub(super) health_resources: horizon_client::health::HealthResources,
+    /// The installed Parts' block metadata table, held so backend name and
+    /// property reads borrow from this game instead of allocating; refreshed
+    /// whenever parts are (re)installed.
+    block_metadata: Option<Arc<horizon_mod_runtime::block_definitions::Blocks>>,
     damage_tag_generation: u64,
     /// The registries native mods registered data map types for, as of the
     /// server tables' last build: what `data_maps_updated` fires for.
@@ -11652,6 +11656,7 @@ impl<'a> Game<'a> {
             ),
             world_biomes: None,
             world_biomes_base: None,
+            block_metadata: api_values::block_metadata_table().ok(),
             res: res.clone(),
             rest_loader: None,
             pending_entry: None,
