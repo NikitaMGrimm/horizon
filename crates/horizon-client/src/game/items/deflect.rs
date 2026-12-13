@@ -26,7 +26,7 @@ pub(super) const REDIRECTABLE_TAG: &str = "minecraft:redirectable_projectile";
 /// `Projectile.isPickable`'s tag test over the tag's member type names, with
 /// the stuck check: a stuck projectile is no target.
 pub(super) fn redirectable_in(p: &Projectile, members: &HashSet<String>) -> bool {
-    !p.stuck && members.contains(p.kind.id())
+    !p.stuck && members.contains(p.entity_type())
 }
 
 /// A projectile a player's blow reaches over member type names: a redirectable
@@ -173,7 +173,7 @@ impl Game<'_> {
     /// `Projectile.isPickable`'s tag test with the stuck check: a stuck
     /// projectile is no target.
     pub(in crate::game) fn redirectable_projectile(&self, p: &Projectile) -> bool {
-        !p.stuck && self.is_redirectable_type(p.kind.id())
+        !p.stuck && self.is_redirectable_type(p.entity_type())
     }
 
     /// A projectile a player's blow reaches: a redirectable one, or a shulker
@@ -400,6 +400,31 @@ mod tests {
         let mut stuck_arrow = arrow.clone();
         stuck_arrow.stuck = true;
         assert!(!redirectable_in(&stuck_arrow, &packed), "stuck is no target");
+
+        // A spectral arrow is its own entity type, not an arrow's: the tag
+        // is asked by entity type, so each answers independently.
+        let spectral = Projectile::new(
+            ProjectileKind::Arrow {
+                base_damage: 2.0,
+                critical: false,
+                effect: Some(("minecraft:glowing", 200)),
+            },
+            at,
+            None,
+        );
+        assert_eq!(spectral.entity_type(), "minecraft:spectral_arrow");
+        assert!(
+            !redirectable_in(&spectral, &packed),
+            "an arrow in the tag does not carry a spectral arrow"
+        );
+        assert!(redirectable_in(
+            &spectral,
+            &members(&["minecraft:spectral_arrow"])
+        ));
+        assert!(
+            !redirectable_in(&arrow, &members(&["minecraft:spectral_arrow"])),
+            "nor the other way round"
+        );
 
         // A shulker bullet takes a blow whatever the tag holds, with no pick
         // radius round its box; a small fireball takes none.

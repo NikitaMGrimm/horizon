@@ -526,7 +526,7 @@ impl Game<'_> {
         i: usize,
         fields: &(Option<Who>, Option<[i32; 4]>, Option<u32>),
     ) {
-        let redirectable = self.is_redirectable_type(self.creatures.projectiles[i].kind.id());
+        let redirectable = self.is_redirectable_type(self.creatures.projectiles[i].entity_type());
         self.creatures.projectiles.update(i, |p| {
             if redirectable {
                 (p.owner, p.owner_uuid, p.guest) = *fields;
@@ -553,7 +553,7 @@ impl Game<'_> {
         if with_entity!(self, handle, e => e.ignores_explosion(blast)) {
             return;
         }
-        let redirectable = self.is_redirectable_type(self.creatures.projectiles[i].kind.id());
+        let redirectable = self.is_redirectable_type(self.creatures.projectiles[i].entity_type());
         self.creatures.projectiles.update(i, |p| {
             if !redirectable {
                 return;
