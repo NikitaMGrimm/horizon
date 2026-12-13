@@ -261,6 +261,7 @@ impl StockContainer {
     /// behaviour, whatever the block's own name ends with.
     pub fn for_block(block: &str, template: Option<&str>) -> Option<Self> {
         let path = template.unwrap_or(block).strip_prefix("minecraft:")?;
+        let unwaxed = path.strip_prefix("waxed_").unwrap_or(path);
         Some(match path {
             "chest" | "trapped_chest" => Self::CHEST,
             "barrel" => Self::BARREL,
@@ -273,10 +274,48 @@ impl StockContainer {
             "blast_furnace" => Self::titled("container.blast_furnace"),
             "brewing_stand" => Self::titled("container.brewing"),
             "crafter" => Self::titled("container.crafter"),
-            p if p.ends_with("copper_chest") => Self::CHEST,
-            p if p.ends_with("shulker_box") => Self::SHULKER_BOX,
+            // The exact vanilla copper chest family (four weathering states,
+            // waxed or not), not anything ending in `copper_chest`.
+            _ if matches!(
+                unwaxed,
+                "copper_chest"
+                    | "exposed_copper_chest"
+                    | "weathered_copper_chest"
+                    | "oxidized_copper_chest"
+            ) =>
+            {
+                Self::CHEST
+            }
+            _ if Self::is_shulker_path(path) => Self::SHULKER_BOX,
             _ => return None,
         })
+    }
+
+    /// A vanilla shulker box path: the plain box, or one of the sixteen
+    /// dyed colours — not anything ending in `shulker_box`.
+    fn is_shulker_path(path: &str) -> bool {
+        path == "shulker_box"
+            || matches!(
+                path.strip_suffix("_shulker_box"),
+                Some(
+                    "white"
+                        | "orange"
+                        | "magenta"
+                        | "light_blue"
+                        | "yellow"
+                        | "lime"
+                        | "pink"
+                        | "gray"
+                        | "light_gray"
+                        | "cyan"
+                        | "purple"
+                        | "blue"
+                        | "brown"
+                        | "green"
+                        | "red"
+                        | "black"
+                )
+            )
     }
 }
 
@@ -452,6 +491,27 @@ impl SkullSkin {
 fn container_size(name: &str) -> Option<usize> {
     stock_container(name).and_then(|container| container.slots)
 }
+/// A vanilla shelf block: `minecraft:<wood>_shelf` for each wood type, not
+/// anything ending in `_shelf`.
+fn is_vanilla_shelf(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("minecraft:"),
+        Some(
+            "oak_shelf"
+                | "spruce_shelf"
+                | "birch_shelf"
+                | "jungle_shelf"
+                | "acacia_shelf"
+                | "cherry_shelf"
+                | "dark_oak_shelf"
+                | "pale_oak_shelf"
+                | "mangrove_shelf"
+                | "bamboo_shelf"
+                | "crimson_shelf"
+                | "warped_shelf"
+        )
+    )
+}
 fn is_skull(name: &str) -> bool {
     name.ends_with("_skull") || (name.ends_with("_head") && name != "minecraft:piston_head")
 }
@@ -477,12 +537,7 @@ impl StockItemContainer {
             "minecraft:brewing_stand" => Self::Brewing,
             "minecraft:jukebox" => Self::Jukebox,
             "minecraft:chiseled_bookshelf" => Self::Bookshelf,
-            n if n
-                .strip_prefix("minecraft:")
-                .is_some_and(|p| p == "shelf" || p.ends_with("_shelf")) =>
-            {
-                Self::Shelf
-            }
+            n if is_vanilla_shelf(n) => Self::Shelf,
             _ => Self::Chest(container_size(name)?),
         })
     }
@@ -782,9 +837,7 @@ impl BlockEntity {
             Self::Skull(_) => is_skull(name),
             Self::Banner(_) => name.ends_with("_banner"),
             Self::CopperGolemStatue(_) => name.ends_with("copper_golem_statue"),
-            Self::Shelf(_) => name
-                .strip_prefix("minecraft:")
-                .is_some_and(|p| p == "shelf" || p.ends_with("_shelf")),
+            Self::Shelf(_) => is_vanilla_shelf(name),
             Self::Mod(m) => crate::block_entity_types::type_for(name) == Some(m.id()),
             Self::Beehive(_) => matches!(name, "minecraft:beehive" | "minecraft:bee_nest"),
             Self::Campfire(_) => {
@@ -1168,6 +1221,9 @@ mod tests {
         );
         assert!(is_shulker_block("minecraft:red_shulker_box"));
         assert_eq!(container_size("minecraft:red_shulker_box"), Some(27));
+        // A fake vanilla shelf is not a shelf factory either.
+        assert!(StockItemContainer::for_factory("minecraft:fake_shelf").is_none());
+        assert!(StockItemContainer::for_factory("mymod:oak_shelf").is_none());
     }
 
     /// A template that is not a vanilla container template — another
@@ -1180,6 +1236,10 @@ mod tests {
             "other:shulker_box",
             "minecraft:stone",
             "minecraft:copper_chest_block",
+            "minecraft:foo:shulker_box",
+            "minecraft:fake_copper_chest",
+            "minecraft:fake_shulker_box",
+            "minecraft:notacolor_shulker_box",
             "chest",
             "",
         ] {

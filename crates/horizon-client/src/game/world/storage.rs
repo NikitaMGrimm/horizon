@@ -3,7 +3,7 @@
 //! player's `PlayerEnderChestContainer`, saved as `EnderItems`).
 use super::Game;
 use horizon_client::{
-    containers::{BlockEntity, ChestHalf, is_chest_block, is_shulker_block},
+    containers::{BlockEntity, ChestHalf, default_name_key, is_chest_block, is_shulker_block},
     items::ItemStack,
     text::Text,
 };
@@ -62,20 +62,10 @@ impl Game<'_> {
             .get(self.world.block(pos[0], pos[1], pos[2]))
             .name
             .clone();
-        let container = is_shulker_box(&name)
-            || is_chest_block(&name)
-            || matches!(
-                name.trim_start_matches("minecraft:"),
-                "barrel"
-                    | "hopper"
-                    | "dispenser"
-                    | "dropper"
-                    | "furnace"
-                    | "blast_furnace"
-                    | "smoker"
-                    | "brewing_stand"
-                    | "crafter"
-            );
+        // The stock containers (storage, the furnaces, the brewing stand
+        // and the crafter), by declared vanilla template where the block
+        // has one.
+        let container = default_name_key(&name).is_some();
         // ChestBlock.getMenuProvider: none while either half is blocked.
         if !container || self.chest_menu_blocked(key, &name) {
             return;
