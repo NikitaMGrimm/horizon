@@ -3961,7 +3961,8 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
     );
     put(&mut tag, "FallFlying", Tag::Byte(i8::from(a.fall_flying)));
     put(&mut tag, "Air", Tag::Short(a.air_supply as i16));
-    put(&mut tag, "PortalCooldown", Tag::Int(a.portal_cooldown));
+    // PortalCooldown is not written here: the game layer's portal state
+    // (`Game::portals`) owns it and overwrites it at save (`save_portal_cooldown`).
     put(&mut tag, "Fire", Tag::Short(a.fire_ticks as i16));
     // ArmorStand.addAdditionalSaveData: the `Pose` parts that are not default.
     let pose: Vec<(&str, Tag)> = ArmorStand::POSE_KEYS
@@ -4030,9 +4031,10 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
     a.death_time = i32::from(number(tag.get("DeathTime")).unwrap_or(0) as i16);
     a.hurt_time = i32::from(number(tag.get("HurtTime")).unwrap_or(0) as i16);
     a.absorption_amount = float(tag.get("AbsorptionAmount")).unwrap_or(0.0) as f32;
-    // Entity.load: `getIntOr("Air", getMaxAirSupply())` and `getIntOr("PortalCooldown", 0)`.
+    // Entity.load: `getIntOr("Air", getMaxAirSupply())`. PortalCooldown is
+    // restored by the game layer's portal state (`restore_portal_cooldown`),
+    // not by the stand.
     a.air_supply = number(tag.get("Air")).map_or(300, |air| air as i32);
-    a.portal_cooldown = number(tag.get("PortalCooldown")).unwrap_or(0) as i32;
     a.fall_flying = flag(tag, "FallFlying");
     a.fire_ticks = i32::from(number(tag.get("Fire")).unwrap_or(0) as i16);
     a.custom_name = tag.get("CustomName").map(name_text);

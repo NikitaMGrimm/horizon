@@ -1935,9 +1935,6 @@ pub struct ArmorStand {
     pub absorption_amount: f32,
     /// `Entity`'s air supply (`Air`): refills by 4 a tick below the max (300).
     pub air_supply: i32,
-    /// `Entity.portalCooldown`: counted down by `processPortalCooldown` at
-    /// the head of the stand's tick (`Entity.baseTick` -> `handlePortal`).
-    pub portal_cooldown: i32,
     /// `LivingEntity` shared flag 7 (`FallFlying`): `updateFallFlying`
     /// clears it in `aiStep` when the stand cannot glide.
     pub fall_flying: bool,
@@ -2259,7 +2256,6 @@ impl ArmorStand {
             hurt_time: 0,
             absorption_amount: 0.0,
             air_supply: 300,
-            portal_cooldown: 0,
             fall_flying: false,
             fall_fly_ticks: 0,
             id,

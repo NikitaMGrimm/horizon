@@ -1349,19 +1349,18 @@ impl Game<'_> {
         self.tick_saved_invulnerable_time(self.armor_stands[i].id);
         self.armor_stand_location_effects(i, false);
         // The living counters, in vanilla's order (`LivingEntity.baseTick`
-        // over `Entity.baseTick`): portal cooldown first
-        // (`handlePortal` -> `processPortalCooldown`), then air, then hurt
-        // time, then death. Each runs before the rest shortcut below, and
-        // `stand_rest_key` refuses a stand any of them is still counting.
+        // over `Entity.baseTick`): air, then hurt time, then death.
+        // (PortalCooldown counts down in the portal pass, which owns it.)
+        // Each runs before the rest shortcut below, and `stand_rest_key`
+        // refuses a stand any of them is still counting.
         let a = &mut self.armor_stands[i];
-        if a.portal_cooldown > 0 {
-            a.portal_cooldown -= 1;
-        }
         // Air below the max refills by 4 a tick (`increaseAirSupply`), in
         // water too: a stand is in `#can_breathe_under_water`, so it never
         // takes the drowning branch, and it holds no Breath of the Nautilus
         // effect, so the water branch's refill check passes either way.
-        if a.air_supply < 300 {
+        // Vanilla refills only while alive (`isAlive`); hurt and death
+        // counting below run regardless.
+        if a.health > 0.0 && a.air_supply < 300 {
             a.air_supply = (a.air_supply + 4).min(300);
         }
         if a.hurt_time > 0 {
