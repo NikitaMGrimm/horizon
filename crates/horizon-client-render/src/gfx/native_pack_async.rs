@@ -39,6 +39,7 @@ pub(in crate::gfx) struct OwnedTerrainShape {
     pub pbr: Option<[wgpu::Texture; 2]>,
     pub entity_maps: [Option<wgpu::Texture>; 2],
     pub looks_layout: Option<wgpu::BindGroupLayout>,
+    pub mesh: Option<super::native_material::MeshShape>,
 }
 
 impl OwnedTerrainShape {
@@ -64,6 +65,7 @@ impl OwnedTerrainShape {
             pbr: self.pbr.as_ref(),
             entity_maps: [self.entity_maps[0].as_ref(), self.entity_maps[1].as_ref()],
             looks,
+            mesh: self.mesh.as_ref(),
         }
     }
 }

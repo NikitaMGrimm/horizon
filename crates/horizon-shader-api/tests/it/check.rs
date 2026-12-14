@@ -120,6 +120,153 @@ fn the_options_sizing_the_shadow_map_need_no_override() {
 }
 
 #[test]
+fn sky_orbit_and_tilt_options_need_no_override_and_day_count_compiles() {
+    let manifest = "\
+schema = 1
+id = \"sky_opts\"
+name = \"Sky opts\"
+version = \"1\"
+api = \"0.2\"
+[sky]
+file = \"sky.wgsl\"
+sun_path_rotation_option = \"tilt\"
+moon_period = 8.0
+moon_period_option = \"orbit\"
+[[options]]
+id = \"tilt\"
+name = \"Tilt\"
+type = \"int\"
+min = -90
+max = 90
+default = -20
+[[options]]
+id = \"orbit\"
+name = \"Orbit\"
+type = \"bool\"
+default = true
+";
+    let sky = "\
+fn sky(input: SkyInput) -> vec4<f32> {
+    let day = f32(frame.day_count % 8u) / 8.0;
+    return vec4<f32>(max(input.direction * 0.5 + 0.5, vec3<f32>(day)), 1.0);
+}
+";
+    let files = [(MANIFEST, manifest), ("sky.wgsl", sky)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    let report = check(&Pack::from_files(files).unwrap()).unwrap();
+    let stage = report.sky.unwrap();
+    assert_eq!(stage.sun_path_rotation_option.as_deref(), Some("tilt"));
+    assert_eq!(stage.moon_period, Some(8.0));
+    assert_eq!(stage.moon_period_option.as_deref(), Some("orbit"));
+}
+
+#[test]
+fn world_and_darkness_frame_fields_compile_when_named() {
+    let manifest = "\
+schema = 1
+id = \"world_fields\"
+name = \"World fields\"
+version = \"1\"
+api = \"0.2\"
+[[post]]
+file = \"post.wgsl\"
+";
+    let post = "\
+fn post(input: PostInput) -> vec4<f32> {
+    let pos = vec3<f32>(frame.camera_block % vec3<i32>(64)) + frame.camera_fraction;
+    let h = f32(frame.world_height + frame.logical_height - frame.min_y);
+    let flags = f32(frame.has_skylight + frame.has_ceiling);
+    return vec4<f32>(input.color.rgb * (1.0 - frame.darkness_factor) + pos * 0.0 + vec3<f32>((h + flags) * 0.0), 1.0);
+}
+";
+    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    check(&Pack::from_files(files).unwrap()).unwrap();
+}
+
+#[test]
+fn naming_either_end_flash_field_exposes_the_pair() {
+    let manifest = r#"
+schema = 1
+id = "end_flash"
+name = "End flash"
+version = "1"
+api = "0.2"
+[[post]]
+file = "post.wgsl"
+"#;
+    for expression in ["frame.end_flash", "frame.end_flash_direction.y"] {
+        let post = format!(
+            "fn post(input: PostInput) -> vec4<f32> {{ return input.color * {expression}; }}"
+        );
+        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
+            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+            .into();
+        let pack = Pack::from_files(files).unwrap();
+        check(&pack).unwrap();
+        let composed =
+            horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+        assert!(composed.contains("end_flash: f32"));
+        assert!(composed.contains("end_flash_direction: vec3<f32>"));
+    }
+}
+
+#[test]
+fn naming_boss_battle_exposes_the_field() {
+    let manifest = r#"
+schema = 1
+id = "boss_battle"
+name = "Boss battle"
+version = "1"
+api = "0.2"
+[[post]]
+file = "post.wgsl"
+"#;
+    let post =
+        "fn post(input: PostInput) -> vec4<f32> { return input.color * f32(frame.boss_battle); }";
+    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    let pack = Pack::from_files(files).unwrap();
+    check(&pack).unwrap();
+    let composed = horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+    assert!(composed.contains("boss_battle: u32"));
+
+    let plain = "fn post(input: PostInput) -> vec4<f32> { return input.color; }";
+    let files = [(MANIFEST, manifest), ("post.wgsl", plain)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    let pack = Pack::from_files(files).unwrap();
+    check(&pack).unwrap();
+    let composed = horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+    assert!(!composed.contains("boss_battle: u32"));
+}
+
+#[test]
+fn a_pack_can_read_lightning_without_requesting_end_flash() {
+    let manifest = r#"
+schema = 1
+id = "lightning"
+name = "Lightning"
+version = "1"
+api = "0.2"
+[[post]]
+file = "post.wgsl"
+"#;
+    let post = "fn post(input: PostInput) -> vec4<f32> { return frame.lightning; }";
+    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    let pack = Pack::from_files(files).unwrap();
+    check(&pack).unwrap();
+    let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+    assert!(composed.contains("lightning: vec4<f32>"));
+    assert!(!composed.contains("end_flash: f32"));
+}
+
+#[test]
 fn overrides_match_the_options() {
     let post = "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n";
     one(
@@ -537,6 +684,16 @@ fn entity_pack(entity: &str) -> Result<horizon_shader_api::Report, Vec<Problem>>
     check(&Pack::from_files(files).unwrap())
 }
 
+/// A pack of the entity stage alone, with `[entity] entity_maps = true`.
+fn entity_maps_pack(entity: &str) -> Result<horizon_shader_api::Report, Vec<Problem>> {
+    let manifest = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+                    [entity]\nfile = \"entity.wgsl\"\nentity_maps = true\n";
+    let files = [(MANIFEST, manifest), ("entity.wgsl", entity)]
+        .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
+        .into();
+    check(&Pack::from_files(files).unwrap())
+}
+
 #[test]
 fn the_entity_stage_is_checked_like_the_material_s() {
     // It reads its input, the frame, the shadow maps and the coloured-light grid.
@@ -616,16 +773,34 @@ fn the_entity_stage_is_checked_like_the_material_s() {
     );
 }
 
-/// `entity_normal_map` and `entity_specular_map` are there for a pack whose files name one, which
-/// the renderer then binds (`entity_maps`), and only then: elsewhere they are unknown names.
+/// `entity_normal_map` and `entity_specular_map` are there for a pack that sets
+/// `[entity] entity_maps`, which the renderer then binds (`entity_maps`), and only then:
+/// without the key they are unknown names, and a pack's own definition of one stands.
 #[test]
-fn an_entity_stage_has_the_atlas_maps_where_it_names_them() {
+fn an_entity_stage_has_the_atlas_maps_under_entity_maps() {
     let reads = "fn entity(input: EntityInput) -> Surface {\n    \
                  let n = entity_normal_map(input.uv);\n    \
                  return Surface(input.albedo * entity_specular_map(input.uv).r * n.b);\n}\n";
-    assert!(entity_pack(reads).unwrap().stages[0].entity_maps());
+    assert!(entity_maps_pack(reads).unwrap().stages[0].entity_maps());
     let plain = "fn entity(input: EntityInput) -> Surface { return Surface(input.albedo); }\n";
     assert!(!entity_pack(plain).unwrap().stages[0].entity_maps());
+    assert!(entity_pack(reads).is_err(), "the helpers need the key");
+    let own = "fn entity_normal_map(uv: vec2<f32>) -> vec4<f32> {\n    \
+               return vec4<f32>(0.5, 0.5, 1.0, 1.0); }\n\
+               fn entity(input: EntityInput) -> Surface {\n    \
+               return Surface(entity_normal_map(input.uv));\n}\n";
+    assert!(!entity_pack(own).unwrap().stages[0].entity_maps());
+}
+
+/// `EntityInput.entity_material` is there for a pack whose files name it, and only then.
+#[test]
+fn an_entity_stage_has_its_material_id_where_it_names_it() {
+    let reads = "fn entity(input: EntityInput) -> Surface {\n    \
+                 return Surface(input.albedo * f32(input.entity_material));\n}\n";
+    let report = entity_pack(reads).unwrap();
+    assert!(report.stages[0].entity_material());
+    let plain = "fn entity(input: EntityInput) -> Surface { return Surface(input.albedo); }\n";
+    assert!(!entity_pack(plain).unwrap().stages[0].entity_material());
 }
 
 /// A pack with `[ray_tracing]` whose post pass is `post`.
@@ -1386,7 +1561,7 @@ fn a_traced_pack_that_doesn_t_name_ray_entity_composes_as_before() {
         hashes,
         [
             "799b33836c979da0988245348c9d7ed9bb42b16f499794e7dcfc711b9fadc7cd",
-            "dccdd1f28f0ea7624e8a4c006f80196bf2311c61dc116e29ae33878c97ac0a06",
+            "6f2972cbf3fe4e356bfa0b2cb640b00c4ff4ecda46df564c525110b0f9e3e07b",
             "e646501b8bcd9097579a8bcb14e11710439d85617dfc61b044bde4e0490c8681",
             "6c25d87e7bd62b1d8ba9fccc35d6ef6426a845e344e3bf45c197afdf1bdb7db2",
         ]
@@ -1430,7 +1605,7 @@ fn a_traced_pack_that_reads_no_hit_look_composes_as_before() {
         hashes,
         [
             "4f8521322a8e7da2f5eef9345eafa5e0a03329d460e7ccfdb5dc7c30de5e0342",
-            "cf83d4f5161d6cff5cce8e868f0e683533f088620d14a442b154b098c7f77682",
+            "7c79426cd25ad64e51b9a396d928326fecf08fe5596da36e95fc49a338887a6a",
             "dd8aade96c75cdd11a2866b8ab9164c7a7d36355d317dc527de0b1eba4f4880c",
             "1e944762ceee869009feb9a014806d08aa635aa706fb2683cdf1b28e4b325880",
         ]
