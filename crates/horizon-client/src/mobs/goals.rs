@@ -860,9 +860,13 @@ impl Mob {
         }
         match who {
             Who::Player => self.spares_players(w),
-            Who::Mob(id) => w
-                .seen(id)
-                .is_some_and(|s| refuses_attack_type(self.species(), s.species)),
+            Who::Mob(id) => {
+                // `Mob.canAttack` refuses a Ghast for every mob (`refuses_attack_type`), and a mod can
+                // switch a mob out of every selector (`BehaviourFlags::untargetable`).
+                w.seen(id).is_some_and(|s| {
+                    !s.targetable || refuses_attack_type(self.species(), s.species)
+                })
+            }
         }
     }
     /// The setter's own refusal (arismoko/horizon#1175), one rule both the write handle and
@@ -961,6 +965,17 @@ impl Mob {
     /// forCombat().ignoreInvisibilityTesting() for the player: the check for
     /// a target the mob already has, which ignores the visibility scaling.
     pub fn can_keep_target_player(&mut self, w: &MobWorld, range: f64) -> bool {
+        self.can_target_player_ignoring_visibility(w, range, true)
+    }
+    /// forCombat().ignoreInvisibilityTesting() for the player, with the
+    /// line-of-sight test optional (the `*_IGNORE_LINE_OF_SIGHT` conditions
+    /// drop it): alive, not creative, within the unscaled range.
+    pub fn can_target_player_ignoring_visibility(
+        &mut self,
+        w: &MobWorld,
+        range: f64,
+        check_sight: bool,
+    ) -> bool {
         let Some(p) = w.selected_player() else {
             return false;
         };
@@ -970,12 +985,18 @@ impl Mob {
         if p.creative || p.allies.contains(&self.id) {
             return false;
         }
-        self.player_in_range(w, range, true, false)
+        self.player_in_range(w, range, check_sight, false)
     }
     /// TargetingConditions.forNonCombat().range(range).test for the player
     /// (seen by anyone, within range scaled by visibility, in sight).
     pub fn can_see_player(&mut self, w: &MobWorld, range: f64) -> bool {
         self.player_in_range(w, range, true, true)
+    }
+    /// forNonCombat().ignoreInvisibilityTesting() for the player: a target
+    /// the mob already has (`Sensor.isEntityTargetable`'s attack-target
+    /// arm), seen by anyone within the unscaled range, in sight.
+    pub fn can_see_player_ignoring_visibility(&mut self, w: &MobWorld, range: f64) -> bool {
+        self.player_in_range(w, range, true, false)
     }
     /// `TargetingConditions.forNonCombat().range(range).ignoreLineOfSight()`
     /// for the player (still scaled by visibility).
@@ -1489,16 +1510,15 @@ impl Goal for MeleeAttack {
                 cx,
             );
         } else if self.until_attack <= 0 && m.within_melee_range(cx.w, &t) && m.sees(cx.w, who) {
-            let interval = match self.baby_interval {
-                Some(baby) if m.is_baby() => baby,
-                _ => self.interval,
-            };
-            self.until_attack = adjusted(true, interval);
-            m.swing_for_attack(false);
-            super::ai::do_hurt_target(m, who, cx);
-            // `Fox.this.playSound(FOX_BITE, 1.0F, 1.0F)`: `Entity.playSound`, skipped when silent.
+            let interval = self.baby_interval.filter(|_| m.is_baby());
+            self.until_attack = adjusted(true, interval.unwrap_or(self.interval));
             if let Some(sound) = self.bite {
+                // `Fox.FoxMeleeAttackGoal`: hurts and plays `FOX_BITE` without swinging.
+                super::ai::do_hurt_target(m, who, cx);
                 m.sound(sound, cx.events);
+            } else {
+                m.swing_for_attack(false);
+                super::ai::do_hurt_target(m, who, cx);
             }
         }
         if self.zombie {
@@ -1782,6 +1802,7 @@ impl Goal for NearestTarget {
                 let w = cx.w;
                 let accepts = move |s: &Seen| {
                     s.id != id
+                        && s.targetable
                         && !s.playing_dead
                         && !illager_spares(attacker, s)
                         && !refuses_attack_type(attacker, s.species)
@@ -1798,31 +1819,28 @@ impl Goal for NearestTarget {
                         }
                 };
                 let mut nearest = None;
-                let candidates: Vec<(u32, Vec3)> = match prey {
-                    Prey::Species(list) | Prey::PlayerOrSpecies(list) => {
-                        cx.w.nearby_species(pos, range, list, accepts)
-                            .map(|s| (s.id, s.position))
-                            .collect()
-                    }
-                    _ => {
-                        cx.w.nearby(pos, range, accepts)
-                            .map(|s| (s.id, s.position))
-                            .collect()
-                    }
-                };
-                for (cid, cpos) in candidates {
-                    if m.distance_sqr(cpos) > cx.w.reach_sqr(cid, m, range) {
-                        continue;
+                let mut check = |s: &Seen| -> bool {
+                    let (cid, cpos) = (s.id, s.position);
+                    if m.distance_sqr(cpos) > w.reach_sqr(cid, m, range) {
+                        return false;
                     }
                     if self.beyond_sqr.is_some_and(|d| m.distance_sqr(cpos) <= d) {
-                        continue;
+                        return false;
                     }
-                    if !m.sees(cx.w, Who::Mob(cid)) {
-                        continue;
+                    if !m.sees(w, Who::Mob(cid)) {
+                        return false;
                     }
                     self.found = Some(Who::Mob(cid));
                     nearest = Some(cpos.distance_squared(pos));
-                    break;
+                    true
+                };
+                match prey {
+                    Prey::Species(list) | Prey::PlayerOrSpecies(list) => {
+                        let _ = w.nearby_species(pos, range, list, accepts).any(&mut check);
+                    }
+                    _ => {
+                        let _ = w.nearby(pos, range, accepts).any(&mut check);
+                    }
                 }
                 // `getNearestEntity` over one list of players and mobs: the
                 // player wins only when it is nearer to the eyes than the
@@ -2742,8 +2760,8 @@ impl Goal for EatBlock {
             m.position.y.floor() as i32,
             m.position.z.floor() as i32,
         );
-        let here = cx.w.block_name(x, y, z).to_owned();
-        cx.w.has_tag("minecraft:edible_for_sheep", &here)
+        let here = cx.w.block_name(x, y, z);
+        cx.w.has_tag("minecraft:edible_for_sheep", here)
             || cx.w.block_name(x, y - 1, z) == "minecraft:grass_block"
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -2773,11 +2791,11 @@ impl Goal for EatBlock {
                 m.position.y.floor() as i32,
                 m.position.z.floor() as i32,
             );
-            let here = cx.w.block_name(x, y, z).to_owned();
+            let here = cx.w.block_name(x, y, z);
             // EatBlockGoal.tick: both halves of the world change sit behind
             // MOB_GRIEFING (`ifeq 89`, `ifeq 182` in the bytecode); `Mob.ate`
             // runs either way, so a sheep still sheds its wool and ages up.
-            if cx.w.has_tag("minecraft:edible_for_sheep", &here) {
+            if cx.w.has_tag("minecraft:edible_for_sheep", here) {
                 if cx.w.can_grief(m.id) {
                     cx.events.push(MobEvent::BreakBlock {
                         pos: [x, y, z],
@@ -2966,7 +2984,12 @@ impl MoveToBlock {
         w: &MobWorld,
         valid: impl Fn(&MobWorld, [i32; 3]) -> bool,
     ) -> bool {
-        match self.walk(block_of(m), |p| valid(w, p)) {
+        // `MoveToBlockGoal.findNearestBlock`: `mob.isWithinHome(pos) &&
+        // isValidTarget(level, pos)`, home first.
+        let home = m.ai.home;
+        match self.walk(block_of(m), |p| {
+            home.is_none_or(|(c, r)| within_home(c, r, p)) && valid(w, p)
+        }) {
             Some(p) => {
                 self.block = p;
                 true
@@ -3927,6 +3950,47 @@ mod move_to_block_tests {
         }
         let goal = MoveToBlock::new(1.0, 24, 2);
         assert_eq!(goal.walk([5, 64, 5], |_| true), Some([5, 63, 5]));
+    }
+
+    /// `MoveToBlockGoal.findNearestBlock`: a cell counts only when it is
+    /// within the mob's home (`isWithinHome`) and valid, so a mob with a
+    /// home (a leashed one) is never sent to a valid block outside its
+    /// radius, while a homeless mob still finds that same block.
+    #[test]
+    #[ignore = "daily"]
+    fn the_search_stays_within_the_mobs_home() {
+        use crate::mobs::world::with_test_world;
+        use crate::mobs::{Mob, sensor_scan_tests};
+        use horizon_core::geometry::Vec3;
+        assert!(
+            with_test_world(&[], |w, _| {
+                let kind = sensor_scan_tests::kind();
+                let mob = |home: Option<([i32; 3], i32)>| {
+                    let mut m = Mob::new(1, kind.clone(), Vec3::new(20.5, 64.0, 0.5), 0.0);
+                    m.ai.home = home;
+                    m
+                };
+                // The only valid cell is the mob's own, 20 from the home centre.
+                let own_cell = |_: &crate::mobs::MobWorld, p: [i32; 3]| p == [20, 63, 0];
+                let mut goal = MoveToBlock::new(1.0, 24, 1);
+                assert!(
+                    !goal.find_nearest(&mob(Some(([0, 64, 0], 6))), w, own_cell),
+                    "the valid cell outside the home radius is not taken"
+                );
+                let mut goal = MoveToBlock::new(1.0, 24, 1);
+                assert!(
+                    goal.find_nearest(&mob(None), w, own_cell),
+                    "with no home the same cell is taken"
+                );
+                let mut goal = MoveToBlock::new(1.0, 24, 1);
+                assert!(
+                    goal.find_nearest(&mob(Some(([0, 64, 0], 6))), w, |_, p| p == [5, 63, 0]),
+                    "a valid cell inside the home radius is taken"
+                );
+                assert_eq!(goal.block, [5, 63, 0]);
+            }),
+            "vanilla data is missing"
+        );
     }
 }
 

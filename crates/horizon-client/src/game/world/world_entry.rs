@@ -132,6 +132,7 @@ impl Game<'_> {
             }
             Some(PendingWorldEntry::Server {
                 address,
+                server_name,
                 name,
                 cookies,
                 lan,
@@ -141,7 +142,14 @@ impl Game<'_> {
                 if quick_play {
                     self.connect_quick_play(&address, &name)?;
                 } else {
-                    self.connect_server_with_options(&address, &name, cookies, lan, realm)?;
+                    self.connect_server_with_options(
+                        &address,
+                        &name,
+                        cookies,
+                        lan,
+                        realm,
+                        server_name.as_deref(),
+                    )?;
                 }
             }
             Some(PendingWorldEntry::StudioReplay(path)) => {
@@ -271,6 +279,61 @@ impl Game<'_> {
     pub(super) fn items(&self) -> &Items {
         world_items!(self)
     }
+    pub(super) fn world_movement(
+        &self,
+    ) -> &horizon_world::movement_properties::BoundMovementProperties {
+        world_movement!(self)
+    }
+    pub(super) fn world_climbing(&self) -> &horizon_world::climbing::ClimbingRegistry<'static> {
+        world_climbing!(self)
+    }
+    pub(super) fn build_motion_tables(
+        &self,
+        items: &Items,
+    ) -> Result<(
+        horizon_world::movement_properties::BoundMovementProperties,
+        horizon_world::climbing::ClimbingRegistry<'static>,
+    )> {
+        let registry = self.pack.assets.registry;
+        let block_tag_set = |name: &str| -> std::collections::BTreeSet<String> {
+            items
+                .block_tags
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|block| registry.default_state(block).is_some())
+                .cloned()
+                .collect()
+        };
+        let movement = self.motion.blocks.rebind(
+            registry,
+            &horizon_world::movement_properties::MovementTags {
+                fences: block_tag_set("minecraft:fences"),
+                walls: block_tag_set("minecraft:walls"),
+                suppresses_bounce: block_tag_set("minecraft:suppresses_bounce"),
+            },
+        )?;
+        let climbing = horizon_world::climbing::ClimbingRegistry::new(
+            registry,
+            &horizon_client::motion::trapdoor_blocks(self.res.facts()),
+            &block_tag_set("minecraft:climbable"),
+            &block_tag_set("minecraft:can_glide_through"),
+        )?;
+        Ok((movement, climbing))
+    }
+    pub(super) fn set_server_items(&mut self, items: Option<Arc<Items>>) {
+        self.server_motion =
+            items
+                .as_deref()
+                .and_then(|items| match self.build_motion_tables(items) {
+                    Ok((movement, climbing)) => Some(ServerMotionTables { movement, climbing }),
+                    Err(error) => {
+                        log::warn!("Horizon: failed to rebind server motion tables: {error}");
+                        None
+                    }
+                });
+        self.server_items = items;
+    }
     pub(super) fn mob_suffocation(
         &self,
     ) -> &horizon_world::suffocation::SuffocationRegistry<'static> {
@@ -301,6 +364,14 @@ impl Game<'_> {
     pub(in crate::game) fn player_breathes_under_water(&self) -> bool {
         self.entity_type_tags()
             .get(horizon_client::mobs::ai::CAN_BREATHE_UNDER_WATER)
+            .is_some_and(|members| members.contains("minecraft:player"))
+    }
+    /// `EntityType.is(CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE)` for a player: a
+    /// kinetic spear's stab does not dismount it. Vanilla's tag doesn't list
+    /// `minecraft:player`; a data pack can add it.
+    pub(in crate::game) fn player_cannot_be_dismounted_by_item_usage(&self) -> bool {
+        self.entity_type_tags()
+            .get("minecraft:cannot_be_dismounted_by_item_usage")
             .is_some_and(|members| members.contains("minecraft:player"))
     }
     pub(super) fn recipes(&self) -> &Recipes {
@@ -335,7 +406,7 @@ impl Game<'_> {
         reload: bool,
         root: &std::path::Path,
     ) -> Result<(
-        Option<WorldTables>,
+        Option<Arc<WorldTables>>,
         horizon_client::health::HealthResources,
         Option<mod_api::DatapackRegistrySet>,
     )> {
@@ -439,7 +510,7 @@ impl Game<'_> {
                     (&sources, &recipes),
                 )
             });
-            self.prepare_professions(root, &items, &mut stations)?;
+            self.prepare_professions(&items, &mut stations)?;
             (
                 Arc::new(recipes),
                 Arc::new(stations),
@@ -485,6 +556,7 @@ impl Game<'_> {
             root,
             &overlay,
         );
+        let (movement, climbing) = self.build_motion_tables(&items)?;
         let causes_suffocation = items
             .block_tags
             .get("minecraft:causes_suffocation")
@@ -569,8 +641,10 @@ impl Game<'_> {
         drop(registries);
         conditions.check_errors()?;
         Ok((
-            Some(WorldTables {
+            Some(Arc::new(WorldTables {
                 conditions,
+                movement,
+                climbing,
                 suffocation,
                 files,
                 filters,
@@ -580,7 +654,7 @@ impl Game<'_> {
                 reload_sources,
                 data_maps,
                 pack_tags,
-            }),
+            })),
             health,
             datapack_registries,
         ))
@@ -723,7 +797,7 @@ impl Game<'_> {
         self.send_datapack_snapshots();
         self.refresh_recipe_property_context();
         self.structure_spawns = structure_spawns;
-        self.server_items = None;
+        self.set_server_items(None);
         self.refresh_infiniburn();
         self.install_parts(parts);
         self.invalidate_tagged_shader_ids();
@@ -787,7 +861,7 @@ impl Game<'_> {
     }
     /// Build and publish one server snapshot for this world load or reload.
     pub(super) fn load_server_loot(&mut self) {
-        self.server_items = None;
+        self.set_server_items(None);
         let overlay = pack_files(&self.world_tables);
         let loot = if mod_api::__private::mods().is_empty() {
             horizon_client::structure_blocks::world_loot_data(
@@ -831,7 +905,7 @@ impl Game<'_> {
         {
             let mut items = self.items().clone();
             items.set_loot_tables(loot.tables().clone());
-            self.server_items = Some(Arc::new(items));
+            self.set_server_items(Some(Arc::new(items)));
         }
         self.server_loot.set(loot);
     }
