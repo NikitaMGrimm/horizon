@@ -1564,18 +1564,12 @@ file = \"material.wgsl\"
                     entity_maps: *maps,
                     ..terrain_shape(&globals, &empty)
                 };
-                built[slot] = NativePack::new(
-                    &device,
-                    &queue,
-                    &shape,
-                    report,
-                    &[],
-                    Default::default(),
-                )
-                .map(|(pack, _labels)| {
-                    pack.terrain_layers().is_some() && pack.entity_layers().is_some()
-                })
-                .unwrap_or(false);
+                built[slot] =
+                    NativePack::new(&device, &queue, &shape, report, &[], Default::default())
+                        .map(|(pack, _labels)| {
+                            pack.terrain_layers().is_some() && pack.entity_layers().is_some()
+                        })
+                        .unwrap_or(false);
             }
             Some(built)
         };
