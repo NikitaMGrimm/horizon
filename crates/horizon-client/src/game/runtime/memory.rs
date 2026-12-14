@@ -28,6 +28,12 @@ fn mb_signed(bytes: i64) -> f64 {
     (bytes as f64 / MB * 10.0).round() / 10.0
 }
 
+fn heap_tag_rows(tags: Vec<(&str, isize)>) -> Vec<(String, f64)> {
+    tags.into_iter()
+        .map(|(tag, bytes)| (tag.to_owned(), mb(bytes)))
+        .collect()
+}
+
 fn vec_bytes<T>(v: &Vec<T>) -> usize {
     v.capacity() * size_of::<T>()
 }
@@ -323,10 +329,41 @@ pub(super) struct MemoryReport {
     /// A build with the `heap-owner` feature: mimalloc's heaps, the thread that made each, and
     /// the pages big enough to be one object.
     heaps: Option<Heaps>,
+    /// The shared job pool's workers (`horizon_threads::jobs`): each holds a stack, an allocator heap and
+    /// its sources' buffers while it runs.
+    job_pool: JobPool,
     /// The columns, generation, entities, players, chunk send caches, queues, renderer CPU data and far tiles together.
     named_mb: f64,
     /// Resident memory minus `named_mb`: what no census reaches (it can be negative where the parts overlap).
     unattributed_mb: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct JobPool {
+    max: usize,
+    target: usize,
+    live: usize,
+    peak_live: usize,
+    sleeping: usize,
+    started: u64,
+    ended: u64,
+    busy_s: f64,
+}
+
+impl JobPool {
+    fn now() -> Self {
+        let s = horizon_threads::jobs::pool().stats();
+        Self {
+            max: s.max,
+            target: s.target,
+            live: s.live,
+            peak_live: s.peak_live,
+            sleeping: s.sleeping,
+            started: s.started,
+            ended: s.ended,
+            busy_s: (s.busy.as_secs_f64() * 1000.0).round() / 1000.0,
+        }
+    }
 }
 
 /// `resident - named` in megabytes, None without a resident size.
@@ -744,14 +781,10 @@ impl Game<'_> {
             generation_queue: None,
             far_tiles: far.map(|f| f.0),
             renderer: renderer.map(|r| r.0),
-            heap_by_tag_mb: horizon_threads::HEAP_CENSUS.then(|| {
-                horizon_threads::heap_census::census()
-                    .into_iter()
-                    .take(60)
-                    .map(|(tag, bytes)| (tag.to_string(), mb(bytes.max(0) as u64)))
-                    .collect()
-            }),
+            heap_by_tag_mb: horizon_threads::HEAP_CENSUS
+                .then(|| heap_tag_rows(horizon_threads::heap_census::census())),
             heaps: horizon_threads::HEAP_OWNER.then(heaps),
+            job_pool: JobPool::now(),
             named_mb: mb(named),
             unattributed_mb: unattributed(resident, named),
         };
@@ -779,8 +812,24 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{biggest, flatten_report, unattributed};
+    use super::{biggest, flatten_report, heap_tag_rows, unattributed};
     use serde_json::json;
+
+    #[test]
+    fn the_heap_report_keeps_tags_past_the_largest_sixty() {
+        let names: Vec<_> = (1..=64).rev().map(|mib| format!("tag-{mib}")).collect();
+        let tags = names
+            .iter()
+            .zip((1..=64).rev())
+            .map(|(name, mib)| (name.as_str(), mib << 20))
+            .collect();
+
+        let rows = heap_tag_rows(tags);
+        assert_eq!(rows.len(), 64);
+        assert_eq!(rows[0], ("tag-64".to_owned(), 64.0));
+        assert_eq!(rows[63], ("tag-1".to_owned(), 1.0));
+        assert_eq!(rows.iter().map(|(_, mib)| mib).sum::<f64>(), 2080.0);
+    }
 
     #[test]
     fn unattributed_is_resident_minus_the_named_bytes_and_may_be_negative() {
@@ -810,7 +859,7 @@ mod tests {
         use crate::game::test_pos_guest_tests::{GUEST, game};
         use horizon_client::mobs::Mob;
         let mut resources = None;
-        let mut game = game(&mut resources);
+        let (mut game, _rx) = game(&mut resources);
         game.options.dedicated = Some(Vec::new());
         for (id, kind) in [(1, "cow"), (2, "cow"), (3, "pig")] {
             let kind = game
