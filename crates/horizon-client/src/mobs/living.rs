@@ -5,6 +5,7 @@
 use super::{Mob, MobEvent, MobWorld};
 use crate::health::DamageLevel;
 use crate::{blocks::Fluid, collisions::SceneCollisions};
+use horizon_core::jmath::Floor;
 use horizon_core::{
     geometry::{Aabb, Vec3, trig},
     position::BlockPos,
@@ -53,13 +54,13 @@ pub(super) fn totem_death_effects() -> Vec<crate::items::ConsumeEffect> {
 /// (`(int)(min(0.2F + power / 15, 2.5) * 150)`), none when the fall is within
 /// `safe_fall_distance` (`power = max(floor(fall + 1.0E-6 - safe), 0)`).
 fn landing_dust_count(fall_distance: f64, safe_fall_distance: f64) -> Option<i32> {
-    let power = f64::from(((fall_distance + 1.0e-6 - safe_fall_distance).floor() as i32).max(0));
+    let power = f64::from(((fall_distance + 1.0e-6 - safe_fall_distance).floor_i32()).max(0));
     (power > 0.0).then(|| (150.0 * (f64::from(0.2_f32) + power / 15.0).min(2.5)) as i32)
 }
 /// Where the dust starts: at the mob, or, when its own block is not the one it
 /// landed on (`landing`), on that block's face toward the mob.
 fn landing_dust_at(position: Vec3, landing: [i32; 3]) -> Vec3 {
-    if landing[0] == position.x.floor() as i32 && landing[2] == position.z.floor() as i32 {
+    if landing[0] == position.x.floor_i32() && landing[2] == position.z.floor_i32() {
         return position;
     }
     let dx = position.x - f64::from(landing[0]) - 0.5;
@@ -179,9 +180,9 @@ impl MobWorld<'_> {
         let (lo, hi) = (b.min_position(), b.max_position());
         let mut scene = FlowScene(self);
         let (mut water, mut lava) = (CurrentAccumulator::default(), CurrentAccumulator::default());
-        for x in lo.x.floor() as i32..=(hi.x.ceil() as i32 - 1) {
-            for y in lo.y.floor() as i32..=(hi.y.ceil() as i32 - 1) {
-                for z in lo.z.floor() as i32..=(hi.z.ceil() as i32 - 1) {
+        for x in lo.x.floor_i32()..=(hi.x.ceil() as i32 - 1) {
+            for y in lo.y.floor_i32()..=(hi.y.ceil() as i32 - 1) {
+                for z in lo.z.floor_i32()..=(hi.z.ceil() as i32 - 1) {
                     let p = BlockPos::new(x, y, z);
                     let state = self.fluid_tables.fluid(self.world.block(x, y, z));
                     let current = match state.kind() {
@@ -268,8 +269,7 @@ impl MobWorld<'_> {
     pub fn supporting_block(&self, area: Aabb, from: Vec3) -> Option<[i32; 3]> {
         use horizon_core::geometry::Axis;
         let range = |axis| {
-            (area.min(axis) - 1.0e-7).floor() as i32 - 1
-                ..=(area.max(axis) + 1.0e-7).floor() as i32 + 1
+            (area.min(axis) - 1.0e-7).floor_i32() - 1..=(area.max(axis) + 1.0e-7).floor_i32() + 1
         };
         // Aabb.intersects of the unit cell at `c` along one axis.
         let meets = |axis, c: i32| {
@@ -335,16 +335,8 @@ impl MobWorld<'_> {
     /// corner to the block holding its maximum corner.
     pub fn contains_any_liquid(&self, b: Aabb) -> bool {
         let (lo, hi) = (b.min_position(), b.max_position());
-        let (x0, y0, z0) = (
-            lo.x.floor() as i32,
-            lo.y.floor() as i32,
-            lo.z.floor() as i32,
-        );
-        let (x1, y1, z1) = (
-            hi.x.floor() as i32,
-            hi.y.floor() as i32,
-            hi.z.floor() as i32,
-        );
+        let (x0, y0, z0) = (lo.x.floor_i32(), lo.y.floor_i32(), lo.z.floor_i32());
+        let (x1, y1, z1) = (hi.x.floor_i32(), hi.y.floor_i32(), hi.z.floor_i32());
         (x0..=x1).any(|x| {
             (y0..=y1).any(|y| {
                 (z0..=z1).any(|z| self.facts.get(self.world.block(x, y, z)).fluid != Fluid::None)
@@ -497,6 +489,28 @@ impl Mob {
             );
         }
         let (mut w, mut h, mut e) = (k.width as f32, k.height as f32, k.eye_height as f32);
+        // Most mobs have no state-dependent box: an adult at its natural scale, standing, with
+        // no slime, phantom or cube size. Their box is the type's, as vanilla's cached
+        // `EntityDimensions` is; skip the state checks below on every `bounds` call.
+        if pose == mod_api::Pose::Standing
+            && scale == 1.0
+            && !self.is_baby()
+            && self.extra.size <= 0
+            && !matches!(
+                k.species,
+                super::Species::Sniffer
+                    | super::Species::Goat
+                    | super::Species::Camel
+                    | super::Species::Warden
+                    | super::Species::Pufferfish
+                    | super::Species::Phantom
+                    | super::Species::Shulker
+                    | super::Species::Salmon
+                    | super::Species::PolarBear
+            )
+        {
+            return (f64::from(w), f64::from(h), f64::from(e));
+        }
         // Sniffer.DIGGING_DIMENSIONS: 0.4 lower, its eyes at 0.81.
         if k.species == super::Species::Sniffer && super::sniffer::digging(self) {
             (h, e) = (h - 0.4, 0.81);
@@ -1361,7 +1375,7 @@ impl Mob {
         } else {
             [
                 p[0],
-                (self.position.y - f64::from(offset)).floor() as i32,
+                (self.position.y - f64::from(offset)).floor_i32(),
                 p[2],
             ]
         }
@@ -1369,9 +1383,9 @@ impl Mob {
     /// Entity.getOnPos(offset) without a supporting block record.
     pub fn on_pos(&self, offset: f32) -> [i32; 3] {
         [
-            self.position.x.floor() as i32,
-            (self.position.y - f64::from(offset)).floor() as i32,
-            self.position.z.floor() as i32,
+            self.position.x.floor_i32(),
+            (self.position.y - f64::from(offset)).floor_i32(),
+            self.position.z.floor_i32(),
         ]
     }
     /// `Block.fallOn` of the block under the mob (`Entity.checkFallDamage`):
@@ -1561,7 +1575,7 @@ impl Mob {
             };
             // Horses thud and llamas make no generic fall sound; a client's
             // copy leaves every fall sound to the server's broadcast.
-            if !horse && !self.extra.client_side {
+            if !horse && !self.extra.client_side && !self.silent {
                 // LivingEntity.causeFallDamage's playSound: a hoglin's
                 // generic fall on Hostile.
                 events.push(self.played_sound(sound, 1.0, 1.0));
@@ -1684,9 +1698,9 @@ impl Mob {
         }
         // shouldTravelInFluid: not where the fluid at its feet holds it up.
         let (x, y, z) = (
-            self.position.x.floor() as i32,
-            self.position.y.floor() as i32,
-            self.position.z.floor() as i32,
+            self.position.x.floor_i32(),
+            self.position.y.floor_i32(),
+            self.position.z.floor_i32(),
         );
         let stands_on_fluid = self.kind.flags.lava_walker && w.fluid(x, y, z) == Fluid::Lava;
         if self.is_in_liquid() && self.affected_by_fluids() && !stands_on_fluid {
@@ -2244,15 +2258,37 @@ fn free_position(
     let (lo, hi) = (area.min_position(), area.max_position());
     let mut collisions = VoxelShape::empty();
     // getBlockCollisions: the block shapes that reach into the area.
-    for x in (lo.x - 1.0e-7).floor() as i32 - 1..=(hi.x + 1.0e-7).floor() as i32 + 1 {
-        for y in (lo.y - 1.0e-7).floor() as i32 - 1..=(hi.y + 1.0e-7).floor() as i32 + 1 {
-            for z in (lo.z - 1.0e-7).floor() as i32 - 1..=(hi.z + 1.0e-7).floor() as i32 + 1 {
+    for x in (lo.x - 1.0e-7).floor_i32() - 1..=(hi.x + 1.0e-7).floor_i32() + 1 {
+        for y in (lo.y - 1.0e-7).floor_i32() - 1..=(hi.y + 1.0e-7).floor_i32() + 1 {
+            for z in (lo.z - 1.0e-7).floor_i32() - 1..=(hi.z + 1.0e-7).floor_i32() + 1 {
                 let boxes = w.block_collision_boxes(x, y, z);
                 let touches = boxes.iter().any(|b| {
                     let (a, c) = (b.min_position(), b.max_position());
                     a.x < hi.x && c.x > lo.x && a.y < hi.y && c.y > lo.y && a.z < hi.z && c.z > lo.z
                 });
-                if !touches {
+                // CollisionGetter.findFreePosition: a block shape whose bounds
+                // lie outside the world border is dropped before it is
+                // inflated, so it cannot push the mob to another spot.
+                let shape_bounds = boxes.iter().fold(None::<(Vec3, Vec3)>, |acc, b| {
+                    let (a, c) = (b.min_position(), b.max_position());
+                    Some(match acc {
+                        None => (a, c),
+                        Some((lo, hi)) => (
+                            Vec3::new(lo.x.min(a.x), lo.y.min(a.y), lo.z.min(a.z)),
+                            Vec3::new(hi.x.max(c.x), hi.y.max(c.y), hi.z.max(c.z)),
+                        ),
+                    })
+                });
+                let within_border = match (w.border, shape_bounds) {
+                    (None, _) => true,
+                    (Some(_), None) => true,
+                    (Some(border), Some((lo, hi))) => {
+                        let inset = f64::from(1.0e-5_f32);
+                        border.is_within_bounds(lo.x, lo.z, 0.0)
+                            && border.is_within_bounds(hi.x - inset, hi.z - inset, 0.0)
+                    }
+                };
+                if !touches || !within_border {
                     continue;
                 }
                 for b in boxes {
@@ -2365,9 +2401,9 @@ impl horizon_world::water_splash::WaterSplashWorld for Splash<'_> {
 pub fn eye_probe_cell(previous: Vec3, position: Vec3, eye_height: f64, partial: f64) -> [i32; 3] {
     let at = previous.lerp(position, partial);
     [
-        at.x.floor() as i32,
-        (at.y + eye_height).floor() as i32,
-        at.z.floor() as i32,
+        at.x.floor_i32(),
+        (at.y + eye_height).floor_i32(),
+        at.z.floor_i32(),
     ]
 }
 
@@ -2466,9 +2502,9 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
         let offset = f64::from(horizon_world::movement_support::MOVEMENT_SUPPORT_OFFSET);
         let Some(support) = self.mob.supporting else {
             return Ok(BlockPos::new(
-                position.x.floor() as i32,
-                (position.y - offset).floor() as i32,
-                position.z.floor() as i32,
+                position.x.floor_i32(),
+                (position.y - offset).floor_i32(),
+                position.z.floor_i32(),
             ));
         };
         let state = self.world.world.block(support[0], support[1], support[2]);
@@ -2478,7 +2514,7 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
         Ok(if keeps_column {
             BlockPos::new(support[0], support[1], support[2])
         } else {
-            BlockPos::new(support[0], (position.y - offset).floor() as i32, support[2])
+            BlockPos::new(support[0], (position.y - offset).floor_i32(), support[2])
         })
     }
     /// `BlockLandingRegistry.bounce_on`'s only case is the shelf mushroom's
@@ -2517,21 +2553,23 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
     }
 }
 
-/// `LivingEntity.randomTeleport(x, y, z, true, avoid)` for a mob (arismoko/horizon#944), the
-/// path an enderman's own teleport takes: the target is clamped into the
-/// world border, then drops to the first block in
+/// `LivingEntity.randomTeleport(x, y, z, show_particles, avoid)` for a mob
+/// (arismoko/horizon#944), the path an enderman's own teleport takes: the
+/// target is clamped into the world border, then drops to the first block in
 /// `minecraft:entities_can_teleport_to` below it, losing a block of height per
 /// step down. The mob lands there (`checkPositionAndTeleport`) unless that
 /// ground or a block in its new box is in the `avoid` tag, the box collides or
 /// holds a liquid, or the species refuses the spot (`canRandomlyTeleportTo`:
 /// an enderman never lands on ground holding water). On landing the old
 /// position moves along (`snapTo`), the motion stays, the navigation stops
-/// (`PathfinderMob`), and entity event 46 draws the portal particles.
+/// (`PathfinderMob`), and entity event 46 draws the portal particles when
+/// `show_particles` (a cat's morning-gift hop passes false).
 pub fn random_teleport(
     m: &mut Mob,
     w: &MobWorld,
     target: Vec3,
     avoid: Option<&str>,
+    show_particles: bool,
     events: &mut Vec<MobEvent>,
 ) -> bool {
     // WorldBorder.clampVec3ToBound keeps the target inside the border
@@ -2547,12 +2585,12 @@ pub fn random_teleport(
         }
         None => (target.x, target.z),
     };
-    let (bx, bz) = (x.floor() as i32, z.floor() as i32);
+    let (bx, bz) = (x.floor_i32(), z.floor_i32());
     if !w.world.loaded(bx, bz) {
         return false;
     }
     let refused = |name: &str| avoid.is_some_and(|tag| w.has_tag(tag, name));
-    let mut by = target.y.floor() as i32;
+    let mut by = target.y.floor_i32();
     let mut ny = target.y;
     let ground = loop {
         if by <= w.world.bottom_y() {
@@ -2579,9 +2617,9 @@ pub fn random_teleport(
     // LevelReader.containsAnyLiquid and findBlocksIn: the same closed range of
     // cells, from BlockPos.containing(min) to BlockPos.containing(max).
     let (lo, hi) = (b.min_position(), b.max_position());
-    for cx in lo.x.floor() as i32..=hi.x.floor() as i32 {
-        for cy in lo.y.floor() as i32..=hi.y.floor() as i32 {
-            for cz in lo.z.floor() as i32..=hi.z.floor() as i32 {
+    for cx in lo.x.floor_i32()..=hi.x.floor_i32() {
+        for cy in lo.y.floor_i32()..=hi.y.floor_i32() {
+            for cz in lo.z.floor_i32()..=hi.z.floor_i32() {
                 if w.fluid(cx, cy, cz) != Fluid::None || refused(w.block_name(cx, cy, cz)) {
                     return false;
                 }
@@ -2596,12 +2634,14 @@ pub fn random_teleport(
     // Entity.teleportTo -> snapTo: the old position moves too, the motion stays.
     teleports::snap_to_with(m, Vec3::new(x, ny, z), w.section_writer.clone());
     m.ai.nav.stop();
-    // `randomTeleport(..., true)` broadcasts entity event 46.
-    events.push(MobEvent::EntityEvent {
-        mob: m.id,
-        event: 46,
-        at: [m.position.x, m.position.y, m.position.z],
-    });
+    // `randomTeleport(..., showParticles, ...)` broadcasts entity event 46.
+    if show_particles {
+        events.push(MobEvent::EntityEvent {
+            mob: m.id,
+            event: 46,
+            at: [m.position.x, m.position.y, m.position.z],
+        });
+    }
     true
 }
 
@@ -2734,7 +2774,7 @@ mod tests {
         assert_eq!(eye_probe_cell(previous, position, eye, 0.5), [1, 65, 0]);
         assert_eq!(eye_probe_cell(previous, position, eye, 1.0), [1, 65, 0]);
         // The old probe was the tick's own position on every frame.
-        assert_eq!(position.x.floor() as i32, 1);
+        assert_eq!(position.x.floor_i32(), 1);
         // Falling a block: the eye is at 71.62 at the start of the frame and
         // 70.62 at its end.
         let (previous, position) = (Vec3::new(0.5, 70.0, 0.5), Vec3::new(0.5, 69.0, 0.5));
@@ -2852,6 +2892,7 @@ mod tests {
                 landing: &motion.landing,
                 biomes: &biomes,
                 universal_anger: false,
+                pvp: false,
                 mob_griefing: true,
                 mob_drops: true,
                 max_entity_cramming: 24,
@@ -2990,6 +3031,7 @@ mod tests {
                 landing: &motion.landing,
                 biomes: &biomes,
                 universal_anger: false,
+                pvp: false,
                 mob_griefing: true,
                 mob_drops: true,
                 max_entity_cramming: 24,
@@ -3129,6 +3171,7 @@ mod tests {
             landing: &motion.landing,
             biomes: &biomes,
             universal_anger: false,
+            pvp: false,
             mob_griefing: true,
             mob_drops: true,
             max_entity_cramming: 24,
@@ -3278,6 +3321,7 @@ mod tests {
                 landing: &motion.landing,
                 biomes: &biomes,
                 universal_anger: false,
+                pvp: false,
                 mob_griefing: true,
                 mob_drops: true,
                 max_entity_cramming: 24,
