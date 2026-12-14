@@ -44,6 +44,7 @@ pub(super) fn clientbound(
 /// is taken off. An inline chat type (0) has no registry id and cannot be expressed to this client; the pinned
 /// packets never write one (`HolderId` refuses it), so it is an error and not another chat type.
 fn chat_type_id(id: i32, payload: &[u8]) -> Result<Vec<u8>> {
+    use crate::buf::Codec;
     use crate::packets::play::{FilterMask, PackedSignature, Signature};
     use packet_ids::play::clientbound as cb;
     let mut r = Reader::new(payload);
