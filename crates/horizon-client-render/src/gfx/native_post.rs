@@ -1964,6 +1964,30 @@ pub fn frame_inputs(
             [0.0; 3]
         },
         end_flash: pack.end_flash,
+        lightning: frame
+            .lightning
+            .bolts
+            .iter()
+            .map(|bolt| glam::DVec3::from_array(bolt.at) - frame.camera)
+            .map(|offset| (offset.length_squared(), offset))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map_or([0.0; 4], |(_, offset)| {
+                offset.as_vec3().extend(1.0).to_array()
+            }),
+        boss_battle: boss_battle(pack.boss_battle),
+        boss_battle_padding: [0; 3],
+    }
+}
+
+/// Maps Iris's `bossBattle` code (`0` none, `1` custom, `2` dragon, `3` wither, `4` raid)
+/// to Shader API 0.2's `frame.boss_battle` (`0` none, `1` dragon, `2` wither, `3` raid, `4` other).
+fn boss_battle(iris_kind: i32) -> u32 {
+    match iris_kind {
+        0 => 0,
+        2 => 1,
+        3 => 2,
+        4 => 3,
+        _ => 4,
     }
 }
 
@@ -2247,6 +2271,31 @@ mod tests {
     }
 
     #[test]
+    fn lightning_frame_input_selects_the_nearest_bolt_foot_in_world_axes() {
+        let bolts = [
+            crate::gfx::lightning::Bolt {
+                at: [20_000_001.25, 120.0, -10.0],
+                seed: 0,
+            },
+            crate::gfx::lightning::Bolt {
+                at: [20_000_004.25, 64.0, -13.0],
+                seed: 1,
+            },
+        ];
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.camera = glam::DVec3::new(20_000_000.5, 65.5, -10.5);
+        frame.yaw = 45.0;
+        frame.lightning.bolts = &bolts;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.lightning, [3.75, -1.5, -2.5, 1.0]);
+
+        frame.lightning.bolts = &[];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.lightning, [0.0; 4]);
+    }
+
+    #[test]
     fn end_flash_frame_inputs_are_world_space_and_clear_between_flashes() {
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
@@ -2264,6 +2313,18 @@ mod tests {
         let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
         assert_eq!(inputs.end_flash, 0.0);
         assert_eq!(inputs.end_flash_direction, [0.0; 3]);
+    }
+
+    #[test]
+    fn boss_battle_maps_iris_codes_to_shader_api_codes() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        for (iris, expected) in [(0, 0), (2, 1), (3, 2), (4, 3), (1, 4)] {
+            frame.pack.boss_battle = iris;
+            let inputs =
+                super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+            assert_eq!(inputs.boss_battle, expected, "iris bossBattle={iris}");
+        }
     }
 
     #[test]
