@@ -11,6 +11,9 @@ use crate::collisions::SceneCollisions;
 use horizon_anticheat::{Check, Config, Strikes};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
+mod combat;
+pub(super) use combat::drop_ends_use;
+
 use std::{
     collections::HashMap,
     io::{self, Write},
@@ -18,12 +21,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod unheld;
+
 /// Window over which repeated anticheat kicks escalate a player's reconnect cooldown.
 const KICK_COOLDOWN_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// A server tick this long is a stall: the timer judges nothing through it, and for
 /// [`AFTER_STALL`] hub ticks after it (2 s at 20 a second), while the backlog it left is heard.
 const STALL: Duration = Duration::from_millis(250);
 const AFTER_STALL: u64 = 40;
+
+mod world;
 
 pub struct Anticheat {
     pub config: Config,
@@ -44,6 +51,8 @@ pub struct Anticheat {
     tick_rate: f32,
     /// `[anticheat.recorder]`, when it is on.
     pub recorder: Option<Box<super::recorder::Recorder>>,
+    /// Reach, wall and aim: the boxes near players and the blocks changed lately.
+    pub geometry: horizon_anticheat::combat_geometry::World,
 }
 
 impl Anticheat {
@@ -68,6 +77,7 @@ impl Anticheat {
             last_tick: None,
             stalled_until: 0,
             tick_rate: 20.0,
+            geometry: Default::default(),
         }
     }
 
@@ -133,7 +143,7 @@ impl Anticheat {
         None
     }
 
-    fn write_log(&mut self, line: &str) {
+    pub(super) fn write_log(&mut self, line: &str) {
         if self.config.log.is_empty() {
             return;
         }
@@ -317,46 +327,82 @@ fn text(s: &str, color: &str) -> Tag {
     ])
 }
 
+/// `at` in milliseconds of the timer's clock (from the first time it was asked; a ping sent before
+/// then is negative, never moved later).
+fn clock_ms(at: Instant) -> f64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    match at.checked_duration_since(epoch) {
+        Some(after) => after.as_secs_f64() * 1000.0,
+        None => -epoch.duration_since(at).as_secs_f64() * 1000.0,
+    }
+}
+
 impl Hub {
     /// Turn the anticheat on with these settings, or off (`config.enabled` false).
     pub fn set_anticheat(&mut self, config: Config) {
         self.anticheat = config.enabled.then(|| Box::new(Anticheat::new(config)));
     }
 
-    /// The start of a server tick: the time since the previous one fills each player's timer balance.
-    pub(super) fn anticheat_tick(&mut self, tick_rate: f32) {
+    /// The start of a server tick: the time since the previous one fills each player's timer balance,
+    /// and the timer's clock ([`horizon_anticheat::timer::Clock`]) flags what the clients' ticks
+    /// spent beyond the server's clock.
+    pub(super) fn anticheat_tick(&mut self, tick_rate: f32) -> Vec<HostEvent> {
+        let mut events = Vec::new();
         let Some(ac) = self.anticheat.as_deref_mut() else {
-            return;
+            return events;
         };
         let now = Instant::now();
         let elapsed = ac.last_tick.replace(now).map(|t| now - t);
         if elapsed.is_some_and(|e| e > STALL) {
             ac.stalled_until = self.ticks + AFTER_STALL;
         }
+        let tick = self.ticks;
+        ac.geometry.changes.expire(tick);
+        for i in 0..self.guests.len() {
+            self.guests
+                .update_nameless(i, |g| super::anticheat_movement::quiet(g, tick));
+        }
         if !ac.config.runs(Check::Timer) {
-            return;
+            return events;
         }
         // A new tick rate reaches the client a little later: both start again.
         let restart = ac.tick_rate != tick_rate;
         ac.tick_rate = tick_rate;
         let ms = elapsed.map_or(0.0, |e| e.as_secs_f64() * 1000.0);
-        self.guests.update_all(|g| {
-            if restart {
-                g.anticheat.timer.reset();
-            }
-            g.anticheat.timer.elapse(ms, &ac.config.timer);
-        });
+        let mut over = Vec::new();
+        for i in 0..self.guests.len() {
+            let excess = self.guests.update(i, |g| {
+                if restart {
+                    g.anticheat.timer.reset();
+                    g.anticheat.clock.reset();
+                }
+                g.anticheat.timer.elapse(ms, &ac.config.timer);
+                g.anticheat.clock.elapse(ms)
+            });
+            over.extend(excess.map(|excess| (i, excess)));
+        }
+        for (i, excess) in over {
+            let weight = horizon_anticheat::timer::Clock::weight(excess);
+            let detail = format!("ticks ran {excess:.0} ms ahead of the clock");
+            self.flag(i, Check::Timer, weight, &detail, &mut events);
+        }
+        events
     }
 
     /// ServerboundClientTickEndPacket: one client tick spent.
     pub(super) fn anticheat_tick_end(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+        self.anticheat_world_tick_end(i, events);
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        if ac.config.runs(Check::Combat)
-            && let Some(foul) = self.guests.update(i, |g| g.anticheat.attacks.tick_end())
-        {
-            self.combat_foul(i, foul, events);
+        if ac.config.runs(Check::Combat) {
+            if let Some(foul) = self.guests.update(i, |g| g.anticheat.attacks.tick_end()) {
+                self.combat_foul(i, foul, events);
+            }
+            if let Some(foul) = self.combat_tick_end(i) {
+                self.combat_foul(i, foul, events);
+            }
         }
         let Some(ac) = self.anticheat.as_deref() else {
             return;
@@ -389,34 +435,59 @@ impl Hub {
         // handled before the next tick credits its time), or just after one, is no fast client.
         let stalled =
             self.ticks < ac.stalled_until || ac.last_tick.is_some_and(|t| t.elapsed() > STALL);
-        if let Some(ahead) = self
-            .guests
-            .update(i, |g| g.anticheat.timer.tick_end(rate, config))
-            .filter(|_| !stalled)
+        let now = clock_ms(Instant::now());
+        let (ahead, unanswered) = self.guests.update(i, |g| {
+            g.anticheat.clock.tick_end(now, rate);
+            let ahead = g
+                .anticheat
+                .timer
+                .tick_end(rate, config)
+                .filter(|_| !stalled && g.anticheat.timer.take_flag_window());
+            (ahead, g.anticheat.clock.unanswered())
+        });
+        if let Some(ticks) = unanswered
+            && let Some(ac) = self.anticheat.as_deref_mut()
+            && self.guests[i].left_reason.is_empty()
         {
-            // Count only the first timer flag per 10-second wall-clock window with weight 2,
-            // so lag-spike bursts do not stack onto clean connections.
-            if self
-                .guests
-                .update(i, |g| g.anticheat.timer.take_flag_window())
-            {
-                self.flag(
-                    i,
-                    Check::Timer,
-                    2.0,
-                    &format!("{ahead:.0} ms ahead"),
-                    events,
-                );
-            }
+            let name = &self.guests[i].name;
+            ac.write_log(&format!(
+                "{name} sent {ticks} tick ends with no ping answered in time; log only"
+            ));
+        }
+        // The balance only logs, once in 10 seconds: a stall's backlog takes it there as well.
+        if let Some(ahead) = ahead
+            && let Some(ac) = self.anticheat.as_deref_mut()
+            && self.guests[i].left_reason.is_empty()
+        {
+            let name = &self.guests[i].name;
+            ac.write_log(&format!(
+                "{name} ran {ahead:.0} ms ahead of the timer's balance; log only"
+            ));
         }
     }
 
-    /// ServerboundAttackPacket on entity `target`: `combat`. Returns whether the attack is dropped:
-    /// from `setback` on, every attack is, until the level decays below it.
+    /// ServerboundPongPacket from guest `i` to a ping the server sent at `sent`: the timer's clock
+    /// knows the client had reached that time.
+    pub(super) fn anticheat_answered(&mut self, i: usize, sent: Instant) {
+        if self
+            .anticheat
+            .as_deref()
+            .is_some_and(|ac| ac.config.runs(Check::Timer))
+        {
+            let sent = clock_ms(sent);
+            self.guests
+                .update_nameless(i, |g| g.anticheat.clock.pong(sent));
+        }
+    }
+
+    /// ServerboundAttackPacket on entity `target` (`entities`: the level's, for where it is):
+    /// `combat`. Returns whether the attack is dropped: from `setback` on, every attack is, until
+    /// the level decays below it.
     pub(super) fn anticheat_attack(
         &mut self,
         i: usize,
         target: i32,
+        entities: &[super::entity::EntityState],
         events: &mut Vec<HostEvent>,
     ) -> bool {
         let Some(ac) = self.anticheat.as_deref() else {
@@ -425,9 +496,10 @@ impl Hub {
         if !ac.config.runs(Check::Combat) {
             return false;
         }
-        if let Some(foul) = self
+        let foul = self
             .guests
-            .update(i, |g| g.anticheat.attacks.attack(target))
+            .update(i, |g| g.anticheat.attacks.attack(target));
+        if let Some(foul) = self.combat_attack(i, target, foul, entities)
             && self.combat_foul(i, foul, events)
         {
             return true;
@@ -441,6 +513,37 @@ impl Hub {
                 .guests
                 .update(i, |g| g.anticheat.vl(&ac.config, Check::Combat, self.ticks))
                 >= setback
+    }
+
+    /// Whether guest `i`'s attack on entity `target`, which the hub passed on, slows the attacking
+    /// client itself (`Player.attack`, `causeExtraKnockback`'s 0.6 across): only where the target's
+    /// hurtClient lets the hit through, another player (in its level and within reach and some
+    /// slack, or the server ignores the hit), and with knockback: a sprinting hit, or a weapon
+    /// with Knockback or `attack_knockback` (which vanilla's client doesn't count, but one may).
+    pub(super) fn attack_slows_attacker(&self, i: usize, target: i32) -> bool {
+        /// `entity_interaction_range` (3) and the hub's slack, between the two players' feet.
+        const REACH: f64 = 7.0;
+        let me = &self.guests[i];
+        let near = self.guests.iter().any(|o| {
+            let d = std::array::from_fn::<f64, 3, _>(|k| o.position[k] - me.position[k]);
+            o.entity_id == target
+                && o.conn != me.conn
+                && o.dimension == me.dimension
+                && d.iter().map(|d| d * d).sum::<f64>() <= REACH * REACH
+        });
+        let weapon = me
+            .inventory
+            .get(me.selected)
+            .and_then(Option::as_ref)
+            .is_some_and(|s| {
+                s.enchantments()
+                    .iter()
+                    .any(|(e, _)| &**e == "minecraft:knockback")
+                    || s.default_attribute_modifiers_or(&[])
+                        .iter()
+                        .any(|r| r.attribute == "minecraft:attack_knockback" && r.amount > 0.0)
+            });
+        near && (me.client_sprinting || weapon)
     }
 
     /// ServerboundPunchPacket: the arm swung, for `combat`.
@@ -464,8 +567,16 @@ impl Hub {
             Foul::TwoTargets(first, then) => {
                 format!("attacked entities {first} and {then} in one tick")
             }
+            Foul::WideTargets(first, then, angle) => {
+                format!(
+                    "attacked entities {first} and {then} in one tick, {angle:.0} degrees apart"
+                )
+            }
+            Foul::OffLook(target, off) => format!(
+                "attacked entity {target}, far around from the last tick's target, {off:.1} blocks off the look the tick reported"
+            ),
         };
-        self.flag(i, Check::Combat, 1.0, &detail, events)
+        self.flag(i, Check::Combat, foul.weight(), &detail, events)
     }
 
     /// `ground`, for a move from guest `i` that says it ends on the ground at `to` (`stands`: the move
@@ -491,6 +602,9 @@ impl Hub {
         // teleport). Hovering is vanilla's floating kick. A claim without a new position while the
         // server has the player falling would end that fall: it is judged like any other.
         let still = self.guests[i].position == to;
+        if let Some(verdict) = self.unheld_claim(i, to, stands, still, ctx, events) {
+            return verdict;
+        }
         if still && !self.falling(i) {
             return None;
         }
@@ -658,6 +772,7 @@ impl Hub {
         // as fast as the client tells which item the server thought was in use.
         let dimension = &format!("{dimension}, using {using}");
         if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
+            self.anticheat_movement(i, &over.movement, dimension, &mut events);
             let runs_blatant = self
                 .anticheat
                 .as_deref()
@@ -708,6 +823,22 @@ impl Hub {
                     Some((agreed, None)),
                 );
             }
+        }
+        events
+    }
+
+    /// `movement`: what guest `conn`'s turn still counts though the game excused it
+    /// ([`super::prediction::movement::MovementOver::excused`]).
+    pub fn anticheat_excused_movement(
+        &mut self,
+        conn: u32,
+        m: &super::prediction::movement::MovementOver,
+        dimension: &str,
+    ) -> Vec<HostEvent> {
+        let mut events = Vec::new();
+        if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
+            let dimension = &format!("{dimension}, excused turn");
+            self.anticheat_movement(i, m, dimension, &mut events);
         }
         events
     }
@@ -793,10 +924,17 @@ impl Hub {
             &warned
         } else if v.kick {
             ", kicked"
-        } else if v.setback && check == Check::Combat {
+        } else if v.setback
+            && matches!(
+                check,
+                Check::Combat | Check::Reach | Check::Wall | Check::Aim
+            )
+        {
             ", attacks dropped"
         } else if v.setback && check == Check::Ground {
             ", claim dropped"
+        } else if v.setback && world::acts_in_place(check) {
+            ", dropped"
         } else if v.setback {
             ", sent back"
         } else {
@@ -843,7 +981,11 @@ impl Hub {
         } else if v.kick {
             self.anticheat_kick_with_wait(self.guests[i].conn, cooldown);
         } else if v.setback
-            && !matches!(check, Check::Combat | Check::Ground)
+            && !matches!(
+                check,
+                Check::Combat | Check::Ground | Check::Reach | Check::Wall | Check::Aim
+            )
+            && !world::acts_in_place(check)
             && self.guests[i].awaiting_teleport.is_none()
         {
             if check == Check::Blatant

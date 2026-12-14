@@ -3,7 +3,8 @@
 //! (`horizon_client::lan`) feeds it what players send and carries out what it decides.
 //!
 //! It is on by default, and so is every check, but only the checks that have shown no false positive
-//! act on their own: `combat`, which a vanilla client can't trip, and `ground`, which players who
+//! act on their own: `combat`, which a vanilla client can't trip, `timer`, which counts only ticks a
+//! client on time never sends, and `ground`, which players who
 //! weren't cheating never took near its thresholds on the official server; the others log only until
 //! they have (their `setback`, `alert` and `kick` are 0). `enabled = false` turns the anticheat, or one
 //! check, off. A check that fails *flags* the player: its violation level (VL) rises by the flag's
@@ -22,9 +23,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub mod combat;
+pub mod combat_geometry;
+pub mod inventory;
+pub mod movement;
 pub mod recorder;
 pub mod shadow;
 pub mod timer;
+pub mod world;
 
 pub use recorder::RecorderConfig;
 
@@ -158,10 +163,17 @@ macro_rules! checks {
 
 checks! {
     /// Timer: more client ticks than the server's clock allows (a sped-up game). Vanilla's client ends
-    /// every tick with ServerboundClientTickEndPacket, at the server's tick rate; each one spends a tick's
-    /// time from a balance that wall-clock time fills, capped so a pause can't be saved up for a burst.
-    /// It logs only by default; once trusted: `setback = 2`, `alert = 5`, `kick = 20`.
-    timer: Timer => TimerConfig [0.0, 0.0, 0.0, 0.1, 0] {
+    /// every tick with ServerboundClientTickEndPacket, at the server's tick rate, and answers the ping
+    /// that ends each server tick before it runs the ticks its frame owes. The level rises with the
+    /// time its ticks have spent beyond the server's clock, that time never counted as more than
+    /// [`timer::CLOCK_SLACK_MS`] behind the send time of a ping it had answered ([`timer::Clock`]: 1
+    /// for each 80 ms, at most 3 a second), which a client on time never reaches whatever its
+    /// connection does: latency that rises or clears, stalls and their backlog. A client that answers
+    /// no pings is held to [`timer::CLOCK_STALE_MS`] behind the clock. It kicks by default:
+    /// 1.1 times as fast in about 20 s, 1.03 times in about 1.5 minutes. A balance that wall-clock time
+    /// fills, capped so a pause can't be saved up for a burst, also logs a client `tolerance_ms`
+    /// ahead (once every 10 s), with no level.
+    timer: Timer => TimerConfig [0.0, 10.0, 20.0, 0.15, 0] {
         /// How far ahead of the clock, in milliseconds, a client may get before it is flagged.
         tolerance_ms: f64 = 300.0,
         /// The most time, in milliseconds, a quiet connection banks for the ticks that follow (a lag
@@ -212,10 +224,86 @@ checks! {
 
     /// Combat: attacks vanilla's client can't send (`combat`): one with no swing after it (a kill aura
     /// that hides its swing), or a second entity attacked in the same client tick (vanilla attacks the
-    /// one entity under the crosshair, picked once a tick). Each flags once; from `setback` on the
-    /// player's attacks are dropped. A vanilla client never trips it, so it kicks by default; it bans
-    /// only with a `ban_after` set (0, never, by default).
+    /// one entity under the crosshair, picked once a tick). Each flags once, weighing 1, and 5 for two
+    /// entities more than 90 degrees apart around the player; a tick's target far around from the
+    /// last tick's that the look the tick reported doesn't face weighs 2. From `setback` on the
+    /// player's attacks are dropped. A
+    /// vanilla client never trips it, so it kicks by default; it bans only with a `ban_after` set (0,
+    /// never, by default). What a vanilla client could only do in a corner case logs only
+    /// ([`combat::Hint`]).
     combat: Combat => CombatConfig [2.0, 5.0, 20.0, 0.5, 0] {}
+
+    /// Reach (`combat_geometry`): an attack from farther than the attack range off every box the
+    /// attacker's client could have shown its target in. `margin` blocks past it flag, by how far
+    /// (1 to 5); less than that, but over `subtle`, logs only. From `setback` on attacks are dropped.
+    reach: Reach => ReachConfig [2.0, 5.0, 12.0, 0.5, 0] {
+        margin: f64 = 0.5,
+        subtle: f64 = 0.1,
+    }
+
+    /// Wall (`combat_geometry`): an attack with every line to its target through full blocks the
+    /// attacker's client had (one changed lately doesn't count). Each flags with weight 2; from
+    /// `setback` on attacks are dropped. It kicks only when it is repeated.
+    wall: Wall => WallConfig [2.0, 4.0, 8.0, 0.2, 0] {}
+
+    /// Aim (`combat_geometry`): an attack none of its client tick's looks points at (the look the
+    /// tick ended with, the tick before's, and the new yaw with the old pitch). More than `angle`
+    /// degrees off flags with weight 2, and from `setback` on attacks are dropped; less, and a
+    /// turn of over `snap` degrees in one tick straight onto the target's middle, log only.
+    aim: Aim => AimConfig [2.0, 5.0, 12.0, 0.5, 0] {
+        angle: f64 = 30.0,
+        snap: f64 = 45.0,
+    }
+
+    /// Movement: what the replay's ticks show a vanilla client can't do (horizon-client's
+    /// `lan::prediction::movement`): take less than 0.6 of a push the server sent, step higher than
+    /// 0.65 blocks on the ground, or send no position for more than 25 ticks (2 each); and, with
+    /// `speed_acts`, go farther across than its keys allow tick after tick (the blocks it went
+    /// farther). It kicks by default, at a level a client in step never reaches.
+    movement: Movement => MovementConfig [0.0, 4.0, 8.0, 0.25, 0] {
+        /// The speed rule weighs on the level. Off: it keeps a shadow score with the same `kick`
+        /// and `decay`, and writes "would be kicked" lines only ([`movement::State::shadow`]).
+        speed_acts: bool = false,
+    }
+
+    /// Dig: digging vanilla's client can't do (`world`): a STOP before the block could be broken
+    /// (`fast_break`), or `fast_break_streak` STOPs in a row each before `fast_break_log` of it,
+    /// a second block in one client tick (a nuker), a block out of reach, behind two solid blocks,
+    /// or off the tick's look. Each flags 1, and the action is dropped from `setback` on; a vanilla
+    /// client never trips it, so it kicks by default. Near misses (one `fast_break_log` STOP, half a
+    /// block past reach, one block in the way) only log.
+    dig: Dig => DigConfig [1.0, 3.0, 10.0, 0.5, 0] {
+        /// The share of the block a STOP may have dug, at the best speed the player had, below
+        /// which it flags (a vanilla client's is 1 or more).
+        fast_break: f32 = 0.5,
+        /// The share below which it is logged.
+        fast_break_log: f32 = 0.9,
+        /// Timed STOPs in a row below `fast_break_log` that flag, each one from there on (a
+        /// vanilla client's lone early STOP is an effect the server ended a moment before the
+        /// client heard); 0: never.
+        fast_break_streak: u32 = 4,
+    }
+
+    /// Place: uses on blocks vanilla's client can't send (`world`): a second block in one client
+    /// tick, a block out of reach, behind two solid blocks, a face the eyes are behind, or a point
+    /// off the tick's look (a scaffold). As `dig`, it kicks by default; near misses only log.
+    place: Place => PlaceConfig [1.0, 3.0, 10.0, 0.5, 0] {}
+
+    /// Fast use: an item used in every client tick for `streak` ticks in a row (vanilla's held use
+    /// waits 4 ticks between uses; clicks leave gaps). Eating, drinking and drawing a bow are timed
+    /// by the server's own ticks, as vanilla's are. It only logs.
+    fast_use: FastUse => FastUseConfig [0.0, 0.0, 0.0, 0.5, 0] {
+        streak: u32 = 60,
+    }
+
+    /// Inventory: clicks vanilla's client can't send with no screen open (`inventory`): clicking
+    /// on while still moving by its input. It only logs, as do bursts of more than `burst` clicks in
+    /// one client tick (0: never) and a totem clicked into the offhand within `totem_ticks` client
+    /// ticks of one being used up (an auto-totem; 0: never).
+    inventory: Inventory => InventoryConfig [0.0, 0.0, 0.0, 0.5, 0] {
+        burst: u32 = 100,
+        totem_ticks: u32 = 4,
+    }
 }
 
 /// How many checks there are.
@@ -288,6 +376,10 @@ impl Config {
                 "anticheat.blatant: shadow_kick and shadow_decay are numbers from 0 up".into(),
             );
         }
+        let (fast, log) = (self.dig.fast_break, self.dig.fast_break_log);
+        if [fast, log].iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err("anticheat.dig: fast_break and fast_break_log are shares from 0 up".into());
+        }
         self.recorder.check()
     }
 }
@@ -341,14 +433,29 @@ pub struct Player {
     /// When each check last alerted, in the same milliseconds.
     alerted: [Option<f64>; CHECKS],
     pub timer: timer::Balance,
+    /// The timer's acting rule ([`timer::Clock`]).
+    pub clock: timer::Clock,
+    /// `movement`'s weight not yet flagged, and its speed rule's shadow score.
+    pub movement: movement::State,
     /// The server tick and height where the ground last held the player.
     pub ground: Option<(u64, f64)>,
     /// Where `ground` last dropped a claim of the ground.
     pub ground_refused: Option<[f64; 3]>,
+    /// The server ticks of the first and the last of the claims of the ground in a row that
+    /// nothing held (`Hub::unheld_claim`).
+    pub unheld: Option<(u64, u64)>,
     /// The attacks of the client tick being heard.
     pub attacks: combat::Attacks,
+    /// What `combat` keeps across ticks: the click rate, targets, states and falls.
+    pub combat: combat::Context,
     /// Blatant's shadow score.
     pub shadow: shadow::Shadow,
+    /// Reach, wall and aim.
+    pub geometry: combat_geometry::State,
+    /// The digs and uses on blocks of the client tick being heard, for `dig` and `place`.
+    pub world: world::Actions,
+    pub clicks: inventory::Clicks,
+    pub totem: inventory::Totem,
 }
 
 /// What [`Player::vl`] and [`Player::flag`] count a server tick as, in milliseconds: a tick at
@@ -445,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn on_by_default_but_only_combat_and_ground_act() {
+    fn on_by_default_but_only_the_checks_a_vanilla_client_cant_trip_act() {
         let c = Config::from_server_toml("[server]\nport = 25565\n").unwrap();
         assert_eq!(c, Config::default());
         for &check in Check::ALL {
@@ -454,7 +561,18 @@ mod tests {
             let acts = [a.setback, a.alert, a.kick] != [0.0; 3];
             assert_eq!(
                 acts,
-                matches!(check, Check::Combat | Check::Ground),
+                matches!(
+                    check,
+                    Check::Combat
+                        | Check::Timer
+                        | Check::Ground
+                        | Check::Reach
+                        | Check::Wall
+                        | Check::Aim
+                        | Check::Movement
+                        | Check::Dig
+                        | Check::Place
+                ),
                 "{}",
                 check.name()
             );

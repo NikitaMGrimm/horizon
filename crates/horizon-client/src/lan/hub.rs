@@ -2788,8 +2788,9 @@ impl Hub {
             self.pending_logouts
                 .retain(|_, guard| guard.strong_count() != 0);
         }
-        self.anticheat_tick(ctx.tick_rate);
+        let timer = self.anticheat_tick(ctx.tick_rate);
         let mut events = self.begin_payload_poll();
+        events.extend(timer);
         self.finish_fake_kicks(&mut events);
         self.expire_arrivals(&mut events);
         let mut credits = Vec::new();
@@ -4954,10 +4955,12 @@ impl Hub {
                     self.move_player(i, Some([p.x, p.y, p.z]), None, p.flags, ctx, events);
                 }
                 S::MovePlayerPosRot(p) => {
+                    self.combat_turned(i, p.yaw);
                     let (pos, rot) = ([p.x, p.y, p.z], (p.yaw, p.pitch));
                     self.move_player(i, Some(pos), Some(rot), p.flags, ctx, events);
                 }
                 S::MovePlayerRot(p) => {
+                    self.combat_turned(i, p.yaw);
                     self.move_player(i, None, Some((p.yaw, p.pitch)), p.flags, ctx, events);
                 }
                 S::MovePlayerStatus(p) => {
@@ -4973,6 +4976,7 @@ impl Hub {
                     self.guests.update(i, |g| {
                         g.loaded = true;
                         g.loading = false;
+                        g.anticheat.movement.level_loading = false;
                         g.load_timeout = 0;
                         events.push(HostEvent::PlayerLoaded(conn));
                     });
@@ -4998,13 +5002,16 @@ impl Hub {
                     // sent (used up by it): nothing is queued for the rest, or with no listener.
                     // Without a listener the ledger is still kept, so one listening later is not
                     // fed stale pings.
-                    let answers_a_ping = self.guests.get(i).is_some_and(|g| {
+                    let sent = self.guests.get(i).and_then(|g| {
                         g.pings
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .answered(p.id, std::time::Instant::now())
+                            .answered_sent(p.id, std::time::Instant::now())
                     });
-                    if self.pong_listened && answers_a_ping {
+                    if let Some(sent) = sent {
+                        self.anticheat_answered(i, sent);
+                    }
+                    if self.pong_listened && sent.is_some() {
                         events.push(HostEvent::Pong { conn, id: p.id });
                     }
                 }
@@ -5014,7 +5021,15 @@ impl Hub {
                 // the player (or land them on the ground, losing a falling attack's critical
                 // hit) before the game checks their reach and state.
                 S::Attack(p) => {
-                    if !self.anticheat_attack(i, p.id, events) {
+                    if !self.anticheat_attack(i, p.id, ctx.entities, events) {
+                        self.geometry_heard(i, p.id);
+                        if self.attack_slows_attacker(i, p.id) {
+                            self.guests.update_nameless(i, |g| {
+                                if let Some(record) = g.record.as_mut() {
+                                    record.attacked();
+                                }
+                            });
+                        }
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
                     }
@@ -5037,6 +5052,7 @@ impl Hub {
                     });
                     events.push(HostEvent::TickEnd(conn));
                     self.anticheat_tick_end(i, events);
+                    self.geometry_tick_end(i, events);
                 }
                 // ServerGamePacketListenerImpl.handleRecipeBookSeenRecipePacket:
                 // the display the player looked at stops being a new one, so
@@ -5199,6 +5215,9 @@ impl Hub {
                 // Lunge's impulse, and the server took two moves in the next tick
                 // (lunge_motion, every jump phase).
                 S::PlayerAction(p) => {
+                    if self.anticheat_dig_action(i, &p, ctx, events) {
+                        continue;
+                    }
                     let stab = p.action == 8;
                     // RELEASE_USE_ITEM, for the prediction's record: in the tick being heard.
                     // SWAP_ITEM_WITH_OFFHAND gives the hand in use the other's item, and the client
@@ -5208,7 +5227,20 @@ impl Hub {
                         main.map(|s| &s.item) != g.offhand.as_ref().map(|s| &s.item)
                     };
                     self.guests.update(i, |g| {
-                        let stops = p.action == 6 || (p.action == 7 && swapped(g));
+                        let spear = g
+                            .inventory
+                            .get(g.selected)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|s| s.item.ends_with("_spear"));
+                        if stab
+                            && spear
+                            && let Some(record) = g.record.as_mut()
+                        {
+                            record.attacked();
+                        }
+                        let stops = p.action == 6
+                            || (p.action == 7 && swapped(g))
+                            || super::anticheat::drop_ends_use(g, p.action);
                         if g.heard_use.is_some() && stops {
                             g.heard_use = None;
                             if let Some(record) = g.record.as_mut() {
@@ -5222,6 +5254,7 @@ impl Hub {
                 // handleUseItem uses the player's position and known movement now:
                 // a later move must not overtake a throw before the game runs it.
                 S::UseItem(p) => {
+                    self.anticheat_use(i);
                     let (off_hand, sequence) = (p.hand == 1, p.sequence);
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItem(p))));
                     self.guests.update(i, |g| {
@@ -5260,6 +5293,9 @@ impl Hub {
                 // refused: the block went down without the place sound that only the
                 // placer's client plays (BlockItem.place's playSound(player, ...)).
                 S::UseItemOn(p) => {
+                    if self.anticheat_use_on(i, &p, ctx, events) {
+                        continue;
+                    }
                     self.block_used(i, p.pos, p.face);
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItemOn(p))));
                     *held = self.move_queued(i);
@@ -5272,7 +5308,12 @@ impl Hub {
                 }
                 // ContainerInput's codec (ByIdMap, OutOfBoundsStrategy.ZERO) reads an
                 // unknown click type as PICKUP.
+                S::ContainerClose(p) => {
+                    self.anticheat_close(i, events);
+                    events.push(HostEvent::Packet(conn, Box::new(S::ContainerClose(p))));
+                }
                 S::ContainerClick(mut p) => {
+                    self.anticheat_click(i, events);
                     if !(0..=6).contains(&p.input) {
                         p.input = 0;
                     }
@@ -5299,12 +5340,25 @@ impl Hub {
         let Some(i) = self.guests.connection_index(conn) else {
             return;
         };
+        let server_tick = self.ticks;
         self.guests.update(i, |g| {
+            g.anticheat.world.game_ticks += 1;
+            // The mining speed inputs as the server has them now, for `fast_break`'s best speed.
+            let attribute =
+                |g: &Guest, name: &str| g.motion.as_ref().and_then(|m| m.attribute(name).ok());
+            let speeds = horizon_anticheat::world::Speeds {
+                efficiency: attribute(g, "minecraft:mining_efficiency").unwrap_or(0.0),
+                break_speed: attribute(g, "minecraft:block_break_speed").unwrap_or(1.0),
+                haste: g.effects.haste_mining_factor(),
+            };
+            let tick = g.anticheat.world.game_ticks;
+            g.anticheat.world.speeds.note(tick, server_tick, speeds);
             if !g.movement_this_tick {
                 g.known_movement = [0.0; 3];
             }
             g.movement_this_tick = false;
         });
+        self.anticheat_totem_tick(i);
     }
 
     /// ServerGamePacketListenerImpl.handleMovePlayer.
@@ -6256,6 +6310,9 @@ impl Hub {
                 // ClientboundRespawnPacket.KEEP_ALL_DATA.
                 keep: 3,
             }));
+            // ClientPacketListener.handleRespawn: the client loads the level before it sends a
+            // position again (`sendChanges`), and says when (ServerboundPlayerLoadedPacket).
+            g.anticheat.movement.level_loading = true;
         });
         // Its chunks, queues and entities left behind, or kept as a viewed level (arismoko/horizon#3716).
         self.leave_level(i, &left);

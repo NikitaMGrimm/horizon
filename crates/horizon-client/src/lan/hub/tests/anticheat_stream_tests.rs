@@ -1220,8 +1220,10 @@ fn attacks_no_vanilla_client_sends_are_flagged_and_then_dropped() {
     }
 }
 
+mod combat_timing;
 mod over_water;
 mod recorder_fidelity;
+mod unheld;
 
 /// One drain of the hub's packets: how many attacks it handed to the game.
 fn drain_attacks(bench: &mut Bench) -> u32 {

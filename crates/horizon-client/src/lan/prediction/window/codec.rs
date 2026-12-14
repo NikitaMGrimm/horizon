@@ -831,6 +831,7 @@ pub fn put_tick(w: &mut W, t: &ClientTick) {
         launch,
         used,
         slowed,
+        attacked: _,
     } = *t;
     w.u8(input);
     w.bool(sprinting);
@@ -862,6 +863,7 @@ pub fn get_tick(r: &mut R) -> Result<ClientTick> {
         launch: r.opt(|r| Ok((r.u8()?, r.bool()?)))?,
         used: r.opt(R::bool)?,
         slowed: r.opt(|r| Ok((r.f32()?, r.bool()?)))?,
+        attacked: false,
     })
 }
 
@@ -1054,6 +1056,7 @@ pub fn put_over(w: &mut W, o: &Over) {
         gross_air,
         gross_from,
         gross_worst,
+        movement: _,
     } = o;
     w.u32(*ticks);
     w.f64(*worst);
@@ -1079,6 +1082,7 @@ pub fn get_over(r: &mut R) -> Result<Over> {
         gross_air: r.bool()?,
         gross_from: r.opt(R::three)?,
         gross_worst: r.opt(get_played)?,
+        movement: Default::default(),
     })
 }
 
@@ -1105,6 +1109,9 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
         slid,
         gross_from,
         gross_quiet,
+        air_hover_ticks,
+        unseen_excused,
+        vertical,
         lag_credit,
         lag_drift,
         launch,
@@ -1134,6 +1141,9 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
     w.f64(*slid);
     w.opt(*gross_from, W::vec3);
     w.u8(*gross_quiet);
+    w.u8(*air_hover_ticks);
+    w.bool(*unseen_excused);
+    vertical.put(w);
     w.u32(*lag_credit);
     w.bool(*lag_drift);
     w.opt(*launch, |w, l| {
@@ -1176,6 +1186,9 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
     let slid = r.f64()?;
     let gross_from = r.opt(R::vec3)?;
     let gross_quiet = r.u8()?;
+    let air_hover_ticks = r.u8()?;
+    let unseen_excused = r.bool()?;
+    let vertical = super::super::vertical::Vertical::get(r)?;
     let lag_credit = r.u32()?;
     let lag_drift = r.bool()?;
     let launch = r.opt(|r| {
@@ -1215,6 +1228,9 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         slid,
         gross_from,
         gross_quiet,
+        air_hover_ticks,
+        unseen_excused,
+        vertical,
         lag_credit,
         lag_drift,
         launch,
@@ -1222,5 +1238,6 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         seen_use,
         ticks,
         boundaries: Default::default(),
+        movement: Default::default(),
     })
 }
