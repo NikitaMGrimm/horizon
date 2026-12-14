@@ -12,6 +12,10 @@ const UUID: &str = "069a79f444e94726a5befca90e38aaf5";
 struct Mock {
     /// Polls left before the token endpoint stops saying authorization_pending.
     pending: usize,
+    /// Polls the token endpoint drops without an answer first (a flaky connection).
+    dropped: usize,
+    /// Polls the token endpoint answers 503 temporarily_unavailable first (Microsoft busy).
+    busy: usize,
     xerr: Option<u64>,
     owns_game: bool,
     no_profile: bool,
@@ -19,6 +23,8 @@ struct Mock {
     launcher_login_refused: Option<u16>,
     /// Mojang's session server refuses `join` (the token was revoked since it was renewed).
     join_refused: bool,
+    /// Rejects this `Authorization` header with 401 on `mcstore` / `profile`.
+    reject_token: Option<String>,
     /// Every request: method, path and body.
     log: Vec<(String, String, String)>,
 }
@@ -44,6 +50,14 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
             )
         }
         ("POST", "/ms/token") => match form("grant_type").as_deref() {
+            Some("urn:ietf:params:oauth:grant-type:device_code") if mock.dropped > 0 => {
+                mock.dropped -= 1;
+                (0, String::new())
+            }
+            Some("urn:ietf:params:oauth:grant-type:device_code") if mock.busy > 0 => {
+                mock.busy -= 1;
+                reply(503, json!({"error": "temporarily_unavailable"}))
+            }
             Some("urn:ietf:params:oauth:grant-type:device_code") if mock.pending > 0 => {
                 mock.pending -= 1;
                 reply(400, json!({"error": "authorization_pending"}))
@@ -111,6 +125,9 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
             )
         }
         ("GET", "/mc/entitlements/mcstore") => {
+            if mock.reject_token.as_deref() == Some(auth) {
+                return reply(401, json!({"error": "Unauthorized"}));
+            }
             assert_eq!(auth, "Bearer mc-token");
             let items = if mock.owns_game {
                 json!([{"name": "product_minecraft", "signature": "x"}, {"name": "game_minecraft", "signature": "x"}])
@@ -192,6 +209,10 @@ fn serve(mock: Arc<Mutex<Mock>>) -> Endpoints {
                 }
                 route(&mut m, &method, &path, &auth, &body)
             };
+            // Status 0: close the connection without an answer.
+            if status == 0 {
+                continue;
+            }
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
@@ -774,9 +795,10 @@ fn refusals_have_messages() {
         .unwrap_err()
         .contains("no Xbox profile"));
     let (_, ep) = mock(|m| m.xerr = Some(2148916238));
-    assert!(finish_sign_in(&ep, tokens())
-        .unwrap_err()
-        .contains("child account"));
+    let refused = finish_sign_in(&ep, tokens()).unwrap_err();
+    assert!(refused.contains("child account"), "{refused}");
+    assert!(refused.contains("2148916238"), "{refused}");
+    assert!(refused.contains("Microsoft family settings"), "{refused}");
     let (_, ep) = mock(|m| m.owns_game = false);
     assert_eq!(finish_sign_in(&ep, tokens()).unwrap_err(), DOES_NOT_OWN);
     let (_, ep) = mock(|m| m.no_profile = true);
@@ -797,6 +819,20 @@ fn refusals_have_messages() {
         device_code(&closed, "x").unwrap_err(),
         "Could not reach Microsoft: the connection was refused. Check your internet connection."
     );
+}
+
+#[test]
+fn a_dropped_poll_does_not_end_the_sign_in() {
+    let (_, ep) = mock(|m| m.dropped = 1);
+    let code = device_code(&ep, "test-client").unwrap();
+    assert!(wait_for_sign_in(&ep, "test-client", &code, &|| false).is_ok());
+}
+
+#[test]
+fn a_busy_microsoft_does_not_end_the_sign_in() {
+    let (_, ep) = mock(|m| m.busy = 1);
+    let code = device_code(&ep, "test-client").unwrap();
+    assert!(wait_for_sign_in(&ep, "test-client", &code, &|| false).is_ok());
 }
 
 #[test]
@@ -2430,6 +2466,37 @@ fn a_status_read_gives_up_behind_a_long_operation() {
     assert!(session::lock_within(&store, Some(std::time::Duration::from_secs(5))).is_ok());
 }
 
+/// Poisons `lock` with a scoped thread that panics holding it, as a panicking launcher thread would.
+fn poison_lock<T: Send>(lock: &std::sync::Mutex<T>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::scope(|scope| {
+            let thread = scope.spawn(|| {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                panic!("deliberately poisoned lock");
+            });
+            let _ = thread.join();
+        });
+    }));
+    assert!(lock.lock().is_err(), "the lock is poisoned");
+}
+
+#[test]
+fn a_poisoned_memory_store_and_operation_lock_recover() {
+    let store = MemoryStore::default();
+    store.set("kept", "secret").unwrap();
+    poison_lock(&store.0);
+    assert_eq!(store.get("kept").unwrap().as_deref(), Some("secret"));
+    store.set("next", "secret2").unwrap();
+    assert_eq!(store.get("next").unwrap().as_deref(), Some("secret2"));
+    store.delete("kept").unwrap();
+    assert!(store.get("kept").unwrap().is_none());
+    // The operation lock carries no state of its own: a poisoned one is taken again
+    // instead of failing every later account operation until the launcher restarts.
+    poison_lock(&store.1);
+    drop(session::lock(&store).unwrap());
+    assert!(session::lock_within(&store, Some(std::time::Duration::ZERO)).is_ok());
+}
+
 #[test]
 fn a_launch_as_another_account_leaves_the_selected_one() {
     let store = MemoryStore::default();
@@ -2796,7 +2863,10 @@ fn an_untrusted_certificate_reaches_the_card_through_the_io_error() {
         unreachable!()
     };
     let (shown, logged) = transport_failure("Xbox Live", &e);
-    assert_eq!(shown, "Could not reach Xbox Live: the secure connection was refused (certificate not trusted). Check your internet connection.");
+    assert_eq!(
+        shown,
+        "Could not reach Xbox Live: the secure connection was refused (certificate not trusted). Check your internet connection."
+    );
     assert_eq!(
         logged,
         "could not reach Xbox Live: Io; io=InvalidData; tls=UnknownIssuer"
@@ -3033,5 +3103,42 @@ fn a_redirect_that_fails_its_lookup_leaves_no_earlier_one() {
         send(redirected(missing), None, "XSTS").unwrap_err(),
         "Could not reach XSTS: the server's address could not be found (DNS). Check your internet \
          connection."
+    );
+}
+
+#[test]
+fn unexpired_token_returning_401_is_refreshed_and_retried() {
+    let (m, ep) = mock(|m| {
+        m.owns_game = true;
+        m.reject_token = Some("Bearer stale-token".into());
+    });
+    let account = Account {
+        uuid: UUID.into(),
+        name: "Notch".into(),
+        skin: None,
+        cape: None,
+    };
+    let secrets = Secrets {
+        refresh_token: "ms-refresh-1".into(),
+        sign_in_required: false,
+        minecraft_token: "stale-token".into(),
+        minecraft_expires_at: now() + 86_400,
+        xuid: Some("xuid-1".into()),
+        owns: true,
+    };
+    let Check::Owns(got, renewed) =
+        check_with(&ep, Some("test-client"), &account, secrets, false, &|_| {})
+    else {
+        panic!("expected Check::Owns after 401 refresh");
+    };
+    assert_eq!(got.uuid, UUID);
+    assert_eq!(renewed.minecraft_token, "mc-token");
+    let log = &m.lock().unwrap().log;
+    assert!(log.iter().any(|(_, p, _)| p == "/ms/token"));
+    assert_eq!(
+        log.iter()
+            .filter(|(_, p, _)| p == "/mc/entitlements/mcstore")
+            .count(),
+        2
     );
 }
