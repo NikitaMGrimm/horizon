@@ -1,7 +1,10 @@
 //! A player's skin for server mods (SkinsRestorer): `PlayerRef::set_profile_property` changes
 //! their profile, `PlayerRef::refresh` sends them to the other players again.
-use super::Game;
-use horizon_protocol::packets::login::Property;
+use super::{Dim, Game};
+use horizon_protocol::packets::{
+    login::Property,
+    play::{self, Clientbound as C},
+};
 use mod_api::PlayerRef;
 
 /// `ExtraCodecs.PROPERTY_MAP`'s limits: 16 properties (`MAX_LISTED_PROPERTIES`, which the list also keeps), names of 64
@@ -88,11 +91,41 @@ impl Game<'_> {
         if !self.player_refresh(player) {
             return false;
         }
-        let sea_level = self.end.locator().map_or(63, |terrain| terrain.sea_level());
+        let active_sea_level = self.end.locator().map_or(63, |terrain| terrain.sea_level());
         let Some(host) = self.lan.as_mut() else {
             return false;
         };
-        host.hub.resend_own_profile(player.uuid()) && host.hub.resend_own_respawn(player.uuid(), sea_level)
+        // The player's own level may not be the active one: its sea level is the level's own
+        // (`ServerLevel.getSeaLevel`: the Nether's 32, the End's 0, a mod level's registered
+        // one), the active terrain's only for the active level.
+        let sea_level = match host.hub.guest_level(player.uuid()) {
+            Some(level) if level != self.dim.id() => Dim::sea_level_of_id(&level),
+            _ => active_sea_level,
+        };
+        let sent = host.hub.resend_own_profile(player.uuid())
+            && host.hub.resend_own_respawn(player.uuid(), sea_level);
+        if !sent {
+            return false;
+        }
+        // The respawn made the client's new player with no item cooldowns, while the
+        // player's own keep running here (their tick sends only the expiry to them): send
+        // the time still left again, as a join sends it, without ending any of them.
+        let cooldowns = self.player_item_cooldowns(player).unwrap_or_default();
+        if !cooldowns.is_empty()
+            && let Some(conn) = self.online_player_record(player).map(|record| record.conn)
+            && let Some(host) = self.lan.as_mut()
+        {
+            for cooldown in cooldowns {
+                host.hub.send_to(
+                    conn,
+                    &C::Cooldown(play::Cooldown {
+                        group: cooldown.group,
+                        duration: cooldown.ticks_left,
+                    }),
+                );
+            }
+        }
+        true
     }
 
     /// Sends the player to every other player again (`Hub::refresh_player`).
