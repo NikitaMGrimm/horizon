@@ -3,7 +3,7 @@
 //! game's published tables; definitions are copied out and property values are borrowed.
 use crate::{
     Backend, BackendRef, BlockKey, BlockMetadata, BlockSoundType, BlockState, BlockStateError,
-    BlockStateRange, BlockStateRecord, Host,
+    BlockStateRange, BlockStateRecord, Host, PushReaction,
 };
 
 /// One property and its legal values in a state definition.
@@ -185,6 +185,18 @@ impl BlockStates<'_> {
     pub fn friction(&self, state: BlockState) -> Option<f32> {
         self.backend?.block_state_friction(state)
     }
+    /// `Block.getSpeedFactor()`: the horizontal movement multiplier of `state`'s block
+    /// (1.0 for most, 0.4 for soul sand and honey). Reads the block's declared movement
+    /// table without asking `block_speed_factor` parts. None as for `replaceable`.
+    pub fn speed_factor(&self, state: BlockState) -> Option<f32> {
+        self.backend?.block_state_speed_factor(state)
+    }
+    /// `Block.getJumpFactor()`: the jump impulse multiplier of `state`'s block (1.0 for
+    /// most, 0.5 for honey). Reads the block's declared movement table without asking
+    /// `block_jump_factor` parts. None as for `replaceable`.
+    pub fn jump_factor(&self, state: BlockState) -> Option<f32> {
+        self.backend?.block_state_jump_factor(state)
+    }
     /// `BlockState.isSolidRender()`: an opaque full cube that hides the faces beside it (stone
     /// yes, glass no). None as for `replaceable`.
     pub fn is_solid_render(&self, state: BlockState) -> Option<bool> {
@@ -221,6 +233,18 @@ impl BlockStates<'_> {
         self.backend?
             .block_state_correct_tool_for_drops(state, stack)
     }
+    /// `BlockState.getPistonPushReaction()`: how a piston treats `state`, read from the
+    /// already-resolved per-state reaction cache without loading chunks or running providers
+    /// again. None as for `replaceable`, or while a `piston_push_reaction` provider is active.
+    pub fn push_reaction(&self, state: BlockState) -> Option<PushReaction> {
+        self.backend?.block_state_push_reaction(state)
+    }
+    /// `IBlockExtension.getEnchantPowerBonus` for `state` alone (with the fixed origin position),
+    /// keeping a provider's non-finite answer unchanged. None as for `replaceable`, or while an
+    /// `enchant_power_bonus` provider is active.
+    pub fn enchant_power_bonus(&self, state: BlockState) -> Option<f32> {
+        self.backend?.block_state_enchant_power_bonus(state)
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +268,8 @@ mod tests {
         assert_eq!(facts.states_of(crate::BlockKey(0)), None);
         assert_eq!(facts.light_emission(state), None);
         assert_eq!(facts.friction(state), None);
+        assert_eq!(facts.speed_factor(state), None);
+        assert_eq!(facts.jump_factor(state), None);
         assert_eq!(facts.is_solid_render(state), None);
         assert_eq!(facts.is_fire(state), None);
         assert_eq!(facts.is_redstone_conductor(state), None);
@@ -251,5 +277,7 @@ mod tests {
         assert_eq!(facts.requires_correct_tool(state), None);
         let stack = crate::ItemStack::of(crate::ItemKey(0));
         assert_eq!(facts.is_correct_tool_for_drops(state, &stack), None);
+        assert_eq!(facts.push_reaction(state), None);
+        assert_eq!(facts.enchant_power_bonus(state), None);
     }
 }

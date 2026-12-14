@@ -462,6 +462,15 @@ pub trait LevelsBackend {
     /// (`ClientLevel.hasChunkAt`). API 381.
     #[access(WorldOnly)]
     fn level_is_loaded(&self, level: LevelRef, pos: [i32; 3]) -> bool;
+    /// Side: server.
+    /// Whether `pos` is inside a village (`ServerLevel.isVillage`: within one section of an
+    /// occupied village POI section, using the same occupied POI sections as raid logic).
+    /// Reads already-loaded chunks only, without loading chunks or adding tickets.
+    /// Returns [`LevelReadError::Stale`] for a stale or unopened level handle, and
+    /// [`LevelReadError::Unavailable`] on a client, without a backend, or when `pos` is
+    /// outside build height or in an unloaded chunk.
+    #[access(WorldOnly)]
+    fn level_is_village(&self, level: LevelRef, pos: [i32; 3]) -> Result<bool, LevelReadError>;
     /// Side: both.
     /// The stored light of one layer at `pos` (`BlockAndLightGetter.getBrightness`), 0 to 15.
     /// None as for `block_state`: a position that isn't loaded has no light to read. On a client,
@@ -641,6 +650,22 @@ pub trait LevelsBackend {
     /// The world's seed (`WorldOptions.seed`), as `/seed` shows it.
     #[access(WorldOnly)]
     fn level_seed(&self, level: LevelRef) -> Option<i64>;
+    /// Side: server.
+    /// The chunk generator that built this level, named as `BuiltInRegistries.CHUNK_GENERATOR`
+    /// names its codec: `minecraft:noise`, `minecraft:flat`, `minecraft:debug`, or the id a mod
+    /// registered its generator under.
+    ///
+    /// Matches what the server actually built the level with, following loader precedence:
+    /// a runtime level of layers or air (`RuntimeGenerator::Flat` or `RuntimeGenerator::Void`)
+    /// and a superflat overworld or flat stem report `minecraft:flat`; a saved Debug overworld
+    /// reports `minecraft:debug` even under a data pack's noise stem; a level built by a
+    /// registered mod generator (from a stem or `replace_level_generator`) reports that
+    /// generator's registered id; other vanilla levels report `minecraft:noise`.
+    ///
+    /// Reads active and parked server levels without loading chunks. `None` for a stale handle,
+    /// before a level's generator is recorded, or on a client.
+    #[access(WorldOnly)]
+    fn level_generator_type(&self, level: LevelRef) -> Option<Identifier>;
     /// Side: server.
     /// The difficulty (`Level.getDifficulty`): `peaceful`, `easy`, `normal`
     /// or `hard`, as `/difficulty` names it.

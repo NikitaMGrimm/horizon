@@ -973,8 +973,9 @@ impl Game<'_> {
             let s = m.extra.raider.get_or_insert_with(Box::default);
             s.rider = has_rider;
             s.in_village = in_village;
-            // Vindicator.customServerAiStep: `ServerLevel.isRaided`.
-            s.raided = species == Species::Vindicator && raids.nearby(block).is_some();
+            // `Vindicator.customServerAiStep` and `Raider.hasRaid` read
+            // `ServerLevel.isRaided`; keep it for every raider.
+            s.raided = raids.nearby(block).is_some();
             if s.raid_id.is_some_and(|id| raids.get(id).is_none()) {
                 s.raid_id = None;
                 s.ticks_outside_raid = 0;
@@ -1329,17 +1330,27 @@ impl Game<'_> {
     /// Sections holding a claimed village point of interest (a job site,
     /// bed or bell a villager has taken): `PoiManager.isVillageCenter`.
     pub(super) fn village_centers(&self) -> HashSet<(i32, i32, i32)> {
+        self.village_centers_for(&self.world, &self.mobs)
+    }
+
+    /// Sections holding a claimed village point of interest in `world` among `mobs`.
+    pub(in crate::game) fn village_centers_for(
+        &self,
+        world: &horizon_client::world::World,
+        mobs: &[horizon_client::mobs::Mob],
+    ) -> HashSet<(i32, i32, i32)> {
         let mut out = HashSet::new();
-        let world = self.mob_world_base(&[]);
-        for m in &self.mobs {
+        let mut mob_world = self.mob_world_base_without_teams(&[]);
+        mob_world.world = world;
+        for m in mobs {
             if m.species() != Species::Villager || !m.alive() {
                 continue;
             }
             // A remembered HOME is no longer an occupied village POI once its
             // loaded bed head disappears. An unavailable chunk remains unknown.
             let bed = m.extra.bed.filter(|&[x, y, z]| {
-                !self.world.loaded(x, z)
-                    || horizon_client::mobs::villager_brain::poi_at(&world, x, y, z)
+                !world.loaded(x, z)
+                    || horizon_client::mobs::villager_brain::poi_at(&mob_world, x, y, z)
                         == Some(horizon_world::poi::PoiIdentity::Vanilla(
                             horizon_world::poi::PoiType::Home,
                         ))
