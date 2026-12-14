@@ -90,6 +90,18 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// The connected server's brand as it sent it on `minecraft:brand`
+    /// (`ClientPacketListener.serverBrand`): "vanilla", "Paper", "horizon" and so on, its
+    /// integrated server's in single player. None outside a logged-in client world or before
+    /// the server sends one. Sends nothing.
+    fn client_server_brand(&self) -> Option<String> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_server_brand",
+            "client_server_brand",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
     /// The player list as the Tab overlay draws it: each listed player's drawn name, profile
     /// name, UUID, game mode and latency in drawn order, at most the 80 it draws, with the
     /// header and footer. What this client has been sent; None outside a logged-in client
@@ -299,9 +311,10 @@ pub trait Levels {
 /// The messages service, reached through its host.
 pub trait Messages {
     /// Side: server.
-    /// Whether the server's chat filter (`server.toml` `[chat_filter]`)
-    /// lets `text` through: true without a filter, None inside a player's
-    /// hook (where the server is out of reach).
+    /// Whether the server's word list (`server.toml` `[chat_filter]`, on by
+    /// default on a dedicated server) lets `text` through: true without one,
+    /// None inside a player's hook (where the server is out of reach). Horizon
+    /// filters no chat with it: the chat-guard server mod filters chat.
     fn text_allowed(&self, text: &str) -> Option<bool> {
         crate::world::phase::unprovided(
             "Messages::text_allowed",

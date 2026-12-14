@@ -9,7 +9,7 @@ use horizon_core::geometry::Vec3;
 use horizon_protocol::packets::configuration::ClientInformation;
 use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
-const CONN: u32 = 7;
+pub(super) const CONN: u32 = 7;
 const FAR: f64 = 96_000.5;
 
 fn light(game: &mut Game<'_>, around: i32) {
@@ -22,7 +22,7 @@ fn light(game: &mut Game<'_>, around: i32) {
 }
 
 /// A server with one guest standing on lit land at the origin.
-fn server<'a>(
+pub(super) fn server<'a>(
     resources: &'a mut Option<Arc<crate::game::Resources>>,
 ) -> (Game<'a>, mpsc::Receiver<Out>) {
     let mut game = crate::game::game_tests::tests::server_game(resources);
@@ -373,7 +373,6 @@ fn respawn_arrivals_hold_movement_then_resume_damage_and_pickups() {
     for personal in [false, true] {
         let mut resources = None;
         let (mut game, _rx) = server(&mut resources);
-        game.options.dedicated = Some(Vec::new());
         let pos = [FAR as i32, 150, FAR as i32];
         let chunk = pos[0] >> 4;
         game.level.world_spawn = Some(pos);
@@ -518,14 +517,19 @@ fn a_cross_level_tp_finds_the_sleeper_again_after_a_listener_removes_a_fake() {
     struct Removes(Arc<Mutex<Option<PlayerRef>>>);
     #[mod_api::__subscriptions]
     impl Hooks for Removes {
-        fn player_bed_leave(&self, host: &mut dyn ServerHost, _event: &mut PlayerBedLeaveEvent<'_>) {
+        fn player_bed_leave(
+            &self,
+            host: &mut dyn ServerHost,
+            _event: &mut PlayerBedLeaveEvent<'_>,
+        ) {
             if let Some(fake) = *self.0.lock().unwrap() {
                 fake.remove_fake(host);
             }
         }
     }
     let fake = Arc::new(Mutex::new(None));
-    let mods: mod_api::Mods = vec![ModEntry::new("removes", Box::new(Removes(fake.clone())))].into();
+    let mods: mod_api::Mods =
+        vec![ModEntry::new("removes", Box::new(Removes(fake.clone())))].into();
     mod_platform::testing::with_mods(mods, || {
         let mut resources = None;
         let (mut game, _rx) = server(&mut resources);
@@ -564,4 +568,50 @@ fn a_cross_level_tp_finds_the_sleeper_again_after_a_listener_removes_a_fake() {
         );
         assert_eq!(sleeper.position, [8.5, 64.0, 8.5]);
     });
+}
+
+/// A level with no Nether portal, End portal or End gateway state in any palette passes its idle guests by without a
+/// look, and a portal block written in it is seen at the next tick, when the guests are looked at again; the guest's
+/// portal state is the same either way.
+#[test]
+#[ignore = "daily"]
+fn a_level_without_portal_blocks_passes_idle_guests_by_and_sees_a_portal_written() {
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
+    let state = |game: &Game<'_>| {
+        let host = game.lan.as_ref().unwrap();
+        (
+            host.play
+                .get(&CONN)
+                .map(|p| (p.portal.cooldown, p.portal.process.is_some())),
+            game.on_server_trip(CONN),
+        )
+    };
+    super::TRAVEL_SKIPPED.set(0);
+    game.tick_server_travel();
+    assert_eq!(
+        super::TRAVEL_SKIPPED.get(),
+        1,
+        "an idle guest in a level with no portal is passed by"
+    );
+    assert_eq!(
+        state(&game),
+        (Some((0, false)), false),
+        "and nothing happens to it"
+    );
+    // A portal block where the guest stands: its palette holds a portal state now, so the guest is looked at again.
+    let portal = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:nether_portal")
+        .unwrap();
+    game.world.set(0, 100, 0, portal).unwrap();
+    super::TRAVEL_SKIPPED.set(0);
+    game.tick_server_travel();
+    assert_eq!(
+        super::TRAVEL_SKIPPED.get(),
+        0,
+        "a portal state in a palette: the guest is looked at"
+    );
 }

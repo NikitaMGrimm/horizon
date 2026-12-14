@@ -266,6 +266,7 @@ impl Game<'_> {
                 Event::Brand(brand) => {
                     if let Some(remote) = &mut self.remote {
                         remote.brand = brand;
+                        remote.brand_received = true;
                     }
                 }
                 Event::QuietCommands => {
@@ -319,14 +320,25 @@ impl Game<'_> {
                     if let Some(r) = self.remote.as_mut() {
                         r.reconfiguring = Some(ticks);
                         r.chat_tree_received = false;
+                        r.abilities = None;
+                        r.last_input = 0;
+                        r.was_sprinting = false;
                     }
                 }
-                Event::Reconfigured(registries) => {
+                Event::Reconfigured(epoch, registries) => {
+                    if let Some(r) = self.remote.as_ref() {
+                        r.session.set_client_play_epoch(epoch);
+                    }
                     // handleConfigurationStart → clearClientLevel, and the next
                     // ClientPacketListener starts with no players or scoreboard,
                     // no waypoints (its own ClientWaypointManager: a proxy's next
                     // server never untracks the last one's), and its new
                     // ClientSuggestionProvider with no custom chat completions.
+                    // Its nextChatIndex starts at 0 (a proxy's next server, or the
+                    // same one restarted, counts its chat from 0 again), and its
+                    // new PlayerInfos have new message validators and no chat
+                    // session from the last server (a later INITIALIZE_CHAT
+                    // installs the new server's).
                     // clearClientLevel clears the narrator.
                     self.clear_narrator();
                     self.hud_disconnected();
@@ -338,6 +350,9 @@ impl Game<'_> {
                         r.tab_players.clear();
                         r.listed.clear();
                         r.signatures = Default::default();
+                        r.next_chat_index = 0;
+                        r.chat_validators.clear();
+                        r.chat_sessions.clear();
                         r.custom_completions.clear();
                     }
                     self.ui.registries.custom_completions.clear();

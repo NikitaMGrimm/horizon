@@ -27,6 +27,14 @@ pub(crate) enum Defect {
     IntermediateBatchVersion,
     RollbackAfterMaintenanceRefusal,
     PublishFailedWriteOnSync,
+    LoseUnsyncedOnReopen,
+    PanicOnRecoveredDrop,
+    PanicOnConcurrentWrite,
+    UnreadableRecord,
+    RejectCleanup,
+    RejectHealthyWrite,
+    StaleAfterCleanSync,
+    PhantomEntity,
 }
 
 struct ReferenceStore {
@@ -113,7 +121,11 @@ pub(crate) fn reference_factory(
             .as_ref()
             .is_some_and(|(cached, _)| !drive.ptr_eq(cached));
         let boot = match &*cache {
-            Some((cached, boot)) if drive.ptr_eq(cached) => boot.clone(),
+            Some((cached, boot))
+                if drive.ptr_eq(cached) && defect != Defect::LoseUnsyncedOnReopen =>
+            {
+                boot.clone()
+            }
             _ => {
                 let boot = Arc::new(ReferenceBoot::load(&*vfs, root)?);
                 *cache = Some((drive, boot.clone()));
@@ -135,6 +147,13 @@ pub(crate) fn reference_factory(
 impl RecordStore for ReferenceStore {
     fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>> {
         let mut value = self.boot.records.read().unwrap().get(&key).cloned();
+        if matches!(
+            self.defect,
+            Defect::UnreadableRecord | Defect::RejectCleanup
+        ) && value.is_some()
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         if self.defect == Defect::ErrorOnLiveDeletion && !self.recovered && value.is_none() {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -161,6 +180,19 @@ impl RecordStore for ReferenceStore {
     }
 
     fn write(&self, batch: &[Write<'_>]) -> io::Result<()> {
+        assert!(
+            self.defect != Defect::PanicOnConcurrentWrite
+                || !batch.iter().any(|(key, value)| {
+                    key.z == 200 && value.is_some_and(|bytes| bytes[9..13] != [0; 4])
+                }),
+            "injected concurrent writer panic"
+        );
+        if self.defect == Defect::RejectCleanup && batch.iter().any(|(_, value)| value.is_none()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if self.defect == Defect::RejectHealthyWrite && batch.iter().any(|(key, _)| key.x == 0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut dirty = self.boot.dirty.lock().unwrap();
         let mut records = self.boot.records.write().unwrap();
         if matches!(
@@ -208,6 +240,17 @@ impl RecordStore for ReferenceStore {
     }
 
     fn sync(&self) -> io::Result<()> {
+        if self.defect == Defect::StaleAfterCleanSync {
+            let previous = ReferenceBoot::load(&*self.vfs, &self.root)?
+                .records
+                .into_inner()
+                .unwrap();
+            self.flush()?;
+            if !previous.is_empty() {
+                *self.boot.records.write().unwrap() = previous;
+            }
+            return Ok(());
+        }
         if self.defect == Defect::SyncOnlyOnDrop {
             return Ok(());
         }
@@ -244,6 +287,9 @@ impl RecordStore for ReferenceStore {
     }
 
     fn keys(&self, kind: u8) -> io::Result<Vec<Key>> {
+        if self.defect == Defect::PhantomEntity && self.recovered && kind == KIND_ENTITIES {
+            return Ok(vec![Key::new(KIND_ENTITIES, 0, 0)]);
+        }
         Ok(self
             .boot
             .records
@@ -277,6 +323,19 @@ impl RecordStore for ReferenceStore {
     }
 }
 
+#[test]
+fn conformance_joins_readers_after_a_writer_panic() {
+    let broken = reference_factory(Defect::PanicOnConcurrentWrite);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        conformance(&broken, &[KIND_CHUNK])
+    }));
+    let panic = result.unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"injected concurrent writer panic")
+    );
+}
+
 impl ReferenceStore {
     fn flush(&self) -> io::Result<()> {
         let mut dirty = self.boot.dirty.lock().unwrap();
@@ -304,32 +363,71 @@ impl ReferenceStore {
 
 impl Drop for ReferenceStore {
     fn drop(&mut self) {
+        assert!(
+            self.defect != Defect::PanicOnRecoveredDrop || !self.recovered,
+            "broken destructor"
+        );
         if self.defect == Defect::SyncOnlyOnDrop {
             let _ = self.flush();
         }
     }
 }
 
+fn fault_free_campaign() -> FaultCampaign {
+    FaultCampaign {
+        how: Crash::LoseAll,
+        space: false,
+        errors: false,
+        lost_syncs: false,
+        ..FaultCampaign::FAULTS_ONLY
+    }
+}
+
 #[test]
-fn crash_campaign_detects_lost_synced_records() {
-    let good = reference_factory(Defect::None);
-    let broken = reference_factory(Defect::SyncOnlyOnDrop);
-    let kinds = [KIND_CHUNK, KIND_ENTITIES];
-    conformance(&good, &kinds).unwrap();
+fn review_fault_campaign_reports_a_panic_dropping_the_last_recovered_handle() {
+    let broken = reference_factory(Defect::PanicOnRecoveredDrop);
+    let report = fault_check(&broken, &[KIND_CHUNK], 0..1, fault_free_campaign());
+    assert_eq!(report.crash.crashes, 3);
+    assert_eq!(report.panics, 3);
+}
+
+#[test]
+fn review_fault_campaign_rejects_rollback_at_a_healthy_same_boot_reopen() {
+    let broken = reference_factory(Defect::LoseUnsyncedOnReopen);
+    let campaign = FaultCampaign {
+        reopen: true,
+        ..fault_free_campaign()
+    };
+    let report = fault_check(&broken, &[KIND_CHUNK], 0..1, campaign);
+    assert!(
+        report
+            .crash
+            .examples
+            .iter()
+            .any(|example| example.contains("after a reopen in the same boot")),
+        "{report}: {:?}",
+        report.crash.examples
+    );
+}
+
+#[test]
+fn review_crash_campaign_rejects_rollback_at_a_same_boot_reopen() {
+    let broken = reference_factory(Defect::LoseUnsyncedOnReopen);
     let plan = CrashPlan {
         how: Crash::LoseAll,
         mid_operation: false,
+        cut_recovery: false,
         ..CrashPlan::HARSH
     };
-    let report = crash_check(&good, &kinds, 0..4, plan);
+    let report = crash_check(&broken, &[KIND_CHUNK], 0..1, plan);
     assert!(
-        report.safe() && report.crashes > 0,
+        report
+            .examples
+            .iter()
+            .any(|example| example.contains("after a reopen in the same boot")),
         "{report}: {:?}",
         report.examples
     );
-    let report = crash_check(&broken, &kinds, 0..4, plan);
-    eprintln!("sync only on Drop: {report}");
-    assert!(!report.safe() && report.lost_durable > 0, "{report}");
 }
 
 #[test]

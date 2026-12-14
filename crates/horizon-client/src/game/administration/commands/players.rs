@@ -138,8 +138,13 @@ impl Game<'_> {
         {
             return Some(Target::Player);
         }
-        self.command_players()
-            .find(|g| g.name.eq_ignore_ascii_case(name))
+        // `command_players().find(name)`: the players of that name come from the guests' name index, so a
+        // lookup no longer compares every player's name.
+        let acting = self.lan_acting;
+        self.lan
+            .iter()
+            .flat_map(|h| h.hub.online_players_named(name))
+            .find(|g| Some(g.conn) != acting && self.native_command_player_available(g))
             .map(|g| Target::Guest(g.conn))
             .or_else(|| self.player_nicknamed(name))
     }
@@ -187,7 +192,7 @@ impl Game<'_> {
         let limited = s.distance.is_some()
             || s.pos.iter().any(Option::is_some)
             || s.delta.iter().any(Option::is_some);
-        let alive = matches!(s.kind, 'e' | 'n');
+        let alive = matches!(s.kind, 'e' | 'n') && s.token.is_none();
         let here = self.dim.id();
         let in_place = self.lan_acting.filter(|_| self.player.is_some());
         self.lan
@@ -298,7 +303,7 @@ impl Game<'_> {
             .as_ref()?
             .hub
             .guest(conn)
-            .map(|g| super::super::Dim::from_id(&g.dimension));
+            .map(|g| super::super::Dim::from_name(g.dimension));
         if let Some(dim) = theirs.filter(|d| *d != back)
             && let Err(e) = self.enter_level(dim)
         {

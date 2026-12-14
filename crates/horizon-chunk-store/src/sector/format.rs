@@ -1,5 +1,4 @@
 //! Byte layouts: region roots, region indexes, the commit file and record checksums.
-//! `research/design-sector.md` has the same layout as a table.
 use crate::Key;
 use xxhash_rust::xxh3::{xxh3_64, xxh3_64_with_seed};
 
@@ -25,6 +24,8 @@ pub struct Root {
     /// The last flush the store had completed when this root was written: every root
     /// with a flush number up to it is durable.
     pub committed: u64,
+    /// Recovery could not establish the region's state. No commit can make it readable.
+    pub refused: bool,
     /// log2 of the allocation unit in bytes.
     pub unit_shift: u8,
     /// The index extent, in units, its length in bytes and its checksum.
@@ -39,6 +40,7 @@ impl Root {
         b[0..4].copy_from_slice(&ROOT_MAGIC.to_le_bytes());
         b[4] = VERSION;
         b[5] = self.unit_shift;
+        b[6] = u8::from(self.refused);
         b[8..12].copy_from_slice(&rx.to_le_bytes());
         b[12..16].copy_from_slice(&rz.to_le_bytes());
         b[16..24].copy_from_slice(&self.seq.to_le_bytes());
@@ -74,6 +76,7 @@ impl Root {
             index_len: u32_at(36),
             index_hash: u64_at(40),
             committed: u64_at(48),
+            refused: b[6] == 1,
         })
     }
 
@@ -142,8 +145,12 @@ pub fn decode_index(b: &[u8]) -> Option<Tables> {
     }
     let mut at = 8;
     let mut tables = Vec::with_capacity(tables_count);
+    let mut kinds = [false; 256];
     for _ in 0..tables_count {
         let kind = *b.get(at)?;
+        if std::mem::replace(&mut kinds[kind as usize], true) {
+            return None;
+        }
         let sparse = *b.get(at + 1)?;
         let count = u32_at(at + 4)? as usize;
         at += 8;
@@ -156,9 +163,13 @@ pub fn decode_index(b: &[u8]) -> Option<Tables> {
                 }
             }
             1 if count <= SLOTS => {
+                let mut slots = [false; SLOTS];
                 for _ in 0..count {
                     let slot = u32_at(at)? as usize;
-                    *entries.get_mut(slot)? = (u64_at(at + 4)?, u64_at(at + 12)?);
+                    if std::mem::replace(slots.get_mut(slot)?, true) {
+                        return None;
+                    }
+                    entries[slot] = (u64_at(at + 4)?, u64_at(at + 12)?);
                     at += 20;
                 }
             }
@@ -169,11 +180,26 @@ pub fn decode_index(b: &[u8]) -> Option<Tables> {
     (at == b.len()).then_some(tables)
 }
 
+#[cfg(test)]
+#[test]
+fn sparse_indexes_reject_duplicate_slots_and_duplicate_kinds() {
+    let mut index = b"MCSI\x01\x00\x00\x00".to_vec();
+    let table = b"\x02\x01\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x08\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00";
+    index.extend_from_slice(table);
+    assert!(decode_index(&index).is_some());
+    index[36] = 0;
+    assert!(decode_index(&index).is_none());
+    index[36] = 1;
+    index[4] = 2;
+    index.extend_from_slice(table);
+    assert!(decode_index(&index).is_none());
+}
+
 pub fn index_hash(bytes: &[u8], rx: i32, rz: i32) -> u64 {
     xxh3_64_with_seed(bytes, (rx as u32 as u64) << 32 | rz as u32 as u64)
 }
 
-/// A record's checksum, seeded with its key so a record never verifies under another key.
+/// A record's corruption check, seeded with its key to distinguish slots in one region.
 pub fn record_hash(key: Key, bytes: &[u8]) -> u64 {
     let seed = (key.kind as u64) << 56 ^ (key.x as u32 as u64) << 28 ^ key.z as u32 as u64;
     xxh3_64_with_seed(bytes, seed)
