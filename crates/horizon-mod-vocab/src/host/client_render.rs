@@ -150,13 +150,14 @@ pub trait ClientRenderClientHost {
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod reading the player's own block textures (resource packs included) on the CPU: a map
     /// averaging each block's top colour, a software renderer. Each sprite's (`block_sprites`, `texture_sprites`)
-    /// RGBA8, rows top to bottom, square, every one the arrays' edge (`rgba.len()` is edge × edge × 4): the pixels
-    /// the arrays were filled with when the resources loaded, so an animated sprite's is the frame it starts on.
+    /// RGBA8, rows top to bottom, square (`rgba.len()` is edge × edge × 4): at the sprite's own native edge when
+    /// it exceeded the arrays' chosen edge (for example, when the texture budget shrank the arrays), and at the
+    /// arrays' edge otherwise. An animated sprite's is the frame it starts on.
     /// None for a sprite past the arrays' layers, and for all of them on a client that loaded no pixels. The
-    /// pixels are kept compressed once the GPU has them: one call uncompresses them all once, so ask for every
-    /// sprite at once and again only when `block_sprites_version` changes. `Err`, reading nothing, for more than
-    /// 256 MiB of pixels in one call (`MAX_SPRITE_PIXEL_BYTES`, the default texture budget: every layer fits
-    /// unless the player raised `textureBudgetMiB`; ask in parts then).
+    /// array pixels are kept compressed once the GPU has them: one call uncompresses them all once, so ask for
+    /// every sprite at once and again only when `block_sprites_version` changes. `Err`, reading nothing, when
+    /// the returned pixels would exceed 256 MiB in one call (`MAX_SPRITE_PIXEL_BYTES`, counting each oversized
+    /// sprite at its native byte size; ask in parts then).
     #[access(PublishedResources)]
     fn sprite_pixels(&self, sprites: &[SpriteRef]) -> Result<Vec<Option<Vec<u8>>>, String>;
     /// Side: client.
@@ -181,4 +182,17 @@ pub trait ClientRenderClientHost {
     /// sprite): ask `native_block_sprites` again then. API 380.
     #[access(PublishedResources)]
     fn block_sprites_version(&self) -> u64;
+    /// Side: client.
+    /// Starts a 360-degree capture of the world from the player's eye: the six 90-degree cube
+    /// faces, drawn one a frame over six frames into a target that is never shown, then written as
+    /// `request.format` under `screenshots/panorama`. Only the world is drawn: no HUD, hand,
+    /// screen, chat, overlay or mod GUI, and the window's own frames are untouched. Poll the
+    /// returned ticket with `panorama_status`. It runs only while Agent Control is on
+    /// ([`PanoramaRefusal::AgentControlOff`] otherwise); one capture runs at a time.
+    #[access(WorldOnly)]
+    fn panorama(&mut self, request: PanoramaRequest) -> Result<u64, PanoramaRefusal>;
+    /// Side: client.
+    /// How the capture `ticket` (from `panorama`) stands; the last eight finished ones are kept.
+    #[access(WorldOnly)]
+    fn panorama_status(&self, ticket: u64) -> PanoramaStatus;
 }

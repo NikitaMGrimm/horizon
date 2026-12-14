@@ -55,8 +55,6 @@ pub(super) fn add_fonts(cx: &mut App) {
 fn run_launcher() {
     // First, before any other thread reads the environment.
     horizon_launcher::update_handoff::take_min_restarted_env();
-    // Steam's Game Mode: a scale for its screen, not the one gamescope's made-up monitor size gives.
-    crate::gamescope::set_scale();
     horizon_platform::mod_package::holder::retain_capability();
     if let Some(code) = native_mods::internals_rustc_wrapper() {
         std::process::exit(code);
@@ -112,6 +110,10 @@ fn run_launcher() {
             std::process::exit(code);
         }
     }
+    // Steam's Game Mode: a scale for its screen, not the one gamescope's made-up monitor size
+    // gives. After the CLI/compiler-wrapper exits above, so those non-GUI invocations never
+    // probe X11, and still before GPUI reads the environment.
+    crate::gamescope::set_scale();
     // The GPU's texture limit, which caps the pictures made from disk (`picture_cache`).
     horizon_launcher::pictures::probe_gpu_limit();
     gpui_platform::application()

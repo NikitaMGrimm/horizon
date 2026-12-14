@@ -10,7 +10,7 @@
 const WIDTH: f32 = 1280.0;
 
 /// Under gamescope, tells GPUI the scale to use (`GPUI_X11_SCALE_FACTOR`), unless the player set
-/// one. Call before any other thread reads the environment.
+/// one. Call before GPUI starts; GUI startup only, so CLI invocations skip the X11 probe.
 pub fn set_scale() {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {

@@ -92,7 +92,15 @@ impl Launcher {
                         )
                         .child(actions),
                 ),
-                None => centered(&waiting, &t).child(actions),
+                None => {
+                    let mid = centered(&waiting, &t);
+                    if self.installing.is_some() {
+                        crate::glass_ui::tabular(mid)
+                    } else {
+                        mid
+                    }
+                    .child(actions)
+                }
             };
             return div()
                 .flex()
@@ -429,6 +437,7 @@ impl Launcher {
             page = page.child(self.crash_notice(crash, cx));
         }
         page = page.children(self.api_notice(cx));
+        page = page.children(self.stale_list.clone().map(|text| notice(text, &t)));
         page = if t.glass {
             // What Play still needs (and an open export or launch panel), above the tabs.
             page.child(rows).child(self.glass_home_tabs(cx))
@@ -650,7 +659,12 @@ impl Launcher {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             if let Ok(text) = std::fs::read_to_string(&report) {
-                                copy_to_clipboard(cx, gpui::ClipboardItem::new_string(text));
+                                copy_to_clipboard(
+                                    cx,
+                                    gpui::ClipboardItem::new_string(
+                                        crate::telemetry::scrub_crash_report(&text),
+                                    ),
+                                );
                                 if let Some(c) = &mut this.crash {
                                     c.copied = true;
                                 }
