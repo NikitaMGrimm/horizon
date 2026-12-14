@@ -22,7 +22,11 @@ pub(super) fn read_or_make_uid(folder: &Path) -> Option<u128> {
     std::fs::create_dir_all(folder).ok()?;
     // Written whole beside the file, then moved into place; a second writer's file wins and both
     // read the same one afterwards.
-    let part = folder.join(format!("{UID_FILE}.{}.tmp", std::process::id()));
+    let part = folder.join(format!(
+        "{UID_FILE}.{}.{:032x}.tmp",
+        std::process::id(),
+        made
+    ));
     std::fs::write(&part, made.to_be_bytes()).ok()?;
     let linked = std::fs::hard_link(&part, &file);
     let _ = std::fs::remove_file(&part);
