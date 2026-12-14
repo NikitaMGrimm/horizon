@@ -37,14 +37,21 @@ pub trait VFile: Send + Sync {
     /// Write all of `buf` at `offset`, growing the file as needed.
     fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
     /// Count a write by purpose. For a coalesced sector payload write, `padding`
-    /// counts the zeros between records. Other writes pass zero.
+    /// counts the zeros between records. Other writes pass zero. Padding longer
+    /// than `buf` is `InvalidInput`, and nothing is written.
     fn write_classified(
         &self,
         buf: &[u8],
         offset: u64,
         _class: WriteClass,
-        _padding: usize,
+        padding: usize,
     ) -> io::Result<()> {
+        if padding > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "padding longer than the write",
+            ));
+        }
         self.write_at(buf, offset)
     }
     fn len(&self) -> io::Result<u64>;
@@ -73,18 +80,7 @@ pub trait Vfs: Send + Sync {
     /// Establish each name in the directory chain before creating its descendants.
     /// An existing name may still be volatile, for example after an interrupted open.
     fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
-        static CREATE: Mutex<()> = Mutex::new(());
-        let _guard = CREATE.lock().unwrap_or_else(|err| err.into_inner());
-        let names: Vec<_> = dir
-            .ancestors()
-            .filter(|path| path.parent().is_some() && !path.as_os_str().is_empty())
-            .filter(|path| *path != Path::new("."))
-            .collect();
-        for name in names.into_iter().rev() {
-            let created = self.create_dir_all(name)?;
-            self.sync_dir_entry(name, !created.is_empty())?;
-        }
-        Ok(())
+        create_dir_chain(self, dir)
     }
     /// Make a directory's name durable, or fail if an earlier sync may have discarded
     /// the update and it cannot be safely reissued. `created` identifies a fresh name.
@@ -98,6 +94,39 @@ pub trait Vfs: Send + Sync {
     }
     /// Make the creations, renames and removals in `dir` durable.
     fn sync_dir(&self, dir: &Path) -> io::Result<()>;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DIRECTORY_CREATE_CONTENTION: std::cell::Cell<Option<std::sync::mpsc::Sender<bool>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn lock_directory_creation() -> std::sync::MutexGuard<'static, ()> {
+    static CREATE: Mutex<()> = Mutex::new(());
+    #[cfg(test)]
+    if let Some(observer) = DIRECTORY_CREATE_CONTENTION.take() {
+        match CREATE.try_lock() {
+            Ok(guard) => return guard,
+            Err(std::sync::TryLockError::Poisoned(err)) => return err.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => observer.send(true).unwrap(),
+        }
+    }
+    CREATE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn create_dir_chain(vfs: &(impl Vfs + ?Sized), dir: &Path) -> io::Result<()> {
+    let _guard = lock_directory_creation();
+    let names: Vec<_> = dir
+        .ancestors()
+        .filter(|path| path.parent().is_some() && !path.as_os_str().is_empty())
+        .filter(|path| *path != Path::new("."))
+        .collect();
+    for name in names.into_iter().rev() {
+        let created = vfs.create_dir_all(name)?;
+        vfs.sync_dir_entry(name, !created.is_empty())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn parent_dir(path: &Path) -> &Path {
@@ -195,6 +224,8 @@ impl std::ops::Sub for IoSnapshot {
 pub struct RealVfs {
     mode: SyncMode,
     pub counters: Arc<IoCounters>,
+    #[cfg(all(test, any(unix, windows)))]
+    fail_dir_sync: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,6 +244,53 @@ fn canonical_entry(path: &Path) -> io::Result<PathBuf> {
     Ok(parent_dir(path).canonicalize()?.join(name))
 }
 
+fn tracked_entry(creations: &BTreeMap<PathBuf, Creation>, name: &Path) -> Option<PathBuf> {
+    if creations.contains_key(name) {
+        return Some(name.to_owned());
+    }
+    let mut siblings = creations
+        .keys()
+        .filter(|candidate| parent_dir(candidate) == parent_dir(name))
+        .peekable();
+    siblings.peek()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::symlink_metadata(name).ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        siblings
+            .find(|candidate| {
+                std::fs::symlink_metadata(candidate).is_ok_and(|other| {
+                    other.is_dir() && (metadata.dev(), metadata.ino()) == (other.dev(), other.ino())
+                })
+            })
+            .cloned()
+    }
+    #[cfg(windows)]
+    {
+        if std::fs::symlink_metadata(name)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+        let canonical = name.canonicalize().ok()?;
+        siblings
+            .find(|candidate| {
+                std::fs::symlink_metadata(candidate)
+                    .is_ok_and(|metadata| !metadata.file_type().is_symlink())
+                    && candidate.canonicalize().is_ok_and(|path| path == canonical)
+            })
+            .cloned()
+    }
+    #[cfg(not(any(unix, windows)))]
+    None
+}
+
 #[cfg(unix)]
 fn open_dir(dir: &Path) -> io::Result<File> {
     File::open(dir)
@@ -229,11 +307,38 @@ fn open_dir(dir: &Path) -> io::Result<File> {
         .open(dir)
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn a_directory_case_alias_cannot_bypass_an_unresolved_creation() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().canonicalize()?;
+    let name = dir.join("World");
+    let alias = dir.join("world");
+    let mut vfs = RealVfs::new(SyncMode::Full);
+    vfs.create_dir_all(&name)?;
+    vfs.fail_dir_sync = Some(dir.clone());
+    assert!(vfs.sync_dir(&dir).is_err());
+    if alias.exists() {
+        assert!(
+            RealVfs::new(SyncMode::Full)
+                .sync_dir_entry(&alias, false)
+                .is_err()
+        );
+    } else {
+        std::fs::create_dir(&alias)?;
+        RealVfs::new(SyncMode::Full).sync_dir_entry(&alias, false)?;
+    }
+    CREATIONS.lock().unwrap().remove(&name);
+    Ok(())
+}
+
 impl RealVfs {
     pub fn new(mode: SyncMode) -> Self {
         Self {
             mode,
             counters: Arc::default(),
+            #[cfg(all(test, any(unix, windows)))]
+            fail_dir_sync: None,
         }
     }
 
@@ -279,10 +384,13 @@ impl RealVfs {
             }
             Err(error) => return Err(error),
         };
-        #[cfg(unix)]
-        let synced = sync_file(&file, self.mode);
-        #[cfg(windows)]
-        let synced = file.sync_all();
+        #[cfg(any(unix, windows))]
+        let synced = {
+            if !file.metadata()?.is_dir() {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+            self.flush_directory(dir, &file)
+        };
         #[cfg(not(any(unix, windows)))]
         let synced: io::Result<()> = Ok(());
         creations.retain(|path, state| {
@@ -296,6 +404,19 @@ impl RealVfs {
             false
         });
         Ok(synced)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn flush_directory(&self, _dir: &Path, file: &File) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_dir_sync.as_deref() == Some(_dir) {
+            return Err(io::Error::other("injected directory flush failure"));
+        }
+        #[cfg(unix)]
+        let synced = sync_file(file, self.mode);
+        #[cfg(windows)]
+        let synced = file.sync_all();
+        synced
     }
 }
 
@@ -318,13 +439,41 @@ fn pread(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 #[cfg(windows)]
-fn pwrite(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+fn pwrite(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    write_all_at(buf, offset, |buf, offset| {
+        std::os::windows::fs::FileExt::seek_write(file, buf, offset)
+    })
+}
+
+#[cfg(any(test, windows))]
+fn write_all_at(
+    mut buf: &[u8],
+    mut offset: u64,
+    mut write: impl FnMut(&[u8], u64) -> io::Result<usize>,
+) -> io::Result<()> {
     while !buf.is_empty() {
-        let n = std::os::windows::fs::FileExt::seek_write(file, buf, offset)?;
-        buf = &buf[n..];
-        offset += n as u64;
+        match write(buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                buf = &buf[written..];
+                offset += written as u64;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
     }
     Ok(())
+}
+
+#[test]
+fn positional_write_reports_zero_progress() {
+    let mut lengths = [Ok(2), Ok(0), Ok(1)].into_iter();
+    assert_eq!(
+        write_all_at(b"abc", 5, |_, _| lengths.next().unwrap())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WriteZero
+    );
 }
 
 fn sync_file(file: &File, mode: SyncMode) -> io::Result<()> {
@@ -388,9 +537,11 @@ impl VFile for RealFile {
         class: WriteClass,
         padding: usize,
     ) -> io::Result<()> {
+        let payload = buf.len().checked_sub(padding).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "padding longer than the write")
+        })?;
         self.write_at(buf, offset)?;
-        self.counters.classified_bytes[class as usize]
-            .fetch_add((buf.len() - padding) as u64, Ordering::Relaxed);
+        self.counters.classified_bytes[class as usize].fetch_add(payload as u64, Ordering::Relaxed);
         if padding > 0 {
             self.counters.classified_bytes[WriteClass::SectorPadding as usize]
                 .fetch_add(padding as u64, Ordering::Relaxed);
@@ -438,11 +589,13 @@ impl Vfs for RealVfs {
         path.exists()
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
-        if !self.tracks_names() {
+        if !cfg!(any(unix, windows)) {
             return std::fs::remove_file(path);
         }
         let name = canonical_entry(path)?;
         let mut creations = CREATIONS.lock().unwrap();
+        #[cfg(windows)]
+        let name = tracked_entry(&creations, &name).unwrap_or(name);
         let removed = std::fs::remove_file(path);
         if removed.is_ok()
             || removed
@@ -454,14 +607,18 @@ impl Vfs for RealVfs {
         removed
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        if parent_dir(from) != parent_dir(to) {
+        let dir = parent_dir(from).canonicalize()?;
+        if dir != parent_dir(to).canonicalize()? {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if !self.tracks_names() || from == to {
             return std::fs::rename(from, to);
         }
-        let from_name = canonical_entry(from)?;
-        let to_name = canonical_entry(to)?;
+        let from_name = dir.join(from.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        let to_name = dir.join(to.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        if from_name == to_name {
+            return std::fs::rename(from, to);
+        }
         let mut creations = CREATIONS.lock().unwrap();
         std::fs::rename(from, to)?;
         if creations.remove(&from_name).is_some() || creations.contains_key(&to_name) {
@@ -513,6 +670,13 @@ impl Vfs for RealVfs {
         }
         Ok(created)
     }
+    fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
+        if self.tracks_names() && !dir.is_absolute() && !dir.as_os_str().is_empty() {
+            create_dir_chain(self, &std::path::absolute(dir)?)
+        } else {
+            create_dir_chain(self, dir)
+        }
+    }
     fn sync_dir_entry(&self, name: &Path, created: bool) -> io::Result<()> {
         if !self.tracks_names() {
             if self.mode != SyncMode::None {
@@ -525,11 +689,23 @@ impl Vfs for RealVfs {
             Some(segment) => dir.join(segment),
             None => name.canonicalize()?,
         };
+        if std::fs::symlink_metadata(&name)?.file_type().is_symlink() {
+            name.canonicalize()?;
+            let target = dir.join(std::fs::read_link(&name)?);
+            let names: Vec<_> = target
+                .ancestors()
+                .filter(|path| path.parent().is_some())
+                .collect();
+            for name in names.into_iter().rev() {
+                self.sync_dir_entry(name, false)?;
+            }
+        }
         let mut creations = CREATIONS.lock().unwrap();
-        let pending = creations.get(&name) == Some(&Creation::Pending);
-        let synced = self.sync_names(&mut creations, &dir, Some((&name, created)))?;
+        let tracked = tracked_entry(&creations, &name).unwrap_or_else(|| name.clone());
+        let pending = creations.get(&tracked) == Some(&Creation::Pending);
+        let synced = self.sync_names(&mut creations, &dir, Some((&tracked, created)))?;
         if synced.is_err() && pending && std::fs::remove_dir(&name).is_ok() {
-            creations.remove(&name);
+            creations.remove(&tracked);
         }
         synced
     }
@@ -543,6 +719,128 @@ impl Vfs for RealVfs {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn removing_a_case_alias_clears_the_failed_windows_creation() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let mut vfs = RealVfs::new(SyncMode::Full);
+    vfs.fail_dir_sync = Some(root.clone());
+    let file = root.join("Region");
+    let alias = root.join("region");
+    vfs.open(&file, true)?;
+    assert!(vfs.sync_dir(&root).is_err());
+    let durable = RealVfs::new(SyncMode::Full);
+    if alias.exists() {
+        durable.remove(&alias)?;
+    } else {
+        std::fs::write(&alias, [])?;
+        durable.remove(&alias)?;
+        assert!(durable.sync_dir(&root).is_err());
+        durable.remove(&file)?;
+    }
+    durable.sync_dir(&root)?;
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+#[ignore = "daily"]
+fn relative_durable_mkdir_syncs_the_working_directory_name() -> io::Result<()> {
+    const CHILD: &str = "HORIZON_TEST_RELATIVE_DURABLE_MKDIR_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let cwd = std::env::current_dir()?.canonicalize()?;
+        let mut vfs = RealVfs::new(SyncMode::Full);
+        vfs.fail_dir_sync = Some(parent_dir(&cwd).to_owned());
+        assert!(vfs.create_dir_all_durable(Path::new("world")).is_err());
+        assert!(!Path::new("world").exists());
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let cwd = temp.path().join("parent/cwd");
+    std::fs::create_dir_all(&cwd)?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "--include-ignored",
+            "vfs::relative_durable_mkdir_syncs_the_working_directory_name",
+        ])
+        .env(CHILD, "1")
+        .current_dir(cwd)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn review_durable_mkdir_stops_before_creating_descendants_on_sync_failure() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().canonicalize()?;
+    let child = parent.join("world/region");
+    let mut vfs = RealVfs::new(SyncMode::Full);
+    vfs.fail_dir_sync = Some(parent);
+    assert_eq!(
+        vfs.create_dir_all_durable(&child).unwrap_err().kind(),
+        io::ErrorKind::Other
+    );
+    assert!(!child.exists());
+    RealVfs::new(SyncMode::Full).create_dir_all_durable(&child)?;
+    assert!(child.is_dir());
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn review_durable_mkdir_syncs_the_target_and_intermediate_link_parents() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let target_parent = root.join("target-parent");
+    let intermediate = root.join("intermediate");
+    std::fs::create_dir_all(target_parent.join("target"))?;
+    std::fs::create_dir(&intermediate)?;
+    symlink(target_parent.join("target"), intermediate.join("link"))?;
+    symlink("intermediate/link", root.join("alias"))?;
+    let child = root.join("alias/world");
+    for parent in [target_parent.clone(), intermediate] {
+        let mut vfs = RealVfs::new(SyncMode::Full);
+        vfs.fail_dir_sync = Some(parent);
+        assert_eq!(
+            vfs.create_dir_all_durable(&child).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert!(!child.exists());
+    }
+    RealVfs::new(SyncMode::Full).create_dir_all_durable(&child)?;
+    assert!(target_parent.join("target/world").is_dir());
+    Ok(())
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn review_unsynced_remove_clears_a_failed_creation_for_other_instances() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let file = root.join("file");
+    let mut vfs = RealVfs::new(SyncMode::Full);
+    vfs.fail_dir_sync = Some(root.clone());
+    vfs.open(&file, true)?;
+    assert!(vfs.sync_dir(&root).is_err());
+    let durable = RealVfs::new(SyncMode::Full);
+    assert!(durable.sync_dir(&root).is_err());
+    RealVfs::new(SyncMode::None).remove(&file)?;
+    durable.sync_dir(&root)?;
+    assert!(!file.exists());
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
@@ -577,11 +875,16 @@ fn round_two_parent_open_failure_does_not_block_existing_directory() {
     fs::create_dir_all(&existing).unwrap();
     let vfs = RealVfs::new(SyncMode::Full);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let parent_open = File::open(&parent);
     let first = vfs.sync_dir_entry(&existing, false);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
-    if first.is_ok() {
+    if parent_open.is_ok() {
         return;
     }
+    assert_eq!(
+        parent_open.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
     assert_eq!(first.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     vfs.create_dir_all_durable(&existing.join("world")).unwrap();
 }
@@ -623,7 +926,9 @@ mod windows_tests {
 
     #[test]
     fn access_denied_is_only_ignored_for_existing_ancestors() {
-        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+            return;
+        };
         let parent = profile.parent().unwrap();
         let vfs = RealVfs::new(SyncMode::Full);
         if let Err(error) = vfs.sync_dir(parent) {

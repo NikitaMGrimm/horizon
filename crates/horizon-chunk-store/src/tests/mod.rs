@@ -12,22 +12,10 @@ use std::{
 use crate::vfs::{RealVfs, SyncMode, VFile, Vfs, WriteClass, read_exact_at};
 
 #[test]
-fn real_vfs_syncs_every_directory_parent() -> io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().join("outer/world");
-    let vfs = RealVfs::new(SyncMode::Full);
-    let parents = root.ancestors().count() as u64 - 1;
-    vfs.create_dir_all_durable(&root)?;
-    assert!(root.is_dir());
-    assert_eq!(vfs.counters.snapshot().syncs, parents);
-    vfs.create_dir_all_durable(&root)?;
-    assert_eq!(vfs.counters.snapshot().syncs, parents * 2);
-    Ok(())
-}
-
-#[test]
 fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
     use std::{sync::mpsc, thread, time::Duration};
+
+    use crate::vfs::DIRECTORY_CREATE_CONTENTION;
 
     struct PausedSync {
         vfs: RealVfs,
@@ -70,8 +58,7 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
     let dir = &temp.path().join("world");
     let (entered, in_sync) = mpsc::channel();
     let (resume, release) = mpsc::channel();
-    let (started, starting) = mpsc::channel();
-    let (finished, done) = mpsc::channel();
+    let (observed, observation) = mpsc::channel();
     thread::scope(|scope| {
         let creator = scope.spawn(move || {
             PausedSync {
@@ -83,20 +70,24 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
             .create_dir_all_durable(dir)
         });
         in_sync.recv().unwrap();
-        scope.spawn(move || {
-            started.send(()).unwrap();
+        let second = scope.spawn(move || {
+            DIRECTORY_CREATE_CONTENTION.set(Some(observed.clone()));
             let result = RealVfs::new(SyncMode::Full).create_dir_all_durable(dir);
-            finished.send(result).unwrap();
+            observed.send(false).unwrap();
+            result
         });
-        starting.recv().unwrap();
-        let early = done.recv_timeout(Duration::from_secs(1));
+        let blocked = observation.recv_timeout(Duration::from_secs(5));
         resume.send(()).unwrap();
         creator.join().unwrap()?;
-        assert!(
-            matches!(early, Err(mpsc::RecvTimeoutError::Timeout)),
-            "the second mkdir returned before the parent sync: {early:?}"
+        let result = second.join().unwrap();
+        assert_eq!(
+            blocked,
+            Ok(true),
+            "the second mkdir did not wait for the parent sync"
         );
-        done.recv().unwrap()
+        result?;
+        assert!(dir.is_dir());
+        Ok(())
     })
 }
 
@@ -135,6 +126,14 @@ fn real_vfs_reads_and_writes_at_offsets() -> io::Result<()> {
     };
     assert_eq!(bytes(WriteClass::SectorPayload as usize), 3);
     assert_eq!(bytes(WriteClass::SectorPadding as usize), 2);
+    assert_eq!(
+        file.write_classified(b"ab", 0, WriteClass::SectorPayload, 3)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    read_exact_at(&*file, &mut buf[..2], 0)?;
+    assert_eq!(&buf[..2], b"\0\0");
     Ok(())
 }
 
@@ -150,5 +149,42 @@ fn real_vfs_sync_checks_the_directory() -> io::Result<()> {
             .kind(),
         io::ErrorKind::NotFound
     );
+    Ok(())
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn review_real_vfs_rejects_directory_sync_on_a_regular_file() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("file");
+    std::fs::write(&file, b"record")?;
+    let vfs = RealVfs::new(SyncMode::Full);
+    assert_eq!(
+        vfs.sync_dir(&file).unwrap_err().kind(),
+        io::ErrorKind::NotADirectory
+    );
+    Ok(())
+}
+
+#[test]
+fn review_real_vfs_rename_compares_resolved_parents() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source_dir = temp.path().join("source");
+    let other_dir = temp.path().join("other");
+    std::fs::create_dir(&source_dir)?;
+    std::fs::create_dir(&other_dir)?;
+    let source = source_dir.join("old");
+    let dest = source_dir.join("new");
+    std::fs::write(&source, b"record")?;
+    let vfs = RealVfs::new(SyncMode::Full);
+    assert_eq!(
+        vfs.rename(&source, &other_dir.join("new"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    vfs.rename(&source, &other_dir.join("../source/new"))?;
+    assert!(!source.exists());
+    assert_eq!(std::fs::read(dest)?, b"record");
     Ok(())
 }

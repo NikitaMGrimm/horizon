@@ -4,7 +4,7 @@
 //! cover file I/O or a sync. If an extent was recycled, the reader checks the table
 //! generation before reporting a checksum failure.
 use super::{
-    alloc::Alloc,
+    alloc::{Alloc, extent_end},
     format::{
         self, COPY_BYTES, HEADER_BYTES, Root, SLOTS, Tables, encode_index, pack, record_hash,
         slot_offset, unpack,
@@ -31,31 +31,24 @@ pub fn corrupt(message: impl Into<String>) -> io::Error {
 }
 
 /// The entries of one kind: `w0, w1` per chunk slot (see `format::pack`).
-pub struct KindTable(RwLock<KindEntries>);
-
-struct KindEntries {
-    generation: u64,
-    slots: Box<[(u64, u64)]>,
-}
+type EntrySnapshot = ((u64, u64), u64);
+pub struct KindTable(RwLock<Box<[EntrySnapshot]>>);
 
 impl KindTable {
     fn new() -> Self {
-        Self(RwLock::new(KindEntries {
-            generation: 0,
-            slots: vec![(0, 0); SLOTS].into_boxed_slice(),
-        }))
+        Self(RwLock::new(vec![((0, 0), 0); SLOTS].into_boxed_slice()))
     }
     pub fn load(&self, slot: usize) -> (u64, u64) {
-        self.0.read().unwrap().slots[slot]
+        self.0.read().unwrap()[slot].0
     }
     fn snapshot(&self, slot: usize) -> ((u64, u64), u64) {
-        let entries = self.0.read().unwrap();
-        (entries.slots[slot], entries.generation)
+        self.0.read().unwrap()[slot]
     }
     fn store(&self, slot: usize, entry: (u64, u64)) {
         let mut entries = self.0.write().unwrap();
-        entries.slots[slot] = entry;
-        entries.generation = entries.generation.wrapping_add(1);
+        let (stored, generation) = &mut entries[slot];
+        *stored = entry;
+        *generation = generation.wrapping_add(1);
     }
 }
 
@@ -257,6 +250,7 @@ impl Region {
             None,
             Vec::new(),
         )
+        .expect("an empty region has no extents")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -272,23 +266,28 @@ impl Region {
         max_seq: u64,
         damaged: Option<String>,
         extra_used: Vec<(u32, u32)>,
-    ) -> Self {
+    ) -> io::Result<Self> {
         let first = first_unit(shift);
         let mut suspect = overlapping(first, durable_index, &tables, shift);
         // Space past the end of the file holds nothing to protect. An entry that points
         // there came from an index that passed its checksum and is still wrong: counted
         // as used, it would send every new record past it, growing the file by as much.
         let file_units = file_len.div_ceil(1 << shift);
-        let inside = |&(unit, units): &(u32, u32)| unit as u64 + units as u64 <= file_units;
+        let inside =
+            |(unit, units)| Ok::<_, io::Error>(u64::from(extent_end(unit, units)?) <= file_units);
         // The same for the durable index: one past the end (the file was cut short) is
         // not counted as used, so it must never be freed either. The next flush would
         // free it, and by then this region may have placed a record or index there.
-        let durable_index = durable_index.filter(inside);
-        let mut used: Vec<(u32, u32)> = extra_used
-            .into_iter()
-            .chain(durable_index)
-            .filter(inside)
-            .collect();
+        let durable_index = match durable_index {
+            Some(extent) if inside(extent)? => Some(extent),
+            _ => None,
+        };
+        let mut used = Vec::new();
+        for extent in extra_used.into_iter().chain(durable_index) {
+            if inside(extent)? {
+                used.push(extent);
+            }
+        }
         let slots: Box<[OnceLock<KindTable>]> = (0..256).map(|_| OnceLock::new()).collect();
         for (kind, entries) in tables {
             let table = KindTable::new();
@@ -296,7 +295,7 @@ impl Region {
                 if w0 != 0 {
                     let (unit, len) = unpack(w0);
                     let extent = (unit, units_for(len as usize, shift));
-                    if inside(&extent) {
+                    if inside(extent)? {
                         used.push(extent);
                     } else {
                         suspect = true;
@@ -307,7 +306,7 @@ impl Region {
             let _ = slots[kind as usize].set(table);
         }
         let limit = AtomicU64::new(file_len);
-        Self {
+        Ok(Self {
             rx,
             rz,
             file,
@@ -318,7 +317,7 @@ impl Region {
             info: LoadInfo::default(),
             used: AtomicU64::new(0),
             w: Mutex::new(RegionWriter {
-                alloc: Alloc::from_used(first, used),
+                alloc: Alloc::from_used(first, used)?,
                 changed: HashMap::new(),
                 pending_free: Vec::new(),
                 durable_slot,
@@ -330,7 +329,7 @@ impl Region {
                 dirty: false,
                 suspect,
             }),
-        }
+        })
     }
 
     /// Open a region file. `committed` is the store's last committed flush: a newest
@@ -362,7 +361,7 @@ impl Region {
                 if let Some(root) = Root::decode(&header[at..at + COPY_BYTES], rx, rz) {
                     max_seq = max_seq.max(root.seq);
                     info.max_flush = info.max_flush.max(root.flush);
-                    if best.is_none_or(|b| b.seq < root.seq) {
+                    if best.is_none_or(|b| (b.seq, b.refused) < (root.seq, root.refused)) {
                         *best = Some(root);
                     }
                 }
@@ -387,6 +386,37 @@ impl Region {
         }
         let p = slots[1 - h_slot].filter(|p| p.seq < h.seq);
         let shift = h.unit_shift as u32;
+        let refuse = |reason: &str| {
+            if recovering {
+                let marker = Root { refused: true, ..h };
+                file.write_classified(
+                    &marker.slot_image(rx, rz),
+                    slot_offset(h_slot),
+                    WriteClass::SectorRoot,
+                    0,
+                )?;
+            }
+            let region = Self::build(
+                rx,
+                rz,
+                file.clone(),
+                file_len,
+                shift,
+                Vec::new(),
+                None,
+                None,
+                max_seq,
+                Some(format!("region {rx},{rz}: {reason}")),
+                Vec::new(),
+            )?;
+            Ok(region.with(LoadInfo {
+                max_flush: info.max_flush,
+                ..LoadInfo::default()
+            }))
+        };
+        if h.refused {
+            return refuse("recovery could not establish a readable index");
+        }
         let index_extent = |r: &Root| {
             (
                 r.index_unit,
@@ -411,7 +441,7 @@ impl Region {
                     max_seq,
                     Some(message),
                     Vec::new(),
-                );
+                )?;
                 return Ok(region.with(info));
             };
             let region = Self::build(
@@ -426,7 +456,7 @@ impl Region {
                 max_seq,
                 None,
                 Vec::new(),
-            );
+            )?;
             return Ok(region.with(info));
         }
 
@@ -466,8 +496,14 @@ impl Region {
         let Some(mut tables) = h_tables.clone().filter(|_| !given_up && h_usable) else {
             // The newest root is whole but its index is not, its flush was given up, or
             // its unit is not the file's: the root before it is the region's.
+            if p.is_some() && p_tables.is_none() {
+                return refuse("fallback index fails its checksum");
+            }
+            if p.is_none() && h_tables.is_none() {
+                return refuse("sole published index fails its checksum");
+            }
             info.needs_repair = true;
-            let tables = p_tables.clone().unwrap_or_default();
+            let tables = p_tables.unwrap_or_default();
             let shift = p.map_or(shift, |p| p.unit_shift as u32);
             let region = Self::build(
                 rx,
@@ -481,7 +517,7 @@ impl Region {
                 max_seq,
                 None,
                 used,
-            );
+            )?;
             return Ok(region.with(info));
         };
         for (kind, entries) in tables.iter_mut() {
@@ -497,6 +533,12 @@ impl Region {
                 }
             }
         }
+        if info.fell_back > 0 && p.is_some() && p_tables.is_none() {
+            // A record of the newest flush failed its check, and the durable index that says
+            // what it was before fails its checksum: refuse the region rather than read the
+            // record as absent and commit that.
+            return refuse("fallback index fails its checksum");
+        }
         if info.fell_back == 0 {
             // The newest flush reached the disk whole for this region.
             let region = Self::build(
@@ -511,7 +553,7 @@ impl Region {
                 max_seq,
                 None,
                 used,
-            );
+            )?;
             return Ok(region.with(info));
         }
         info.needs_repair = true;
@@ -527,7 +569,7 @@ impl Region {
             max_seq,
             None,
             used,
-        );
+        )?;
         // The repair root goes over the newest root, which still holds the records that
         // passed their checks; until the repair is durable a wipe must put it back. Its
         // extents stay in use until then (`used` above).
@@ -544,8 +586,9 @@ impl Region {
 
     /// Recompute free space from the current entries and the durable index alone, once
     /// a repair is committed and the extents kept for it are no longer needed.
-    pub fn rebuild_free_space(&self) {
+    pub fn rebuild_free_space(&self) -> io::Result<()> {
         let mut w = self.w.lock().unwrap();
+        let file_units = self.file.len()?.div_ceil(1 << self.shift);
         let mut used: Vec<(u32, u32)> = w.durable_index.into_iter().collect();
         used.extend(w.pending_free.iter().copied());
         for table in self.tables.iter().filter_map(|t| t.get()) {
@@ -553,11 +596,15 @@ impl Region {
                 let (w0, _) = table.load(slot);
                 if w0 != 0 {
                     let (unit, len) = unpack(w0);
-                    used.push((unit, units_for(len as usize, self.shift)));
+                    let units = units_for(len as usize, self.shift);
+                    if u64::from(extent_end(unit, units)?) <= file_units {
+                        used.push((unit, units));
+                    }
                 }
             }
         }
-        w.alloc = Alloc::from_used(first_unit(self.shift), used);
+        w.alloc = Alloc::from_used(first_unit(self.shift), used)?;
+        Ok(())
     }
 
     pub fn table(&self, kind: u8) -> Option<&KindTable> {
@@ -650,16 +697,18 @@ impl Region {
                 }
             }
             None => {
-                for p in placed.iter_mut() {
-                    p.0 = w.alloc.alloc(p.1);
+                for index in 0..placed.len() {
+                    match w.alloc.alloc(placed[index].1) {
+                        Ok(unit) => placed[index].0 = unit,
+                        Err(error) => {
+                            for &(start, units, _) in placed[..index].iter().rev() {
+                                w.alloc.free(start, units);
+                            }
+                            return Err(error);
+                        }
+                    }
                 }
             }
-        }
-        if placed
-            .iter()
-            .any(|p| (p.0 as u64 + p.1 as u64) > u32::MAX as u64)
-        {
-            return Err(corrupt("region file address space exhausted"));
         }
         // Neighbouring extents go out as one write; a record's tail padding is written
         // only between records.
@@ -699,6 +748,15 @@ impl Region {
                 WriteClass::SectorPayload,
                 padding,
             )?;
+        }
+        if let Some(empty_end) = placed
+            .iter()
+            .filter(|&&(_, _, index)| writes[index].1.is_some_and(<[u8]>::is_empty))
+            .map(|&(unit, units, _)| (u64::from(unit) + u64::from(units)) << shift)
+            .max()
+            && self.file.len()? < empty_end
+        {
+            self.file.set_len(empty_end)?;
         }
         if let Some(end) = placed
             .iter()
@@ -821,19 +879,23 @@ impl Region {
         let seq = w.next_seq()?;
         let index = encode_index(&self.snapshot());
         let units = units_for(index.len(), self.shift);
-        let unit = w.alloc.alloc(units);
+        let unit = w.alloc.alloc(units)?;
         self.file.write_classified(
             &index,
             (unit as u64) << self.shift,
             WriteClass::SectorIndex,
             0,
         )?;
+        if w.displaced.is_some() {
+            self.file.sync()?;
+        }
         let slot = w.durable_slot.map_or(0, |s| 1 - s);
         w.root_written = true;
         let root = Root {
             seq,
             flush: epoch.flush,
             committed: epoch.committed,
+            refused: false,
             unit_shift: self.shift as u8,
             index_unit: unit,
             index_len: index.len() as u32,

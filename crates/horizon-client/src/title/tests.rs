@@ -31,6 +31,7 @@ impl Fixture {
                     "Data",
                     Tag::compound([
                         ("LevelName", Tag::String(name.into())),
+                        ("version", Tag::Int(19133)),
                         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                         ("GameType", Tag::Int(1)),
                         ("allowCommands", Tag::Byte(1)),
@@ -260,6 +261,7 @@ fn direct_connection_remembers_the_address_on_cancel_escape_and_join() {
             address: "localhost:25569".into(),
             lan: false,
             realm: false,
+            server_name: None,
         }
     );
     assert_eq!(f.title.last_server, "localhost:25569");
@@ -782,6 +784,82 @@ fn a_world_folder_holding_a_link_is_not_opened() {
         world_management::symlinks(&f.title.saves, "Clean").unwrap(),
         Vec::<std::path::PathBuf>::new()
     );
+}
+
+/// The folder itself is a link to a save elsewhere: the list shows it (its
+/// `level.dat` reads through the link), but Play must refuse it as it refuses
+/// a link inside a folder, and must not write through it - `SessionLock`
+/// would create `session.lock` in the folder the link names, outside `saves`.
+#[cfg(unix)]
+#[test]
+fn a_world_folder_that_is_itself_a_link_is_not_opened_and_nothing_is_written_through_it() {
+    let mut f = Fixture::new();
+    f.world("Linked", "Linked");
+    let kept = fs::read(f.title.saves.join("Linked/level.dat")).unwrap();
+    fs::remove_dir_all(f.title.saves.join("Linked")).unwrap();
+    let outside = f.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("level.dat"), &kept).unwrap();
+    std::os::unix::fs::symlink(&outside, f.title.saves.join("Linked")).unwrap();
+    assert_eq!(
+        world_management::symlinks(&f.title.saves, "Linked").unwrap(),
+        vec![f.title.saves.join("Linked")]
+    );
+    f.select();
+    assert_eq!(
+        f.click("Play Selected World"),
+        Action::None,
+        "the world opened"
+    );
+    assert!(
+        matches!(
+            &f.title.mode,
+            Mode::Error {
+                alert: Some(Alert::Symlink),
+                ..
+            }
+        ),
+        "{:?} is not the symlink warning",
+        f.title.mode
+    );
+    assert!(
+        !outside.join("session.lock").exists(),
+        "session.lock was written through the link"
+    );
+    assert_eq!(fs::read(outside.join("level.dat")).unwrap(), kept);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+/// A folder that vanishes (or cannot be read) between listing and Play cannot
+/// be checked for links: still refused, but with the access-failure toast
+/// vanilla gives an io failure, not the symlink warning.
+#[test]
+fn a_world_whose_folder_cannot_be_checked_is_an_access_failure_not_a_symlink_warning() {
+    let mut f = Fixture::new();
+    f.world("Gone", "Gone");
+    f.select();
+    fs::remove_dir_all(f.title.saves.join("Gone")).unwrap();
+    assert_eq!(
+        f.click("Play Selected World"),
+        Action::None,
+        "the world opened"
+    );
+    assert!(
+        matches!(&f.title.pending_toast, Some(WorldToast::AccessFailure(folder)) if folder == "Gone"),
+        "the access-failure toast was not shown"
+    );
+    assert!(
+        !matches!(
+            &f.title.mode,
+            Mode::Error {
+                alert: Some(Alert::Symlink),
+                ..
+            }
+        ),
+        "{:?} is the symlink warning",
+        f.title.mode
+    );
+    assert!(!f.title.saves.join("Gone").exists());
 }
 
 #[cfg(unix)]
@@ -1791,6 +1869,8 @@ fn world_list_names_every_game_mode_and_hardcore_in_red() {
                 "Data",
                 Tag::compound([
                     ("LevelName", Tag::String(folder.into())),
+                    ("version", Tag::Int(19133)),
+                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                     ("GameType", Tag::Int(game_type)),
                     (
                         "difficulty_settings",
@@ -1824,6 +1904,40 @@ fn world_list_names_every_game_mode_and_hardcore_in_red() {
     let creative = info("Creative");
     assert_eq!(creative.plain(), "Creative Mode, Commands, Version: 26.3");
     assert!(creative.spans.iter().all(|s| s.style.color.is_none()));
+}
+
+#[test]
+fn a_world_from_before_difficulty_settings_still_shows_hardcore() {
+    let f = Fixture::new();
+    // A 1.21 world: level.dat has the legacy Difficulty, hardcore and
+    // DifficultyLocked keys and no difficulty_settings yet (LevelDatDifficultyFix
+    // makes them, under the summary's LIGHTWEIGHT_LEVEL datafix).
+    crate::save::write_dat(
+        &f.title.saves.join("Legacy").join("level.dat"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("LevelName", Tag::String("Legacy".into())),
+                ("version", Tag::Int(19133)),
+                ("DataVersion", Tag::Int(3955)),
+                ("GameType", Tag::Int(0)),
+                ("Difficulty", Tag::Byte(3)),
+                ("DifficultyLocked", Tag::Byte(0)),
+                ("hardcore", Tag::Byte(1)),
+                (
+                    "Version",
+                    Tag::compound([("Name", Tag::String("1.21".into()))]),
+                ),
+            ]),
+        )]),
+    )
+    .unwrap();
+    let worlds = list_worlds(&f.title.saves);
+    let legacy = worlds.iter().find(|w| w.folder == "Legacy").unwrap();
+    let info = world_info(legacy);
+    assert_eq!(info.plain(), "Hardcore Mode, Version: 1.21");
+    assert_eq!(info.spans[0].style.color, Some(0xFF0000));
+    assert!(legacy.hardcore, "the legacy world is hardcore");
 }
 
 #[test]
@@ -3152,4 +3266,28 @@ fn native_world_list_and_rename_use_real_metadata() {
     assert_eq!(super::list_worlds(saves.path())[0].name, "Renamed");
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), guard);
     assert!(!world.join("level.dat_old").exists());
+}
+
+/// A world opened by its path (a dedicated server's `level-name`, a world named on the command
+/// line) is refused when it holds a link, as one opened from the list is; as vanilla's
+/// `validateDirectory(levelPath, true)`, the world folder itself may be a link to a clean folder,
+/// and a world not made yet passes.
+#[cfg(unix)]
+#[test]
+fn a_world_opened_by_path_holding_a_link_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path().join("world");
+    fs::create_dir_all(world.join("region")).unwrap();
+    fs::write(dir.path().join("outside"), b"keep").unwrap();
+    assert!(world_management::validate_world_folder(&world).is_ok());
+    assert!(world_management::validate_world_folder(&dir.path().join("new")).is_ok());
+    std::os::unix::fs::symlink(&world, dir.path().join("linked")).unwrap();
+    assert!(world_management::validate_world_folder(&dir.path().join("linked")).is_ok());
+
+    std::os::unix::fs::symlink(dir.path().join("outside"), world.join("region/r.0.0.mca")).unwrap();
+    let why = world_management::validate_world_folder(&world)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("Found forbidden symlinks"), "{why}");
+    assert!(world_management::validate_world_folder(&dir.path().join("linked")).is_err());
 }

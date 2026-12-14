@@ -141,6 +141,11 @@ impl DurableLoad {
             mask,
             tables,
         } = codec.decode_native(base, delta, context)?;
+        if (chunk.x, chunk.z) != position {
+            return Err(crate::invalid(
+                "native chunk does not match its store position",
+            ));
+        }
         let baseline = Baseline::new(&chunk, stamp, base.len(), mask, tables);
         Ok(Self {
             chunk: BackendChunk::Chunk(chunk),
@@ -321,6 +326,8 @@ impl DeltaCodec {
     /// Decode a pair known to be durable and track the returned sections for the next save.
     /// A load while a write is outstanding invalidates the baseline without confirming it.
     /// For reads that might include an unsynced base, use `ChunkCodec::decode_with_delta` instead.
+    /// This method takes no store position. Callers must check the decoded coordinates against
+    /// the key they read, or use [`DurableLoad::decode`] to check before tracking the load.
     pub fn decode_durable(
         &mut self,
         base: &[u8],
@@ -388,5 +395,10 @@ impl DeltaCodec {
                     .iter()
                     .any(|section| section.strong_count() != 0)
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_positions(&self) -> usize {
+        self.entries.len()
     }
 }

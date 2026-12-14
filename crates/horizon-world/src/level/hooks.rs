@@ -34,6 +34,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         self.level
             .observe_neighbor_changed(self.ticks, pos, state, changed, moved);
         if self.level.template_suppressed(state) {
+            self.level.send_block_updated(pos);
             return;
         }
         let b = self.b;
@@ -136,6 +137,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             return;
         }
         let b = self.b;
+        // A mod block's part runs first, as a Java `onPlace` override does before or instead of
+        // its `super` call.
+        let placed = b.block(state);
+        let (mut state, mut handled) = (state, false);
+        self.level
+            .before_on_place(self.ticks, pos, &mut state, old, moved, &mut handled);
+        if handled || b.block(state) != placed {
+            return;
+        }
         let block = b.block(state);
         let same = b.block(old) == block;
         let chain = &b.data(state).chain;
@@ -522,6 +532,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
         }
         // TntBlock.playerWillDestroy: unstable TNT primes unless instabuild.
+        // The block goes below whether or not the prime lit a fuse.
         if !creative && data.is(Class::Tnt) && b.table.bool(state, p.unstable) {
             self.prime_tnt(pos);
         }

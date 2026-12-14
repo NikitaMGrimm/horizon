@@ -35,6 +35,7 @@ EMBEDDED = {
     "crates/horizon-chunk-codec/format.md": ("crates/horizon-chunk-codec/src/lib.rs",),
     "crates/horizon-chunk-native/README.md": ("crates/horizon-chunk-native/src/lib.rs",),
     "crates/horizon-mod-api-gen/coverage-notes.md": ("crates/horizon-mod-api-gen/src/wire/host.rs",),
+    "docs/anticheat.md": ("crates/horizon-anticheat/src/recorder.rs",),
     "docs/media/nether.webp": ("launcher/src/glass_server_dialog.rs",),
     "docs/media/underwater.webp": ("launcher/src/glass_server_dialog.rs",),
     "docs/media/village.webp": ("launcher/src/glass_server_dialog.rs",),

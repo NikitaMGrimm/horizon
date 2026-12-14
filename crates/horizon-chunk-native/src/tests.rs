@@ -1108,6 +1108,7 @@ fn block_entity_cache_does_not_reuse_a_tag_from_another_level_store() {
             count,
             damage: 0,
             extra: None,
+            stack_id: horizon_core::provenance::StackId::NONE,
         });
         BlockEntity::Chest(items)
     };

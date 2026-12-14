@@ -211,6 +211,11 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: python3 tools/check_addresses.py ${BASE:+--base "$BASE"}
+      # docs/port-ledger.md#the-verdict-map: every verdict-map row's Rust file exists and declares the named fn;
+      # known-stale rows in tools/port_map/known-stale.txt only shrink.
+      - name: Verdict-map rows point at defining Rust files
+        if: steps.queued.outputs.tested != 'true'
+        run: python3 tools/port_ledger.py map-check --rust-only
       # A nested workspace's Cargo.lock goes stale when a crate it reaches outside its folder changes its dependencies,
       # and only its own build, after the merge, would notice (tools/ci/nested_locks.py). Index only, no compiling; it
       # runs only when a resolution input changed against the event's base: the main GitHub's merge commit sits on
@@ -221,6 +226,18 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before || '' }}
         run: python3 tools/ci/nested_locks.py ${BASE:+--base "$BASE"}
+      # Validate contributed records, not only the checker's synthetic test fixtures. Unchanged old records keep
+      # their historical meaning; dispatch/new-branch runs without a base check history without carrying it to HEAD.
+      - name: Scoped review records match the candidate
+        if: steps.queued.outputs.tested != 'true'
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before || '' }}
+        run: |
+          if [ -n "$BASE" ] && [ "${BASE//0/}" != '' ]; then
+            python3 tools/check_security_review.py --base "$BASE" --against HEAD
+          else
+            python3 tools/check_security_review.py --all
+          fi
       # One module per process, on every core: in one process the suite took ~2 minutes.
       - name: Test offline research tooling
         if: steps.queued.outputs.tested != 'true'
@@ -290,14 +307,18 @@ jobs:
     name: native clippy (${{ matrix.os }})
     needs: verify-lint
     if: needs.verify-lint.outputs.rust != 'false'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            runner: windows-latest
+          - os: macos-15
+            runner: blacksmith-6vcpu-macos-15
     defaults:
       run:
         shell: bash
@@ -670,6 +691,8 @@ jobs:
       - name: Test the Windows Wasm module cache
         run: cargo test --locked --target x86_64-pc-windows-msvc -p horizon-mod-wasm --lib module_cache
       - name: Test the Windows chunk store
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: cargo test --locked --target x86_64-pc-windows-msvc -p horizon-chunk-store --features test-support
   verify:
     needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-launcher, verify-test, verify-mod-api, verify-windows-wasm-cache, native-clippy]

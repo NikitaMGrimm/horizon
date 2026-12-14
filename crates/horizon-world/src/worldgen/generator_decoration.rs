@@ -94,6 +94,11 @@ fn possible_biomes(source: &ResolvedBiomeSource) -> Vec<String> {
             .map(|(_, name)| name.clone())
             .collect(),
         ResolvedBiomeSource::Regions(source) => source.biomes().map(str::to_owned).collect(),
+        // Preserve the parent's feature order, including when the mapper is an identity.
+        ResolvedBiomeSource::Mapped(base, mapper) => possible_biomes(base)
+            .into_iter()
+            .chain(mapper.additions().iter().cloned())
+            .collect(),
         ResolvedBiomeSource::End(source) => [
             &source.center,
             &source.highlands,
@@ -1253,6 +1258,9 @@ impl SurvivalWorld for World<'_> {
     }
 }
 impl PlacementContext for World<'_> {
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        Some(self.decoration.bindings.registry())
+    }
     fn state_collision_empty(
         &mut self,
         state: BlockStateId,

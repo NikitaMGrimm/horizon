@@ -12,8 +12,10 @@ members = [
     "crates/horizon-official",
     "crates/horizon-heartbeat",
     "crates/horizon-name-tag",
+    "crates/horizon-pregen",
 
     "crates/horizon-core",
+    "crates/horizon-simd",
     "crates/horizon-platform",
     "crates/horizon-addresses",
     "crates/horizon-mod-runtime",
@@ -40,6 +42,7 @@ members = [
     "crates/horizon-server-files",
     "crates/horizon-java-properties",
     "crates/horizon-anticheat",
+    "crates/horizon-antidupe",
     "crates/horizon-chat-filter",
     "crates/horizon-chunk-codec",
     "crates/horizon-chunk-native",

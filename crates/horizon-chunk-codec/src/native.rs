@@ -11,6 +11,7 @@ use horizon_core::{
     nbt::{self, NamedTag, Tag},
     paletted::{PalettedContainer, Strategy},
     position::BlockPos,
+    provenance,
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
 use horizon_world::{DATA_VERSION, chunk::legacy_entities, worldgen::blending::BlendingData};
@@ -142,9 +143,19 @@ impl ChunkCodec {
             tables.fluids.0,
             true,
         )?;
-        let tag = self
-            .block_entities
-            .encode_rest_saved(chunk, context, blending);
+        let tag = if provenance::in_disk_codec() {
+            save::encode_rest_saved(
+                chunk,
+                context.registry,
+                context.biomes,
+                context.tables,
+                context.shape,
+                blending,
+            )
+        } else {
+            self.block_entities
+                .encode_rest_saved(chunk, context, blending)
+        };
         let bytes = nbt::write_named(&tag, nbt_limits()).map_err(|err| invalid(err.to_string()))?;
         payload.extend((bytes.len() as u32).to_le_bytes());
         payload.extend(bytes);
@@ -373,6 +384,19 @@ fn put_container(
     if container.strategy() != strategy {
         return Err(invalid("unexpected section palette strategy"));
     }
+    let rebuilt;
+    let container = if strategy == BIOME_STRATEGY
+        && container
+            .palette()
+            .is_some_and(|palette| palette.iter().any(|&id| id as usize >= ids))
+    {
+        let values: [_; BIOME_STRATEGY.entries()] =
+            std::array::from_fn(|index| container.get(index));
+        rebuilt = PalettedContainer::from_values(strategy, &values);
+        &rebuilt
+    } else {
+        container
+    };
     check_ids(container, ids)?;
     let (bits, palette, words) = container.to_wire();
     out.push(bits);

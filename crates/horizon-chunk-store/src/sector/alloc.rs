@@ -1,6 +1,18 @@
 //! Free space of one region file, in allocation units: free runs by start and by length,
 //! and the end of the used part of the file.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+pub(super) fn extent_end(start: u32, units: u32) -> io::Result<u32> {
+    start.checked_add(units).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "region extent exceeds its address space",
+        )
+    })
+}
 
 #[derive(Debug, Default)]
 pub struct Alloc {
@@ -13,19 +25,20 @@ pub struct Alloc {
 impl Alloc {
     /// Free space of a file whose units below `first` are the header and whose
     /// `used` extents `(start, units)` hold data. Overlapping extents are tolerated.
-    pub fn from_used(first: u32, mut used: Vec<(u32, u32)>) -> Self {
+    pub fn from_used(first: u32, mut used: Vec<(u32, u32)>) -> io::Result<Self> {
         used.sort_unstable();
         let mut alloc = Alloc {
             end: first,
             ..Self::default()
         };
         for (start, units) in used {
+            let end = extent_end(start, units)?;
             if start > alloc.end {
                 alloc.insert(alloc.end, start - alloc.end);
             }
-            alloc.end = alloc.end.max(start + units);
+            alloc.end = alloc.end.max(end);
         }
-        alloc
+        Ok(alloc)
     }
 
     fn insert(&mut self, start: u32, len: u32) {
@@ -48,12 +61,18 @@ impl Alloc {
     }
 
     /// Best fit: the smallest hole that fits, else the end of the file.
-    pub fn alloc(&mut self, units: u32) -> u32 {
-        self.take_hole(units).unwrap_or_else(|| {
-            let start = self.end;
-            self.end += units;
-            start
-        })
+    pub fn alloc(&mut self, units: u32) -> io::Result<u32> {
+        if let Some(start) = self.take_hole(units) {
+            return Ok(start);
+        }
+        let start = self.end;
+        self.end = start.checked_add(units).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::StorageFull,
+                "region file address space exhausted",
+            )
+        })?;
+        Ok(start)
     }
 
     pub fn free(&mut self, mut start: u32, mut len: u32) {
@@ -108,16 +127,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_allocation_past_the_last_unit_is_rejected() {
+        let mut alloc = Alloc {
+            end: u32::MAX,
+            ..Alloc::default()
+        };
+        assert_eq!(
+            alloc.alloc(1).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        alloc.free(u32::MAX - 1, 1);
+        assert_eq!(alloc.alloc(1).unwrap(), u32::MAX - 1);
+        assert_eq!(
+            alloc.alloc(1).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+    }
+
+    #[test]
     fn frees_merge_and_shrink_the_end() {
-        let mut a = Alloc::from_used(4, vec![(4, 2), (8, 2), (12, 4)]);
+        let mut a = Alloc::from_used(4, vec![(4, 2), (8, 2), (12, 4)]).unwrap();
         assert_eq!(a.end, 16);
         assert_eq!(a.hole_units(), 4);
-        assert_eq!(a.alloc(2), 6);
+        assert_eq!(a.alloc(2).unwrap(), 6);
         a.free(8, 2);
         a.free(12, 4);
         assert_eq!(a.end, 10.min(a.end));
         assert_eq!(a.end, 8);
-        assert_eq!(a.alloc(3), 8);
+        assert_eq!(a.alloc(3).unwrap(), 8);
         assert_eq!(a.end, 11);
         a.free(4, 2);
         assert_eq!(a.hole_units(), 2);

@@ -470,6 +470,28 @@ mod tests {
         panic!("no answer in 10 s");
     }
 
+    /// Waits for one owner's answer without assuming which request's network reply wins the race.
+    fn wait_for_owner(queue: &mut HttpQueue, owner: &'static str) -> Done {
+        let mut later = VecDeque::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let done = match queue
+                .receive
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(done) => done,
+                Err(RecvTimeoutError::Timeout) => panic!("no {owner} answer in 10 s"),
+                Err(RecvTimeoutError::Disconnected) => panic!("HTTP answer channel closed"),
+            };
+            if done.owner == owner {
+                queue.ready.push_back(done);
+                queue.ready.extend(later);
+                return queue.pop_ready().unwrap();
+            }
+            later.push_back(done);
+        }
+    }
+
     /// `fetch` of a URL to a literal local address, which the table lists.
     fn fetch_now(url: &str, max_body: u64, timeout: Duration) -> HttpOutcome {
         let authority = url.split("://").nth(1).unwrap().split('/').next().unwrap();
@@ -800,6 +822,7 @@ mod tests {
     /// A refusal's log line names the mod, the host, the port and the reason, never the URL's path, query or
     /// fragment, which may carry a token. Its own process: it installs the process's logger.
     #[test]
+    #[ignore = "daily"]
     fn a_refusal_logs_no_path_query_or_fragment() {
         crate::game::in_own_process(
             "game::native_http::tests::a_refusal_logs_no_path_query_or_fragment",
@@ -933,7 +956,9 @@ mod tests {
         );
         // Another mod's count is its own.
         assert!(queue.start("other", &url, 0, Some(&rule)).is_ok());
-        let _ = wait(&mut queue);
+        // The other mod's delayed reply may arrive first. Consume a busy answer specifically so this checks that
+        // the per-mod waiting count is released for the mod whose answer was handed over.
+        let _ = wait_for_owner(&mut queue, "busy");
         assert!(queue.start("busy", &url, 0, Some(&rule)).is_ok());
     }
 

@@ -205,6 +205,8 @@ pub(super) enum PendingWorldEntry {
     },
     Server {
         address: String,
+        /// The joined saved row's name, for the resource-pack answer's entry.
+        server_name: Option<String>,
         name: String,
         lan: bool,
         realm: bool,
@@ -268,6 +270,9 @@ pub(super) fn run_loading(
     started: Instant,
 ) -> Result<()> {
     let progress = Progress::new();
+    // The loading screen's renderer opens beside the loader: its block textures are planned
+    // for that GPU's sprite arrays.
+    horizon_client::gfx::expect_adapter();
     let (receiver, loader) = startup_menu::spawn_loader(
         &options,
         &settings,
