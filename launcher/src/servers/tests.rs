@@ -33,6 +33,12 @@ fn folder_names_are_plain() {
     assert_eq!(slug("Ludo's Survival!"), "ludo-s-survival");
     assert_eq!(slug("  "), "server");
     assert_eq!(slug("Été 2026"), "t-2026");
+    // Windows device names are not folder names.
+    assert_eq!(slug("CON"), "con-1");
+    assert_eq!(slug("nul"), "nul-1");
+    assert_eq!(slug("LPT9"), "lpt9-1");
+    assert_eq!(slug("console"), "console");
+    assert_eq!(slug("com10"), "com10");
     assert_eq!(service_suffix(Path::new("/x/My World")), "my-world");
 }
 
@@ -357,8 +363,10 @@ fn a_server_whose_listing_fails_leaves_no_folder_behind() {
     fs::write(prepared.join("horizon-resources.json"), "{}").unwrap();
     set_up_in(&runtime_root(), &version, "v1", "26.3").unwrap();
     assert!(program().is_some() && game_files_ready());
-    // The list save writes `servers.json.tmp` first: a directory there fails it.
-    fs::create_dir_all(data.join("servers.json.tmp")).unwrap();
+    // A directory at `servers.json` fails `add()` (while `ports_taken()` tolerates an unreadable
+    // list), so `create()` still creates the folder, runs `init` and `settings`, then fails when
+    // updating the listing and removes the new folder.
+    fs::create_dir_all(data.join("servers.json")).unwrap();
     let spec = NewServer {
         name: "Friends".into(),
         eula: true,
