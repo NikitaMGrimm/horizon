@@ -248,7 +248,10 @@ fn fetch(
     if addresses.is_empty() {
         return HttpOutcome::Failed(HttpFailure::Connection);
     }
-    if let Some(local) = addresses.iter().find(|address| !allowed.may_dial(address.ip())) {
+    if let Some(local) = addresses
+        .iter()
+        .find(|address| !allowed.may_dial(address.ip()))
+    {
         // The host and port only: the URL's path, query and fragment may carry a token.
         let host = match &allowed.host {
             Target::Name(name) => name.clone(),
@@ -467,12 +470,41 @@ mod tests {
         panic!("no answer in 10 s");
     }
 
+    /// Waits for one owner's answer without assuming which request's network reply wins the race.
+    fn wait_for_owner(queue: &mut HttpQueue, owner: &'static str) -> Done {
+        let mut later = VecDeque::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let done = match queue
+                .receive
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(done) => done,
+                Err(RecvTimeoutError::Timeout) => panic!("no {owner} answer in 10 s"),
+                Err(RecvTimeoutError::Disconnected) => panic!("HTTP answer channel closed"),
+            };
+            if done.owner == owner {
+                queue.ready.push_back(done);
+                queue.ready.extend(later);
+                return queue.pop_ready().unwrap();
+            }
+            later.push_back(done);
+        }
+    }
+
     /// `fetch` of a URL to a literal local address, which the table lists.
     fn fetch_now(url: &str, max_body: u64, timeout: Duration) -> HttpOutcome {
         let authority = url.split("://").nth(1).unwrap().split('/').next().unwrap();
         let allowed = rule(&[authority]).allow(url).unwrap();
         let slot = Arc::new(ActiveLimit::new(1)).take("test").unwrap();
-        fetch("test", &allowed, max_body, Instant::now() + timeout, system_resolve, &slot)
+        fetch(
+            "test",
+            &allowed,
+            max_body,
+            Instant::now() + timeout,
+            system_resolve,
+            &slot,
+        )
     }
 
     fn manifest(text: &str) -> horizon_mod_package::Manifest {
@@ -484,7 +516,9 @@ mod tests {
     #[test]
     fn only_the_callers_loaded_package_grants_http() {
         let head = |id: &str| {
-            format!("id='{id}'\nname='{id}'\nversion='1.0.0'\napi='0.2'\nside='server'\ncapabilities=['registries']\n")
+            format!(
+                "id='{id}'\nname='{id}'\nversion='1.0.0'\napi='0.2'\nside='server'\ncapabilities=['registries']\n"
+            )
         };
         let native = format!(
             "[native]\ngame='26.3'\nhorizon='{0}'\nmixins='{0}'\n",
@@ -637,7 +671,8 @@ mod tests {
         // The helper finished just after the deadline, and the waiting thread looks only now: the queued result is
         // taken before the clock is read, so only its own time can tell it is late.
         let (send, receive) = channel();
-        send.send(((), deadline + Duration::from_millis(1))).unwrap();
+        send.send(((), deadline + Duration::from_millis(1)))
+            .unwrap();
         assert_eq!(wait_until(&receive, deadline), Err(HttpFailure::Timeout));
         let (send, receive) = channel();
         send.send(((), deadline)).unwrap();
@@ -645,6 +680,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn the_time_limit_covers_a_slow_resolver() {
         fn slow(_: &str, _: u16) -> std::io::Result<Vec<SocketAddr>> {
             std::thread::sleep(Duration::from_millis(2500));
@@ -657,10 +693,16 @@ mod tests {
         };
         let mut queue = queue_with(1, slow);
         let started = Instant::now();
-        queue.start("mod_a", "http://slow.test/", 1, Some(&rule)).unwrap();
+        queue
+            .start("mod_a", "http://slow.test/", 1, Some(&rule))
+            .unwrap();
         let done = wait(&mut queue);
         assert_eq!(done.outcome, HttpOutcome::Failed(HttpFailure::Timeout));
-        assert!(started.elapsed() < Duration::from_millis(2000), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(2000),
+            "{:?}",
+            started.elapsed()
+        );
         drop(done);
         // The answer is handed over, but the resolver's thread still runs: the one place stays taken.
         assert_eq!(
@@ -674,7 +716,11 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(queue.start("mod_b", "http://slow.test/", 1, Some(&rule)).is_ok());
+        assert!(
+            queue
+                .start("mod_b", "http://slow.test/", 1, Some(&rule))
+                .is_ok()
+        );
     }
 
     /// A mod holds at most `MAX_PENDING_HTTP` places, counted by its threads' lives: once its answers are handed
@@ -692,17 +738,26 @@ mod tests {
         };
         let mut queue = queue_with(MAX_PENDING_HTTP + 1, stuck);
         for _ in 0..MAX_PENDING_HTTP {
-            queue.start("greedy", "http://stuck.test/", 0, Some(&rule)).unwrap();
+            queue
+                .start("greedy", "http://stuck.test/", 0, Some(&rule))
+                .unwrap();
         }
         for _ in 0..MAX_PENDING_HTTP {
-            assert_eq!(wait(&mut queue).outcome, HttpOutcome::Failed(HttpFailure::Timeout));
+            assert_eq!(
+                wait(&mut queue).outcome,
+                HttpOutcome::Failed(HttpFailure::Timeout)
+            );
         }
         // All answered, but every resolver still runs: the mod is out of places, another mod is not.
         assert_eq!(
             queue.start("greedy", "http://stuck.test/", 0, Some(&rule)),
             Err(HttpRefusal::TooMany)
         );
-        assert!(queue.start("other", "http://stuck.test/", 0, Some(&rule)).is_ok());
+        assert!(
+            queue
+                .start("other", "http://stuck.test/", 0, Some(&rule))
+                .is_ok()
+        );
     }
 
     /// The time limit covers the whole body, however the bytes trickle in: each read is not given a limit of its own.
@@ -727,13 +782,18 @@ mod tests {
             fetch_now(&format!("http://{host}/"), 1024, Duration::from_secs(1)),
             HttpOutcome::Failed(HttpFailure::Timeout)
         );
-        assert!(started.elapsed() < Duration::from_millis(1800), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(1800),
+            "{:?}",
+            started.elapsed()
+        );
         server.join().unwrap();
     }
 
     /// The time limit covers the TLS handshake too: a peer that starts a handshake record and then sends one byte at
     /// a time, each within a read's own limit, still fails the request at the deadline.
     #[test]
+    #[ignore = "daily"]
     fn the_time_limit_covers_a_tls_handshake_that_trickles() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -753,13 +813,18 @@ mod tests {
             fetch_now(&format!("https://{host}/"), 1024, Duration::from_secs(1)),
             HttpOutcome::Failed(HttpFailure::Timeout)
         );
-        assert!(started.elapsed() < Duration::from_millis(1800), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(1800),
+            "{:?}",
+            started.elapsed()
+        );
         server.join().unwrap();
     }
 
     /// A refusal's log line names the mod, the host, the port and the reason, never the URL's path, query or
     /// fragment, which may carry a token. Its own process: it installs the process's logger.
     #[test]
+    #[ignore = "daily"]
     fn a_refusal_logs_no_path_query_or_fragment() {
         crate::game::in_own_process(
             "game::native_http::tests::a_refusal_logs_no_path_query_or_fragment",
@@ -893,7 +958,9 @@ mod tests {
         );
         // Another mod's count is its own.
         assert!(queue.start("other", &url, 0, Some(&rule)).is_ok());
-        let _ = wait(&mut queue);
+        // The other mod's delayed reply may arrive first. Consume a busy answer specifically so this checks that
+        // the per-mod waiting count is released for the mod whose answer was handed over.
+        let _ = wait_for_owner(&mut queue, "busy");
         assert!(queue.start("busy", &url, 0, Some(&rule)).is_ok());
     }
 

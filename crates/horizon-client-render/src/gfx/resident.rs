@@ -69,6 +69,8 @@ pub struct Resident<T> {
     /// Calls that removed sections so far: a user that keeps its own per-section state
     /// (the ray scene) sees from it whether any went.
     removals: u64,
+    /// Sections added or replaced so far: the same for a new mesh in a resident slot.
+    insertions: u64,
 }
 
 impl<T> Default for Resident<T> {
@@ -84,6 +86,7 @@ impl<T> Default for Resident<T> {
             columns: Vec::new(),
             column_index: FxHashMap::default(),
             removals: 0,
+            insertions: 0,
         }
     }
 }
@@ -172,6 +175,10 @@ impl<T> Resident<T> {
     pub fn removals(&self) -> u64 {
         self.removals
     }
+    /// Changes whenever a section was added or replaced (`insert_marked`).
+    pub fn insertions(&self) -> u64 {
+        self.insertions
+    }
     pub fn clear(&mut self) {
         self.removals += 1;
         self.items.clear();
@@ -182,6 +189,25 @@ impl<T> Resident<T> {
         self.column_marked_bits.clear();
         self.columns.clear();
         self.column_index.clear();
+    }
+    /// Gives back the capacity the lists and maps grew to but no longer use
+    /// (`clear_sections`): a world close or section reload leaves the store
+    /// holding the peak view's room otherwise, counted by `heap_bytes`.
+    pub fn shrink_to_fit(&mut self) {
+        self.items.shrink_to_fit();
+        self.bounds.shrink_to_fit();
+        self.marked.shrink_to_fit();
+        self.slots.shrink_to_fit();
+        self.column_headers.shrink_to_fit();
+        self.column_marked_bits.shrink_to_fit();
+        self.columns.shrink_to_fit();
+        for column in &mut self.columns {
+            column.sections.shrink_to_fit();
+            column.section_bounds.shrink_to_fit();
+            column.marked.shrink_to_fit();
+            column.marked_bounds.shrink_to_fit();
+        }
+        self.column_index.shrink_to_fit();
     }
     #[inline(always)]
     fn column_has_marked(&self, ci: usize) -> bool {
@@ -217,6 +243,7 @@ impl<T> Resident<T> {
         bounds: Option<[Vec3; 2]>,
         marked: bool,
     ) {
+        self.insertions += 1;
         let resolved = resolve_bounds(bounds);
         if let Some(&slot) = self.slots.get(&key) {
             self.items[slot as usize].1 = value;
@@ -490,18 +517,18 @@ fn section_oy(
     }
 }
 
-/// In-place 512-bucket American Flag Sort on `Visible::distance` followed by
+/// In-place 2048-bucket American Flag Sort on `Visible::distance` followed by
 /// L1-resident comparison sorts per bucket, preserving exact `(distance, key)` order.
 ///
-/// `256.0_f64.to_bits() >> 47 == 32_992` (16 blocks = 1 chunk); 512 bins span
+/// `256.0_f64.to_bits() >> 45 == 131_968` (16 blocks = 1 chunk); 2048 bins span
 /// 16 powers of two in squared distance (`[16, 4096]` blocks = RD 1..256), with
-/// 64 bins across the outer half of any render distance.
-const SORT_BUCKETS: usize = 512;
-const BUCKET_BASE: u64 = 32_992;
+/// 256 bins across the outer half of any render distance so each bucket stays tiny.
+const SORT_BUCKETS: usize = 2048;
+const BUCKET_BASE: u64 = 131_968;
 
 #[inline(always)]
 fn distance_bucket(bits: u64) -> usize {
-    (bits >> 47)
+    (bits >> 45)
         .saturating_sub(BUCKET_BASE)
         .min((SORT_BUCKETS - 1) as u64) as usize
 }
@@ -511,16 +538,16 @@ fn sort_visible(out: &mut [Visible]) {
     if out.len() <= 1 {
         return;
     }
-    if out.len() < 256 {
+    if out.len() < 256 || out.len() > u32::MAX as usize {
         out.sort_unstable_by(|a, b| a.distance.cmp(&b.distance).then_with(|| a.key.cmp(&b.key)));
         return;
     }
-    let mut ends = [0usize; SORT_BUCKETS];
+    let mut ends = [0u32; SORT_BUCKETS];
     for v in &*out {
         ends[distance_bucket(v.distance)] += 1;
     }
-    let mut offsets = [0usize; SORT_BUCKETS];
-    let mut sum = 0usize;
+    let mut offsets = [0u32; SORT_BUCKETS];
+    let mut sum = 0u32;
     for (offset, end) in offsets.iter_mut().zip(&mut ends) {
         let c = *end;
         *offset = sum;
@@ -528,20 +555,22 @@ fn sort_visible(out: &mut [Visible]) {
         *end = sum;
     }
     for b in 0..SORT_BUCKETS {
-        while offsets[b] < ends[b] {
-            let cur = offsets[b];
+        let end = ends[b];
+        while offsets[b] < end {
+            let cur = offsets[b] as usize;
             let target = distance_bucket(out[cur].distance);
             if target == b {
-                offsets[b] = cur + 1;
+                offsets[b] = (cur + 1) as u32;
             } else {
-                let dst = offsets[target];
-                offsets[target] = dst + 1;
+                let dst = offsets[target] as usize;
+                offsets[target] = (dst + 1) as u32;
                 out.swap(cur, dst);
             }
         }
     }
     let mut start = 0usize;
     for &end in &ends {
+        let end = end as usize;
         if end - start > 1 {
             out[start..end].sort_unstable_by(|a, b| {
                 a.distance.cmp(&b.distance).then_with(|| a.key.cmp(&b.key))
@@ -874,6 +903,7 @@ mod tests {
                 let view = crate::camera::view_matrix(yaw, pitch);
                 let frustum = Frustum {
                     planes: super::super::frustum(projection * view),
+                    warp: None,
                 };
                 let mut fast = Vec::new();
                 // Columns past the distance kept for distant terrain.
@@ -934,6 +964,7 @@ mod tests {
         let projection = super::super::world_projection(70.0, 16.0 / 9.0, 512.0);
         let frustum = Frustum {
             planes: super::super::frustum(projection * crate::camera::view_matrix(0.0, 5.0)),
+            warp: None,
         };
         let inside = r
             .column_headers
@@ -1026,6 +1057,46 @@ mod tests {
         assert_ne!(two, one);
         r.clear();
         assert_ne!(r.removals(), two);
+    }
+
+    /// A new mesh in a resident slot counts as one: the Shadow Cache's key sees it.
+    #[test]
+    fn a_replacement_changes_the_insertions() {
+        let mut r = Resident::default();
+        r.insert((0, 0, 0), 1u32);
+        let once = r.insertions();
+        r.set_marked((0, 0, 0), true);
+        assert_eq!(r.insertions(), once, "a mark");
+        r.insert((0, 0, 0), 2);
+        assert_ne!(r.insertions(), once, "a replacement");
+    }
+
+    /// `clear_sections` empties the store: `clear` alone keeps the peak view's
+    /// capacity (`heap_bytes` counts it), `shrink_to_fit` gives it back, and
+    /// the store still works afterwards.
+    #[test]
+    fn clear_and_shrink_gives_back_the_peak_capacity() {
+        let mut r = Resident::default();
+        for x in -40i32..=40 {
+            for z in -40i32..=40 {
+                for y in 0..8 {
+                    r.insert_marked((x, y, z), [x, y, z], None, y % 2 == 0);
+                }
+            }
+        }
+        let peak = r.heap_bytes();
+        assert!(peak > 1 << 20, "a grown store holds real capacity: {peak}");
+        r.clear();
+        let cleared = r.heap_bytes();
+        assert!(cleared > 0, "clear alone keeps the lists' capacity");
+        r.shrink_to_fit();
+        assert_eq!(
+            r.heap_bytes(),
+            Resident::<[i32; 3]>::default().heap_bytes(),
+            "an emptied, shrunk store holds no more than a fresh one"
+        );
+        r.insert((3, 4, 5), [3, 4, 5]);
+        assert_eq!(r.find((3, 4, 5)), Some(&[3, 4, 5]));
     }
 
     #[test]
@@ -1154,6 +1225,7 @@ mod tests {
         ] {
             let view = Frustum {
                 planes: super::super::frustum(projection * crate::camera::view_matrix(yaw, pitch)),
+                warp: None,
             };
             inside += r
                 .column_headers
@@ -1211,6 +1283,7 @@ mod tests {
         let projection = super::super::world_projection(70.0, 16.0 / 9.0, 1024.0);
         let frustum = Frustum {
             planes: super::super::frustum(projection * crate::camera::view_matrix(30.0, 35.0)),
+            warp: None,
         };
         let (mut old, mut new) = (Duration::MAX, Duration::MAX);
         let (mut list, mut keys) = (Vec::new(), Vec::new());
@@ -1255,6 +1328,7 @@ mod tests {
         let view = crate::camera::view_matrix(0.0, -60.0);
         let frustum = Frustum {
             planes: super::super::frustum(projection * view),
+            warp: None,
         };
 
         // Tight bounds culls the section whose geometry is entirely outside the frustum
@@ -1319,6 +1393,7 @@ mod tests {
             let view = crate::camera::view_matrix(yaw, pitch);
             let frustum = Frustum {
                 planes: super::super::frustum(projection * view),
+                warp: None,
             };
 
             let mut out_fallback = Vec::new();

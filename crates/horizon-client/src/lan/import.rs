@@ -493,6 +493,7 @@ impl Kept {
                     imported.fall_distance = mine.fall_distance;
                     imported.velocity = mine.velocity;
                     imported.impulse = mine.impulse;
+                    imported.spawn_extra_particles_on_fall = mine.spawn_extra_particles_on_fall;
                 }
                 if !has("health") {
                     imported.fire_ticks = mine.fire_ticks;
@@ -580,6 +581,11 @@ pub fn import_player(
                 hub.guests[i].dimension
             ));
         }
+    }
+    // Without a position the record's dimension is discarded (`Kept` puts the held one back
+    // below), so it must not reach `apply`, which would intern its name for the process's life.
+    if !request.parts.contains(&"position") {
+        level.dimension.clear();
     }
     let kept = Kept::of(&hub.guests[i], &request.parts);
     // `apply` fills the slots a record holds and leaves the others as they are, which is right

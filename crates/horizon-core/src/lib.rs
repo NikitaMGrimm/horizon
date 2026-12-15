@@ -5,10 +5,12 @@
 #![forbid(unsafe_code)]
 
 pub mod arm_pose;
+pub mod background_writes;
 pub mod biome;
 pub mod bounding_box;
 pub mod carving;
 pub mod character_names;
+pub mod chunk_shape;
 pub mod color;
 pub mod connection_kind;
 pub mod density;
@@ -29,14 +31,17 @@ pub mod level_name;
 pub mod nbt;
 pub mod neighbour_update;
 pub mod no_ai;
+pub mod no_follow;
 pub mod noise;
 pub mod paletted;
 pub mod position;
 pub mod prepared_files;
+pub mod provenance;
 pub mod random;
 pub mod release;
 pub mod storage;
 pub mod text;
+pub mod ticker_seq;
 pub mod ticks;
 pub mod trading;
 pub mod use_animation;

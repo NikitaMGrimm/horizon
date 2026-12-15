@@ -284,8 +284,9 @@ mod tests {
                 assert_eq!(x.cmp(&y), a.cmp(b), "{a:?} {b:?}");
                 assert_eq!(x == b, a == b);
                 assert_eq!(b == x, a == b);
-                assert_eq!(x == b.to_owned(), a == b);
-                assert_eq!(b.to_owned() == x, a == b);
+                let (owned_right, owned_left) = (b.to_owned(), b.to_owned());
+                assert_eq!(x == owned_right, a == b);
+                assert_eq!(owned_left == x, a == b);
             }
             let x = LevelName::new(a);
             assert_eq!(x.as_str(), a);
@@ -334,11 +335,12 @@ mod tests {
             (old.as_str(), held.as_str()),
             ("minecraft:the_end", "test:c")
         );
-        let other = held;
+        let other = LevelName::new("test:d");
         held = other;
         consistent(held);
+        assert_eq!(held, other);
         let json = serde_json::to_string(&held).unwrap();
-        assert_eq!(json, "\"test:c\"");
+        assert_eq!(json, "\"test:d\"");
         let back: LevelName = serde_json::from_str(&json).unwrap();
         assert_eq!(back, held);
         consistent(back);
