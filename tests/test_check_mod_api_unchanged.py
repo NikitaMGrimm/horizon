@@ -653,6 +653,31 @@ class CompareTests(unittest.TestCase):
                         base_root=base_root, head_root=head_root, allow_added=allow_added)
                     self.assertEqual(status, expected, text)
 
+    def test_a_new_parts_module_with_fixture_tests_registration_passes(self):
+        # A module whose file has no visible items of its own emits no `use features::*` line; when it
+        # carries fixture tests the generator instead re-exports them inside `pub mod tests`.
+        existing = '#[path = "<repository>/crates/horizon-mod-api/src/parts/existing.rs"] mod existing;\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
+            source = head_root / "crates/horizon-mod-api/src/parts/features.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text("pub mod features {}\n")
+            (base_root / "crates/horizon-mod-api/src/parts/existing.rs").parent.mkdir(parents=True)
+            (base_root / "crates/horizon-mod-api/src/parts/existing.rs").write_text("pub mod existing {}\n")
+            added = ('#[path = "<repository>/crates/horizon-mod-api/src/parts/features.rs"] mod features;\n'
+                     '#[allow(unused_imports)] pub(crate) use super::features::tests::*;\n')
+            for content, expected in (
+                    (existing + added, 0),
+                    # A fixtures re-export naming another module does not explain this module's.
+                    (existing + added.replace("super::features", "super::other"), 1),
+                    # An unrelated addition beside the module's lines still fails.
+                    (existing + added + '#[allow(unused_imports)] pub use other::*;\n', 1)):
+                status, text = self.run_compare(
+                    {"parts_registration_modules.rs": existing},
+                    {"parts_registration_modules.rs": content},
+                    base_root=base_root, head_root=head_root, allow_added=True)
+                self.assertEqual(status, expected, text)
+
     def test_parts_registration_context_and_unrelated_edits_are_checked(self):
         existing = '#[path = "<repository>/crates/horizon-mod-api/src/parts/existing.rs"] mod existing;\n'
         with tempfile.TemporaryDirectory() as tmp:

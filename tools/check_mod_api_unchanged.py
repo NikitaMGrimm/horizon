@@ -95,6 +95,9 @@ PARTS_MODULE = re.compile(
     r'^\+\#\[path = "<repository>/crates/horizon-mod-api/src/parts/([A-Za-z0-9_]+)\.rs"\] mod \1;$')
 PARTS_REEXPORT = re.compile(
     r'^\+\#\[allow\(unused_imports\)\] pub(?:\(crate\))? use ([A-Za-z0-9_]+)::\*;$')
+# The fixtures re-export the generator emits inside `pub mod tests` for a module that carries fixture tests.
+PARTS_TESTS_REEXPORT = re.compile(
+    r'^\+\#\[allow\(unused_imports\)\] pub(?:\(crate\))? use super::([A-Za-z0-9_]+)::tests::\*;$')
 # A guest stub for a host call that has no wasm import (e.g. native-only methods guarded by cfg(not(wasm32))).
 GUEST_UNSUPPORTED = re.compile(r'^fn [a-zA-Z0-9_]+.*\{ crate::wire::guest::unsupported\("([^"]+)"\) \}\r?\n\Z')
 NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
@@ -470,8 +473,16 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
     if not additions or any(line.startswith("-") for line in changes):
         return set()
     modules = {match.group(1) for line in additions if (match := PARTS_MODULE.fullmatch(line))}
-    reexports = {match.group(1) for line in additions if (match := PARTS_REEXPORT.fullmatch(line))}
-    if not modules or modules != reexports or len(additions) != 2 * len(modules):
+    reexports = {match.group(1) for line in additions
+                 if (match := PARTS_REEXPORT.fullmatch(line) or PARTS_TESTS_REEXPORT.fullmatch(line))}
+    # Per module the generator emits its `mod` line, a `use {kind}::*` re-export when the file has visible
+    # items, and a `use super::{kind}::tests::*` fixtures re-export when it carries fixture tests: one to
+    # three lines, every one of them matching a form above, and every module re-exported in some form.
+    matched = sum(1 for line in additions
+                  if PARTS_MODULE.fullmatch(line) or PARTS_REEXPORT.fullmatch(line)
+                  or PARTS_TESTS_REEXPORT.fullmatch(line))
+    if not modules or matched != len(additions) or modules != reexports \
+            or len(additions) > 3 * len(modules):
         return set()
     source = Path("crates/horizon-mod-api/src/parts")
     for name in modules:
