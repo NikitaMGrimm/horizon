@@ -64,7 +64,7 @@ fn the_meeting_loop_reaches_whom_the_full_loop_reaches() {
     }
     // A splash's reach (potion box grown by 4, 2, 4) at several places, and one far from everyone.
     for x in [0.0, 6.3, 13.9, 20.5, 29.75, 500.0] {
-        let at = Vec3::new(x, 100.0, 2.5);
+        let at = Vec3::new(x, 100.0, 8.5);
         let area = Aabb::new(
             Vec3::new(at.x - 0.125, at.y, at.z - 0.125),
             Vec3::new(at.x + 0.125, at.y + 0.25, at.z + 0.125),
@@ -78,7 +78,7 @@ fn the_meeting_loop_reaches_whom_the_full_loop_reaches() {
         );
     }
     // From inside a guest's turn: that guest is reached by both, wherever its row says it stands.
-    let area = Aabb::new(Vec3::new(9.0, 99.0, 0.0), Vec3::new(12.0, 103.0, 5.0));
+    let area = Aabb::new(Vec3::new(4.0, 99.0, 6.0), Vec3::new(8.0, 103.0, 11.0));
     let inside = game
         .as_guest(5, |g| {
             let (old, new, _) = both(g, area);
