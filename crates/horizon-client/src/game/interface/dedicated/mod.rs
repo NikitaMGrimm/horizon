@@ -617,6 +617,63 @@ pub(super) fn cached_user_by_name(name: &str) -> Option<NameAndId> {
     USER_CACHE.lock().unwrap().as_ref()?.find_by_name(name)
 }
 
+/// `OldUsersConverter.convertMobOwnerIfNecessary` for a legacy owner name
+/// (`EntityReference.readWithOldOwnerConversion`): the dedicated server's
+/// name-to-id cache (`CachedUserNameToIdResolver.get`), which lower-cases
+/// the name first, then asks the profile service for a valid name in both
+/// modes (`lookupGameProfile` always asks the repository; `Main` and
+/// `Services.create` always build the real one) and only then takes the
+/// offline player, on an offline-mode server, for a name nobody answered
+/// for — and caches the answer either way. A name nobody knows, or an
+/// invalid one, on an online-mode server is nobody. Installed at startup
+/// (`install_legacy_owner_resolver`); single player resolves no name
+/// through here and takes its session's known players first, then the
+/// offline player, as vanilla's cache-then-singleplayer branches (the
+/// integrated usercache.json and the profile lookup are gaps there:
+/// `rest-019`). The caller has already taken a UUID spelling, as vanilla's
+/// codec read takes it first.
+pub(crate) fn legacy_mob_owner_uuid(name: &str) -> Option<u128> {
+    let mut guard = USER_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match guard.as_mut() {
+        Some(cache) => legacy_mob_owner_uuid_in(cache, name),
+        // No cache is installed before the dedicated server starts it: the
+        // offline player of the lower-cased name, as the resolver's
+        // unknown-profile answer.
+        None => Some(horizon_protocol::crypto::offline_uuid(
+            &name.to_lowercase(),
+        )),
+    }
+}
+
+/// `CachedUserNameToIdResolver.get` over `cache`: `UserCache::get_by_name`,
+/// whose lookup is the profile service in both modes (asked again when the
+/// services give no answer) and whose offline fallback is `get_by_name`'s,
+/// taken only when they answer nobody. The cache guard is held across the
+/// lookup, as vanilla's synchronous cache get holds its own; restructuring
+/// `UserCache` to look up outside the lock is a follow-up.
+fn legacy_mob_owner_uuid_in(cache: &mut UserCache, name: &str) -> Option<u128> {
+    legacy_mob_owner_uuid_with(cache, name, |lower| {
+        profiles::look_up_by_name_patiently(
+            &profiles::discovery_url(),
+            lower,
+            profiles::LOOKUP_RETRY_DELAY,
+        )
+        .ok()?
+    })
+    .map(|user| user.id)
+}
+
+/// `legacy_mob_owner_uuid_in` over a given profile lookup (the tests').
+fn legacy_mob_owner_uuid_with(
+    cache: &mut UserCache,
+    name: &str,
+    lookup: impl FnOnce(&str) -> Option<NameAndId>,
+) -> Option<NameAndId> {
+    cache.get_by_name(name, lookup)
+}
+
 /// `server.toml`'s `[anticheat]`, beside server.properties when horizon-server runs the game; the
 /// default (on) without the file or the section, off (with an error logged) when the section is wrong.
 fn load_anticheat() -> horizon_anticheat::Config {
@@ -936,60 +993,121 @@ fn load_mod_http() -> horizon_server_files::mod_http::ModHttp {
     }
 }
 
-/// `server.toml`'s `[entities]` (docs/server.md): `villager_lobotomize` and its check interval. Off without
-/// the file or the section, and (with an error logged) when the section is wrong.
-fn load_entities() {
-    let text = std::fs::read_to_string("server.toml").unwrap_or_default();
-    match parse_entities(&text) {
-        Ok((on, interval)) => {
-            if on {
-                log(
-                    "INFO",
-                    &format!(
-                        "villagers that cannot move skip their brain, rechecked every {interval} ticks (server.toml [entities])"
-                    ),
-                );
-            }
-            horizon_client::mobs::villager::lobotomy::configure(on, interval);
+/// Parsed `[entities]` settings that the dedicated server loads directly from `server.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+struct EntitySettings {
+    villager_lobotomize: bool,
+    villager_lobotomize_check_interval: u32,
+    spawn_limits: horizon_server_files::mob_spawning::SpawnLimitsConfig,
+    despawn_range_hard: Option<u32>,
+    despawn_range_soft: Option<u32>,
+}
+
+impl Default for EntitySettings {
+    fn default() -> Self {
+        Self {
+            villager_lobotomize: false,
+            villager_lobotomize_check_interval:
+                horizon_client::mobs::villager::lobotomy::DEFAULT_INTERVAL,
+            spawn_limits: horizon_server_files::mob_spawning::SpawnLimitsConfig::default(),
+            despawn_range_hard: None,
+            despawn_range_soft: None,
         }
-        Err(e) => log(
-            "ERROR",
-            &format!("server.toml: {e}; villagers keep their brains"),
-        ),
     }
 }
 
-/// The `[entities]` section of a `server.toml`: (`villager_lobotomize`, its check interval in ticks). The
-/// section's other keys (`dab`...) belong to other settings, so they are skipped here; `horizon-server` refuses
-/// typos when it reads the file.
-fn parse_entities(text: &str) -> std::result::Result<(bool, u32), String> {
-    #[derive(serde::Deserialize)]
-    #[serde(default)]
-    struct Entities {
-        villager_lobotomize: bool,
-        villager_lobotomize_check_interval: u32,
-    }
-    impl Default for Entities {
-        fn default() -> Self {
-            Self {
-                villager_lobotomize: false,
-                villager_lobotomize_check_interval:
-                    horizon_client::mobs::villager::lobotomy::DEFAULT_INTERVAL,
+/// `server.toml`'s `[entities]` (docs/server.md): `villager_lobotomize`, `[entities.spawn_limits]`,
+/// and `despawn_range_hard` / `despawn_range_soft`. Vanilla defaults without the file or section,
+/// and (with an error logged) when the section is invalid.
+fn load_entities() {
+    let text = std::fs::read_to_string("server.toml").unwrap_or_default();
+    match parse_entities(&text) {
+        Ok(settings) => {
+            if settings.villager_lobotomize {
+                log(
+                    "INFO",
+                    &format!(
+                        "villagers that cannot move skip their brain, rechecked every {} ticks (server.toml [entities])",
+                        settings.villager_lobotomize_check_interval
+                    ),
+                );
+            }
+            horizon_client::mobs::villager::lobotomy::configure(
+                settings.villager_lobotomize,
+                settings.villager_lobotomize_check_interval,
+            );
+            let limits =
+                horizon_client::mobs::spawn_tuning::resolve_spawn_limits(&settings.spawn_limits);
+            if !settings.spawn_limits.is_default() {
+                log(
+                    "INFO",
+                    &format!(
+                        "natural mob spawn limits: monster={}, creature={}, ambient={}, axolotls={}, underground_water_creature={}, water_creature={}, water_ambient={} (server.toml [entities.spawn_limits])",
+                        limits.monster,
+                        limits.creature,
+                        limits.ambient,
+                        limits.axolotls,
+                        limits.underground_water_creature,
+                        limits.water_creature,
+                        limits.water_ambient,
+                    ),
+                );
+            }
+            horizon_client::mobs::spawn_tuning::configure_spawn_limits(limits);
+            horizon_client::mobs::spawn_tuning::configure_despawn_ranges(
+                settings.despawn_range_soft,
+                settings.despawn_range_hard,
+            );
+            if settings.despawn_range_hard.is_some() || settings.despawn_range_soft.is_some() {
+                log(
+                    "INFO",
+                    &format!(
+                        "mob despawn ranges: soft={} blocks, hard={} blocks (water_ambient hard={} blocks) (server.toml [entities])",
+                        horizon_client::mobs::spawn_tuning::despawn_soft_distance(false),
+                        horizon_client::mobs::spawn_tuning::despawn_hard_distance(false),
+                        horizon_client::mobs::spawn_tuning::despawn_hard_distance(true),
+                    ),
+                );
             }
         }
+        Err(e) => {
+            log(
+                "ERROR",
+                &format!("server.toml: {e}; using vanilla [entities] defaults"),
+            );
+            horizon_client::mobs::villager::lobotomy::configure(
+                false,
+                horizon_client::mobs::villager::lobotomy::DEFAULT_INTERVAL,
+            );
+            horizon_client::mobs::spawn_tuning::configure_spawn_limits(mod_api::SpawnLimits::VANILLA);
+            horizon_client::mobs::spawn_tuning::configure_despawn_ranges(None, None);
+        }
     }
+}
+
+/// The `[entities]` section of a `server.toml`. The section's other keys (`dab`, `max_collisions`)
+/// belong to environment-configured settings, so unknown top-level keys are skipped here;
+/// `horizon-server` refuses typos when it reads the file, and `[entities.spawn_limits]` always
+/// refuses unknown keys.
+fn parse_entities(text: &str) -> std::result::Result<EntitySettings, String> {
     let mut table = toml::from_str::<toml::Table>(text).map_err(|e| e.to_string())?;
     let Some(section) = table.remove("entities") else {
-        return Ok((
-            false,
-            Entities::default().villager_lobotomize_check_interval,
-        ));
+        return Ok(EntitySettings::default());
     };
-    let e: Entities = section.try_into().map_err(|e| format!("[entities]: {e}"))?;
+    let e: EntitySettings = section.try_into().map_err(|e| format!("[entities]: {e}"))?;
     if e.villager_lobotomize_check_interval == 0 {
         return Err("[entities]: villager_lobotomize_check_interval must be at least 1".into());
     }
-    Ok((e.villager_lobotomize, e.villager_lobotomize_check_interval))
+    e.spawn_limits
+        .check()
+        .map_err(|err| format!("[entities]: {err}"))?;
+    horizon_server_files::mob_spawning::check_despawn_ranges(
+        e.despawn_range_soft,
+        e.despawn_range_hard,
+    )
+    .map_err(|err| format!("[entities]: {err}"))?;
+    Ok(e)
 }
 
 /// The secret for Velocity's player information forwarding, from `forwarding.secret` beside server.properties.
@@ -1917,6 +2035,9 @@ impl Game<'_> {
         // DedicatedServer.initServer: names nobody has resolve offline only without authentication.
         cache.resolve_offline_users = !props.online_mode;
         *USER_CACHE.lock().unwrap() = Some(cache);
+        // A legacy mob owner's name converts over this server's cache and
+        // the profile service (`convertMobOwnerIfNecessary`), as at load.
+        horizon_client::save::install_legacy_owner_resolver(legacy_mob_owner_uuid);
         // Services.create: the services' public keys, fetched in the
         // background (they check players' chat keys).
         let secure_chat = Arc::new(horizon_client::lan::SecureChat::new(
@@ -2010,6 +2131,9 @@ impl Game<'_> {
         lists.player_idle_timeout = props.player_idle_timeout;
         let lists = Arc::new(Mutex::new(lists));
         self.server_lists = Some(lists.clone());
+        // Load `[entities]` before mod startup hooks and level opens so mods reading or
+        // partially overriding spawn limits see `server.toml`'s configured defaults.
+        load_entities();
         log("INFO", &format!("Preparing level \"{level_name}\""));
         let folder = world_dir.to_string_lossy().into_owned();
         // The mods' common and server configs, read before the server starts.
@@ -2261,7 +2385,6 @@ impl Game<'_> {
         let chat_filter = load_chat_filter();
         self.set_pvp_legacy_rules(load_combat());
         self.read_runtime_level_cap(|key| props.raw.get(key));
-        load_entities();
         self.set_mod_http(load_mod_http());
         // Horizon's far ring (docs/hosting.md): server.toml's `max_view_distance`.
         let far = props
@@ -3717,6 +3840,55 @@ fn streaming_radius(dedicated: bool, has_guest: bool, render_distance: i32) -> i
 
 #[cfg(test)]
 mod tests {
+    /// A cache-miss legacy owner name on an offline-mode dedicated server:
+    /// vanilla's `lookupGameProfile` asks the profile service in both modes,
+    /// and only a name nobody answers for takes the offline player of the
+    /// lower-cased name (`CachedUserNameToIdResolver.get` lower-cases first),
+    /// cached under that name. A profile the services do answer with wins
+    /// even offline, and on an online-mode server an unanswered name is
+    /// nobody.
+    #[test]
+    fn a_legacy_owner_name_on_an_offline_dedicated_server_converts_to_the_lowercased_offline_player(
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-legacy-owner-offline-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut cache, _warnings) = super::UserCache::load(dir.join("usercache.json"));
+        cache.resolve_offline_users = true;
+        let id = super::legacy_mob_owner_uuid_with(&mut cache, "Alex", |_| None)
+            .expect("an offline-mode server resolves a legacy owner name")
+            .id;
+        assert_eq!(id, horizon_protocol::crypto::offline_uuid("alex"));
+        assert_ne!(id, horizon_protocol::crypto::offline_uuid("Alex"));
+        let cached = cache
+            .find_by_name("ALEX")
+            .expect("the resolved offline player is cached");
+        assert_eq!(cached.id, id);
+        assert_eq!(cached.name, "alex");
+        // The services answer: their profile, cached, not the offline one.
+        cache.resolve_offline_users = true;
+        let profile = super::NameAndId {
+            id: 0x069a79f444e94726a5befca90e38aaf5,
+            name: "Steve".to_owned(),
+        };
+        let found = super::legacy_mob_owner_uuid_with(&mut cache, "Steve", |lower| {
+            assert_eq!(lower, "steve");
+            Some(profile.clone())
+        })
+        .expect("an answered name resolves offline too");
+        assert_eq!(found.id, profile.id);
+        assert_eq!(cache.find_by_name("steve").unwrap().id, profile.id);
+        // Online mode, nobody answers: nobody, and nothing cached.
+        cache.resolve_offline_users = false;
+        assert!(
+            super::legacy_mob_owner_uuid_with(&mut cache, "NobodyHere", |_| None).is_none()
+        );
+        assert!(cache.find_by_name("nobodyhere").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `[antidupe]` enabled but unable to run stops the start with the reason, where it used to
     /// log one line and run without anti-dupe; off stays off, and on says its mode and tracking.
     #[test]
@@ -4165,21 +4337,47 @@ mod tests {
     }
     #[test]
     fn entities_section_is_off_by_default_and_keeps_the_other_settings_keys() {
-        use super::parse_entities;
-        assert_eq!(parse_entities(""), Ok((false, 100)));
+        use super::{EntitySettings, parse_entities};
+        assert_eq!(parse_entities(""), Ok(EntitySettings::default()));
         assert_eq!(
             parse_entities(
                 "[entities]\nvillager_lobotomize = true\nvillager_lobotomize_check_interval = 40\n"
             ),
-            Ok((true, 40))
+            Ok(EntitySettings {
+                villager_lobotomize: true,
+                villager_lobotomize_check_interval: 40,
+                ..EntitySettings::default()
+            })
         );
         assert_eq!(
             parse_entities(
                 "[entities]\ndab = true\nmax_collisions = 8\nvillager_lobotomize = true\n"
             ),
-            Ok((true, 100))
+            Ok(EntitySettings {
+                villager_lobotomize: true,
+                ..EntitySettings::default()
+            })
         );
-        assert!(parse_entities("[entities]\nvillager_lobotomize_check_interval = 0\n").is_err());
+        let tuned = parse_entities(
+            "[entities]\ndespawn_range_hard = 80\ndespawn_range_soft = 28\n\
+             [entities.spawn_limits]\nmonster = 35\nambient = 0\n",
+        )
+        .unwrap();
+        assert_eq!(tuned.despawn_range_hard, Some(80));
+        assert_eq!(tuned.despawn_range_soft, Some(28));
+        assert_eq!(tuned.spawn_limits.monster, Some(35));
+        assert_eq!(tuned.spawn_limits.ambient, Some(0));
+        assert_eq!(tuned.spawn_limits.creature, None);
+
+        for bad in [
+            "[entities]\nvillager_lobotomize_check_interval = 0\n",
+            "[entities.spawn_limits]\nunknown_category = 5\n",
+            "[entities.spawn_limits]\nmonster = 10001\n",
+            "[entities]\ndespawn_range_hard = 80\ndespawn_range_soft = 80\n",
+            "[entities]\ndespawn_range_hard = 0\n",
+        ] {
+            assert!(parse_entities(bad).is_err(), "expected error for:\n{bad}");
+        }
     }
 
     #[test]
