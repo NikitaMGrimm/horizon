@@ -79,13 +79,13 @@ use mod_api::{
     CauldronInteractions, ClientAudioOptions, ClientChatOptions, ClientGraphicsOptions,
     ClientGuiOptions, ClientInputOptions, ClientMiningPrediction, ClientModifiers,
     ClientReloadListeners, ColorResolvers, CommandInvocation, EnchantmentDamageEffects,
-    EnchantmentInfo, EntityLayers, EntityRef, EntityRenderers, GameRuleActor, HandRender,
-    InsideEffects, InteractionAttempt, InteractionKey, ItemEntityRef, JsonAnimationType,
-    LayerDefinition, LifecycleContext, LivingRef, LoadConditions, NoteBlockChange,
-    ParticleProviders, PathComputationType, Placement, PlayerRef, PoiTypeExtensions,
-    RecipeBookCategory, ScreenId, ScreenOpening, ScreenshotImage, ServerReloadListeners,
-    ServerTickPhase, SpecialModelRenderers, TicketController, ToolUse, VillagerProfessions,
-    WorldPhase,
+    EnchantmentInfo, EntityLayers, EntityRef, EntityRenderStateModifiers, EntityRenderers,
+    GameRuleActor, HandRender, InsideEffects, InteractionAttempt, InteractionKey, ItemEntityRef,
+    JsonAnimationType, LayerDefinition, LifecycleContext, LivingRef, LoadConditions,
+    NoteBlockChange, ParticleProviders, PathComputationType, Placement, PlayerRef,
+    PoiTypeExtensions, RecipeBookCategory, ScreenId, ScreenOpening, ScreenshotImage,
+    ServerReloadListeners, ServerTickPhase, SpecialModelRenderers, TicketController, ToolUse,
+    VillagerProfessions, WorldPhase,
 };
 use mod_api::{
     ActiveEffect, AttachmentStore, BlockClick, BlockUpdateFlags, BonemealSource, ChunkRef,
@@ -127,6 +127,7 @@ use {
 include!(concat!(env!("OUT_DIR"), "/native_hook_modules.rs"));
 pub(in crate::game) use add_attribute_tooltips::HookedAttributeTooltips;
 pub(in crate::game) use bounce_restitution::install_block_contact_hooks;
+pub(in crate::game) use client_gui_state::ToastHolds;
 pub(in crate::game) use fishing_medium::NativeFishingMedium;
 pub(in crate::game) use living_change_target::NativeHookHost;
 pub(in crate::game) use living_death::death_listened;

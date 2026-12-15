@@ -441,6 +441,41 @@ impl Game<'_> {
             stack, picked,
         ))
     }
+    /// Wear a detached stack through the game's own durability logic (`ItemStack.hurtAndBreak`).
+    pub(in crate::game) fn item_stack_hurt_and_break(
+        &mut self,
+        stack: &ItemStack,
+        level: mod_api::LevelRef,
+        amount: i32,
+        player: Option<mod_api::PlayerRef>,
+    ) -> Result<Option<ItemStack>, mod_api::StackWriteError> {
+        if !self.level_in_place(level) {
+            return Err(mod_api::StackWriteError::Unavailable);
+        }
+        let Some(player) = player else {
+            let (updated, _) =
+                self.damage_stack_worn(stack, amount, super::durability::Wearer::Nobody);
+            return Ok(updated);
+        };
+        let conn = match self.player_handle_read(player) {
+            Some(super::native_server::PlayerRead::Acting { .. }) => None,
+            Some(super::native_server::PlayerRead::Guest(guest))
+                if guest.dimension == self.dim.id() =>
+            {
+                Some(guest.conn)
+            }
+            _ => return Err(mod_api::StackWriteError::Unavailable),
+        };
+        let (updated, _) = match conn {
+            None => self.damage_stack_worn(stack, amount, super::durability::Wearer::Player),
+            Some(conn) => self
+                .as_guest(conn, |game| {
+                    game.damage_stack_worn(stack, amount, super::durability::Wearer::Player)
+                })
+                .ok_or(mod_api::StackWriteError::Unavailable)?,
+        };
+        Ok(updated)
+    }
     /// Whether an enchantment on `stack` has effect component `effect`, by the world's
     /// enchantment definitions (`EnchantmentHelper.has`), behind
     /// `ItemResource::has_enchantment_effect`, through the opaque backend. API
@@ -449,6 +484,22 @@ impl Game<'_> {
         world_stations!(self)
             .enchantments
             .has_component(stack, effect)
+    }
+    /// `EnchantmentHelper.modifyDurabilityToRepairFromXp`, behind
+    /// `ItemResource::durability_to_repair_from_xp`, through the opaque backend. API
+    /// @API:item_components@.
+    pub(super) fn item_durability_to_repair_from_xp(
+        &mut self,
+        stack: &ItemStack,
+        points: u32,
+    ) -> u32 {
+        super::enchant_effects::repair_from_xp(
+            &world_stations!(self).enchantments,
+            Some(world_items!(self)),
+            stack,
+            points,
+            &mut self.world.random,
+        )
     }
 }
 
@@ -621,6 +672,29 @@ mod enchantment_conflict_tests {
             assert!(!game.enchantments_compatible("minecraft:sharpness", "minecraft:sharpness"));
             assert!(game.enchantments_compatible("minecraft:sharpness", "minecraft:unbreaking"));
             assert!(game.enchantments_compatible("minecraft:sharpness", "mod:unknown"));
+        });
+    }
+
+    /// `EnchantmentHelper.modifyDurabilityToRepairFromXp`: runs the stack's `repair_with_xp`
+    /// effects over the experience points, returning points unchanged when no effect applies.
+    #[test]
+    #[ignore = "daily"]
+    fn durability_to_repair_from_xp_runs_the_stacks_repair_with_xp_effects() {
+        with_game(|game| {
+            let mut expected_random = game.world.random.clone();
+
+            let mut mending = ItemStack::new("minecraft:diamond_pickaxe", 1);
+            mending.enchant("minecraft:mending", 1);
+            let mending = ItemResource::of(&test_snapshot(&mending));
+            assert_eq!(mending.durability_to_repair_from_xp(game, 7), 14);
+            assert_eq!(mending.durability_to_repair_from_xp(game, 0), 0);
+
+            let mut unbreaking = ItemStack::new("minecraft:diamond_pickaxe", 1);
+            unbreaking.enchant("minecraft:unbreaking", 3);
+            let unbreaking = ItemResource::of(&test_snapshot(&unbreaking));
+            assert_eq!(unbreaking.durability_to_repair_from_xp(game, 7), 7);
+
+            assert_eq!(game.world.random.next_long(), expected_random.next_long());
         });
     }
 }

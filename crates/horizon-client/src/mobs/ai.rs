@@ -1276,6 +1276,7 @@ fn ai_and_finish_tick(
         } else {
             m.apply_effects_from_blocks(w, events);
         }
+        walk_and_freeze(m, w, level, events);
         push_entities(m, w, level, events);
         ageable_step(m, w, level, events);
         animal_step(m, events);
@@ -1352,10 +1353,6 @@ pub fn finish_tick(
 ) -> bool {
     count_fall_fly_ticks(m);
     super::finalize::refresh_dirty_attributes(m); // LivingEntity.tick: refreshDirtyAttributes
-    effects_from_blocks(m, w, level, events);
-    if m.alive() {
-        freeze_tick(m, w, level);
-    }
     extinguish_if_wet(m, w, was_on_fire, events);
     m.reset_unlit_fire();
     if m.species() == Species::SulfurCube && m.alive() {
@@ -1706,7 +1703,12 @@ pub(crate) fn effects_from_blocks(
         }
     }
     let _ = crate::block_contact::sweep_movements(&mut inside, &movements, visited, &mut effects);
-    let MobInside { m, level, .. } = inside;
+    let MobInside {
+        m,
+        w,
+        level,
+        events,
+    } = inside;
     // `applyAndClear` for the part's queued writes, in the collector's order,
     // in this mob's tick, until it dies.
     for planned in effects.take_planned() {
@@ -1714,15 +1716,35 @@ pub(crate) fn effects_from_blocks(
             break;
         }
         if let mod_api::PlannedInside::Write(write) = planned {
-            apply_entity_write(m, level, write);
+            apply_entity_write(m, w, level, events, write);
         }
+    }
+}
+
+/// `LivingEntity.aiStep`'s block walk (`applyEffectsFromBlocks`) and freezing,
+/// in vanilla order before `pushEntities` (cramming) and the water hurt.
+fn walk_and_freeze(
+    m: &mut Mob,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+) {
+    effects_from_blocks(m, w, level, events);
+    if m.alive() {
+        freeze_tick(m, w, level, events);
     }
 }
 
 /// A typed entity write an `entity_inside` part queued for a mob, applied in
 /// its own tick. `Hurt` uses the generic damage kind: the block's own hurts
 /// keep their named kinds in the walk's arms above.
-fn apply_entity_write(m: &mut Mob, level: &mut DamageLevel<'_>, write: mod_api::EntityWrite) {
+fn apply_entity_write(
+    m: &mut Mob,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+    write: mod_api::EntityWrite,
+) {
     let triple = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
     match write {
         mod_api::EntityWrite::Push(v) => {
@@ -1735,6 +1757,7 @@ fn apply_entity_write(m: &mut Mob, level: &mut DamageLevel<'_>, write: mod_api::
         }
         mod_api::EntityWrite::Hurt { amount, .. } => {
             m.damage(level, amount, Damage::of(DamageKind::Generic));
+            hurt_teleports(m, w, events);
         }
         mod_api::EntityWrite::ResetFallDistance => m.fall_distance = 0.0,
         mod_api::EntityWrite::SetFireTicks(ticks) => m.fire_ticks = ticks,
@@ -1755,7 +1778,9 @@ fn apply_entity_write(m: &mut Mob, level: &mut DamageLevel<'_>, write: mod_api::
                     amplifier: i32::from(amplifier),
                     registry_index: None,
                     show_icon: true,
+                    pass_slot: None,
                 });
+                m.bump_effects_revision();
             }
         }
     }
@@ -1853,9 +1878,11 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
             effects.absorb_step(staged);
             crate::block_contact::inside_written(state, at, writes);
         }
-        // PowderSnowBlock.entityInside: a burning mob destroys the
-        // block (`canEntityGrief` for the mob), then EXTINGUISH puts it out.
+        // PowderSnowBlock.entityInside: sets `isInPowderSnow` (FREEZE), and a
+        // burning mob destroys the block (`canEntityGrief` for the mob), then
+        // EXTINGUISH puts it out.
         if self.w.block_name(x, y, z) == "minecraft:powder_snow" {
+            self.m.in_powder_snow = true;
             if self.m.is_on_fire() && self.w.can_grief(self.m.id) {
                 self.events.push(MobEvent::BreakBlock {
                     pos: p,
@@ -1870,6 +1897,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
             "minecraft:cactus" => {
                 self.m
                     .damage(self.level, 1.0, Damage::of(DamageKind::Cactus));
+                hurt_teleports(self.m, self.w, self.events);
             }
             // CampfireBlock.entityInside: a lit campfire hurts a
             // living entity by its fire damage (1, soul 2).
@@ -1883,6 +1911,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 };
                 self.m
                     .damage(self.level, damage, Damage::of(DamageKind::Campfire));
+                hurt_teleports(self.m, self.w, self.events);
             }
             // LavaCauldronBlock.entityInside: CLEAR_FREEZE, LAVA_IGNITE
             // (Entity.lavaIgnite, 15 s) and then Entity.lavaHurt (lava, 4)
@@ -1936,6 +1965,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 {
                     self.m
                         .damage(self.level, 1.0, Damage::of(DamageKind::SweetBerryBush));
+                    hurt_teleports(self.m, self.w, self.events);
                 }
             }
             // PowderSnowBlock.entityInside: a living entity is stuck
@@ -2290,6 +2320,8 @@ fn base_tick(
             let _ = (m.random.next_double(), m.random.next_double());
         }
     }
+    m.was_in_powder_snow = m.in_powder_snow;
+    m.in_powder_snow = false;
     m.was_eye_in_water = m.fluids.eye_in_water;
     m.update_fluids(w, events);
     if m.species() == Species::Drowned {
@@ -2455,10 +2487,10 @@ fn base_tick(
     super::leash::tick(m, w, events);
     was_on_fire
 }
-/// Freezing runs after movement and block effects.
-fn freeze_tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>) {
-    let in_snow = in_powder_snow(m, w);
-    m.in_powder_snow = in_snow;
+/// Freezing runs after movement and block effects, reading the `in_powder_snow`
+/// flag set by the block walk.
+fn freeze_tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut Vec<MobEvent>) {
+    let in_snow = m.in_powder_snow;
     if !in_snow && m.ticks_frozen == 0 {
         return;
     }
@@ -2471,6 +2503,7 @@ fn freeze_tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>) {
     }
     if m.age.is_multiple_of(40) && m.is_fully_frozen() && can_freeze {
         m.damage(level, 1.0, Damage::of(DamageKind::Freeze));
+        hurt_teleports(m, w, events);
     }
 }
 /// Whether the mob's box (shrunk by `1.0E-5`) touches a lava block: the
@@ -2828,8 +2861,10 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
         // A fall's hurt (checkFallDamage) teleports at once.
         hurt_teleports(m, w, events);
     }
-    // LivingEntity.aiStep: applyEffectsFromBlocks follows travel.
+    // LivingEntity.aiStep: applyEffectsFromBlocks and freezing follow travel,
+    // before pushEntities (cramming) and the water hurt.
     m.apply_effects_from_blocks(w, events);
+    walk_and_freeze(m, w, level, events);
     push_entities(m, w, level, events);
     hurt_by_water(m, w, level, events);
     // Spider.tick: climbing while pressed against a wall.
@@ -2959,6 +2994,7 @@ pub(super) fn push_entities(
         && targets.iter().filter(|t| !t.2).count() as i64 > i64::from(limit) - 1
     {
         m.damage(level, 6.0, Damage::of(DamageKind::Cramming));
+        hurt_teleports(m, w, events);
     }
     // The server's collision cap, after the cramming check above, which counts every entity.
     let mut cap = Cap::new(m, w);
@@ -3050,7 +3086,7 @@ fn sun_burn_tick(m: &mut Mob, w: &MobWorld) -> bool {
         m.position.z.floor_i32(),
     );
     let br = w.brightness(x, y, z);
-    let wet = m.fluids.in_water || in_rain(m, w) || in_powder_snow(m, w) || m.in_powder_snow;
+    let wet = m.fluids.in_water || in_rain(m, w) || in_powder_snow(m, w) || m.was_in_powder_snow;
     br > 0.5 && m.random.next_float() * 30.0 < (br - 0.4) * 2.0 && !wet && w.can_see_sky(x, y, z)
 }
 // Keep the actual selectors (including partially updated goal state) attached to
@@ -3534,6 +3570,9 @@ pub fn requires_custom_persistence(m: &Mob) -> bool {
 /// Mob.checkDespawn, before the tick (players are the only despawn
 /// reference). Returns false when the mob is discarded.
 fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
+    check_despawn_at(m, w.difficulty.effective, w.nearest_player)
+}
+fn check_despawn_at(m: &mut Mob, difficulty: f32, nearest_player: Option<Vec3>) -> bool {
     // A mannequin is a LivingEntity, which never despawns.
     if m.species() == Species::Mannequin {
         return true;
@@ -3546,10 +3585,10 @@ fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
         _ => {}
     }
     // Mob.checkDespawn discards disallowed types even when persistent or NoAI.
-    if w.difficulty.effective == 0.0 && !super::spawn_rules::allowed_in_peaceful(m.species()) {
+    if difficulty == 0.0 && !super::spawn_rules::allowed_in_peaceful(m.species()) {
         return false;
     }
-    let Some(p) = w.nearest_player else {
+    let Some(p) = nearest_player else {
         return true;
     };
     let d = m.distance_sqr(p);
@@ -3563,24 +3602,23 @@ fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
         || super::raider::keeps_alive(m, d)
         || super::zombie_villager::keeps_alive(m)
         || super::riders::keeps_alive(m));
-    // MobCategory.getDespawnDistance / getNoDespawnDistance
-    let despawn = if m.kind.category == "water_ambient" {
-        64.0
-    } else {
-        128.0
-    };
+    // MobCategory.getDespawnDistance / getNoDespawnDistance (with optional server.toml [entities] overrides)
+    let water_ambient = m.kind.category == "water_ambient";
+    let despawn = f64::from(super::spawn_tuning::despawn_hard_distance(water_ambient));
     if !persistent && d > despawn * despawn && removable {
         return false;
     }
+    let soft = f64::from(super::spawn_tuning::despawn_soft_distance(water_ambient));
+    let soft_sqr = soft * soft;
     if !persistent
         && m.ai.no_action_time > 600
         && m.random.next_int_bound(800).unwrap_or(1) == 0
-        && d > 32.0 * 32.0
+        && d > soft_sqr
         && removable
     {
         return false;
     }
-    if d < 32.0 * 32.0 {
+    if d < soft_sqr {
         m.ai.no_action_time = 0;
     }
     true
@@ -4242,8 +4280,14 @@ pub(crate) fn tick_effects(
     // still in place: the damage a Poison or Wither tick deals reads the
     // list it finds (Resistance softens the hit, Infested spawns silverfish,
     // a totem adds its effects to it). An effect a tick appends ticks from
-    // the next tick on.
+    // the next tick on, and any structural edit during a tick callback stops
+    // the rest of the pass after the current entry counts down (matching
+    // Java's ConcurrentModificationException catch).
     let first = m.extra.effects.len();
+    for (slot, entry) in m.extra.effects.iter_mut().enumerate() {
+        entry.pass_slot = Some(slot);
+    }
+    let mut revision = m.effects_revision;
     let old_max_absorption = super::armor::max_absorption(m);
     let old_boost_amp = m
         .extra
@@ -4251,22 +4295,28 @@ pub(crate) fn tick_effects(
         .iter()
         .find(|e| e.id == "minecraft:health_boost")
         .map(|e| e.amplifier);
-    let mut i = 0;
-    while i < m.extra.effects.len() && i < first {
-        let (effect, amp) = (m.extra.effects[i].id, m.extra.effects[i].amplifier);
+    for slot in 0..first {
+        let Some(pos) = m
+            .extra
+            .effects
+            .iter()
+            .position(|e| e.pass_slot == Some(slot))
+        else {
+            continue;
+        };
+        let (effect, amp) = (m.extra.effects[pos].id, m.extra.effects[pos].amplifier);
         // MobEffectInstance.tickServer: an infinite (-1) effect times its
         // ticks by the mob's tickCount and never counts down.
-        let infinite = m.extra.effects[i].duration == -1;
+        let infinite = m.extra.effects[pos].duration == -1;
         // MobEffectInstance.tickServer: hasRemainingDuration is false at 0, so the
         // instance ticks nothing; LivingEntity.tickEffects drops it below.
-        if !infinite && m.extra.effects[i].duration == 0 {
-            i += 1;
+        if !infinite && m.extra.effects[pos].duration == 0 {
             continue;
         }
         let count = if infinite {
             m.age as i32
         } else {
-            m.extra.effects[i].duration
+            m.extra.effects[pos].duration
         };
         let interval = |base: i32| base.wrapping_shr(amp as u32).max(1);
         // A refused mod effect is left at 0 ticks for the retain below.
@@ -4311,12 +4361,11 @@ pub(crate) fn tick_effects(
             }
             id if horizon_client_core::potions::is_mod_effect(id) => {
                 // tickServer: one with no ticks left goes unasked.
-                if !infinite && m.extra.effects[i].duration <= 0 {
-                    i += 1;
+                if !infinite && m.extra.effects[pos].duration <= 0 {
                     continue;
                 }
                 if let Some(mods) = mods
-                    && let Some(index) = m.extra.effects[i].registry_index
+                    && let Some(index) = m.extra.effects[pos].registry_index
                 {
                     // Removed before it counts down.
                     expired = !mods.tick_mod_effect(level, index, m, count, amp);
@@ -4325,26 +4374,37 @@ pub(crate) fn tick_effects(
             }
             _ => {}
         }
-        if m.extra.effects.get(i).is_some_and(|e| e.id == effect) {
+        let structural_edit = m.effects_revision != revision;
+        if let Some(pos) = m
+            .extra
+            .effects
+            .iter()
+            .position(|e| e.pass_slot == Some(slot))
+        {
             if !expired {
                 if let Some(hidden) = m.extra.effect_chains.iter_mut().find(|e| e.id == effect) {
                     hidden.tick_down();
                 }
-                if !infinite {
-                    m.extra.effects[i].duration -= 1;
+                if m.extra.effects[pos].duration != -1 {
+                    m.extra.effects[pos].duration -= 1;
                 }
             } else {
-                m.extra.effects[i].duration = 0;
+                m.extra.effects[pos].duration = 0;
             }
             if !expired
-                && m.extra.effects[i].duration == 0
+                && m.extra.effects[pos].duration == 0
                 && let Some(chain) = m.extra.effect_chains.iter().position(|e| e.id == effect)
             {
                 let mut hidden = m.extra.effect_chains.remove(chain);
                 if effect == "minecraft:absorption" {
                     m.absorption = m.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
                 }
-                m.extra.effects[i] = super::StoredEffect::from_instance(effect, &hidden);
+                m.extra.effects[pos] = super::StoredEffect::from_instance(effect, &hidden);
+                m.extra.effects[pos].pass_slot = Some(slot);
+                m.bump_effects_revision();
+                if !structural_edit {
+                    revision = m.effects_revision;
+                }
                 if effect == "minecraft:health_boost" {
                     super::finalize::health_boost_changed(m);
                 }
@@ -4361,16 +4421,18 @@ pub(crate) fn tick_effects(
                 }
                 m.effects_dirty = true;
             }
+            // LivingEntity.tickEffects refreshes a surviving effect every 600 ticks.
+            let current = &m.extra.effects[pos];
+            if current.duration > 0 && current.duration % 600 == 0 {
+                m.effects_dirty = true;
+            }
         }
-        // LivingEntity.tickEffects refreshes a surviving effect every 600 ticks.
-        if m.extra
-            .effects
-            .get(i)
-            .is_some_and(|e| e.id == effect && e.duration > 0 && e.duration % 600 == 0)
-        {
-            m.effects_dirty = true;
+        if structural_edit {
+            break;
         }
-        i += 1;
+    }
+    for entry in &mut m.extra.effects {
+        entry.pass_slot = None;
     }
     let mob_id = m.id;
     m.retain_effects(|e| {
@@ -4534,6 +4596,104 @@ mod despawn_tests {
             }
             // A name is not persistence for anything else.
             assert!(!checked("minecraft:zombie", Some("Bubbles")));
+        });
+    }
+
+    #[test]
+    fn custom_despawn_ranges_shrink_hard_and_soft_checks_while_keeping_exempt_mobs() {
+        use crate::mobs::spawn_tuning::with_despawn_ranges;
+        use std::sync::Arc;
+
+        let mob_of = |id: &str, species: Species, category: &str, animal: bool| {
+            let mut kind = crate::mobs::sensor_scan_tests::kind();
+            let def = Arc::make_mut(&mut kind);
+            def.id = id.into();
+            def.species = species;
+            def.category = category.into();
+            def.flags.animal = animal;
+            Mob::new(1, kind, Vec3::new(0.0, 64.0, 0.0), 0.0)
+        };
+        let player_at = |dist: f64| Some(Vec3::new(dist, 64.0, 0.0));
+
+        // Unpersisted zombie at 85 blocks stays under vanilla (128), despawns immediately under hard = 80.
+        let mut zombie = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+        assert!(check_despawn_at(&mut zombie, 2.0, player_at(85.0)));
+        with_despawn_ranges(Some(28), Some(80), || {
+            let mut z_far = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            assert!(
+                !check_despawn_at(&mut z_far, 2.0, player_at(85.0)),
+                "85 blocks > hard 80 despawns immediately"
+            );
+            let mut z_edge = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            assert!(
+                check_despawn_at(&mut z_edge, 2.0, player_at(80.0)),
+                "exact hard boundary stays (strict >)"
+            );
+
+            // Persistent, leashed, riding, boss, and named aquatic mobs still never despawn.
+            let mut persistent = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            persistent.persistent = true;
+            assert!(check_despawn_at(&mut persistent, 2.0, player_at(85.0)));
+
+            let mut leashed = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            leashed.extra.leash = Some(crate::mobs::leash::Holder::Knot([0, 64, 0]));
+            assert!(check_despawn_at(&mut leashed, 2.0, player_at(85.0)));
+
+            let mut riding = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            riding.extra.mount = Some(99);
+            assert!(check_despawn_at(&mut riding, 2.0, player_at(85.0)));
+
+            let mut wither = mob_of("minecraft:wither", Species::Wither, "monster", false);
+            assert!(check_despawn_at(&mut wither, 2.0, player_at(85.0)));
+
+            let mut named_cod = mob_of("minecraft:cod", Species::Cod, "water_ambient", false);
+            named_cod.custom_name = Some("Bubbles".into());
+            assert!(check_despawn_at(&mut named_cod, 2.0, player_at(85.0)));
+
+            // Unnamed water_ambient keeps vanilla's 64-block hard cap when hard = 80 (never expanded).
+            let mut cod = mob_of("minecraft:cod", Species::Cod, "water_ambient", false);
+            assert!(!check_despawn_at(&mut cod, 2.0, player_at(70.0)));
+        });
+
+        // Setting hard < 64 shrinks water_ambient too.
+        with_despawn_ranges(Some(20), Some(48), || {
+            let mut cod = mob_of("minecraft:cod", Species::Cod, "water_ambient", false);
+            assert!(!check_despawn_at(&mut cod, 2.0, player_at(50.0)));
+        });
+
+        // Soft range: at 30 blocks with no_action_time > 600, vanilla (32) resets no_action_time to 0,
+        // while soft = 28 leaves no_action_time > 600 and rolls the random despawn check.
+        let mut vanilla_soft = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+        vanilla_soft.ai.no_action_time = 601;
+        assert!(check_despawn_at(&mut vanilla_soft, 2.0, player_at(30.0)));
+        assert_eq!(vanilla_soft.ai.no_action_time, 0);
+
+        with_despawn_ranges(Some(28), Some(80), || {
+            let mut inside_soft = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            inside_soft.ai.no_action_time = 601;
+            assert!(check_despawn_at(&mut inside_soft, 2.0, player_at(25.0)));
+            assert_eq!(inside_soft.ai.no_action_time, 0);
+
+            let mut between = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            between.ai.no_action_time = 601;
+            let mut despawned = false;
+            for _ in 0..8000 {
+                if !check_despawn_at(&mut between, 2.0, player_at(30.0)) {
+                    despawned = true;
+                    break;
+                }
+                assert_eq!(between.ai.no_action_time, 601);
+            }
+            assert!(despawned, "idle mob beyond soft=28 eventually despawns");
+        });
+
+        // Soft range may also be widened above vanilla's 32 while staying below hard: at 36 blocks,
+        // soft = 40 resets no_action_time instead of rolling random despawn.
+        with_despawn_ranges(Some(40), None, || {
+            let mut widened = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            widened.ai.no_action_time = 601;
+            assert!(check_despawn_at(&mut widened, 2.0, player_at(36.0)));
+            assert_eq!(widened.ai.no_action_time, 0);
         });
     }
 }
@@ -6931,13 +7091,13 @@ mod burn_and_rose_tests {
                 assert!(!burns(&mut m), "in the powder snow at (0, 64, 0)");
                 // The same mob out of it, in plain daylight: the same draws burn it.
                 m.position = Vec3::new(3.5, 64.0, 3.5);
-                assert!(!m.in_powder_snow);
+                assert!(!m.was_in_powder_snow);
                 assert!(burns(&mut m), "in plain daylight");
                 // Having been in the powder snow last tick (`wasInPowderSnow`).
-                m.in_powder_snow = true;
+                m.was_in_powder_snow = true;
                 assert!(!burns(&mut m), "was in the powder snow");
                 // It waits that one tick before the sun reaches it.
-                m.in_powder_snow = false;
+                m.was_in_powder_snow = false;
                 assert!(burns(&mut m), "the tick after it stepped out");
             },
         );
@@ -8614,7 +8774,12 @@ mod freeze_tests {
                     // The freeze damage falls on a tick that is a multiple of 40.
                     m.age = 40;
                     let start = m.health;
-                    freeze_tick(&mut m, w, &mut crate::health::TestLevel::new(0).level());
+                    walk_and_freeze(
+                        &mut m,
+                        w,
+                        &mut crate::health::TestLevel::new(0).level(),
+                        &mut Vec::new(),
+                    );
                     (m.ticks_frozen, start - m.health)
                 };
                 let frozen = |id: &str, ticks_frozen: i32| frozen_with(id, ticks_frozen, None);
@@ -9331,3 +9496,6 @@ mod no_ai_block_effect_tests {
         assert_eq!(bubbles, 0, "no bubbles");
     }
 }
+
+#[cfg(test)]
+mod damage_order_tests;

@@ -208,6 +208,13 @@ pub trait LivingBackend {
     #[access(WorldOnly)]
     fn living_is_tamed(&self, living: LivingRef) -> Option<bool>;
     /// Side: server.
+    /// `TamableAnimal.isInSittingPose`: whether a tamable animal (wolf, cat,
+    /// parrot, nautilus, zombie nautilus) is in its synced sitting pose.
+    /// None for horses, camels, other kinds that are not tamable animals,
+    /// players, armor stands, the dragon, or a stale handle.
+    #[access(WorldOnly)]
+    fn living_is_in_sitting_pose(&self, living: LivingRef) -> Option<bool>;
+    /// Side: server.
     /// The owner's UUID (`OwnableEntity.getOwnerReference`): None for a wild
     /// mob, a kind that can't be tamed, or a stale handle. API @API:living_refs@.
     #[access(WorldOnly)]
@@ -296,6 +303,15 @@ pub trait LivingBackend {
     /// is stale.
     #[access(WorldOnly)]
     fn living_bed_orientation(&self, living: LivingRef) -> Option<Direction>;
+    /// Side: server.
+    /// The player this living entity is, as a [`PlayerRef`] (carrying its UUID),
+    /// or `None` when the entity is not an online player, is a fake player,
+    /// the handle is stale, or on a client. Resolves through the same server
+    /// player lookup as `host.player(uuid)`, and works under a read-only
+    /// [`Host`], so listeners such as `living_visibility` can identify the
+    /// player behind a living entity without a writable host.
+    #[access(WorldOnly)]
+    fn living_player(&self, living: LivingRef) -> Option<PlayerRef>;
 }
 /// The handles' client reads of the `living` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -452,6 +468,14 @@ pub trait LivingBackendMut {
     /// the dragon or a stale handle.
     #[access(WorldOnly)]
     fn living_set_tamed(&mut self, living: LivingRef, tamed: bool) -> bool;
+    /// Side: server.
+    /// `TamableAnimal.setInSittingPose`: sets the synced sitting-pose flag of
+    /// a tamable animal (wolf, cat, parrot, nautilus, zombie nautilus) and
+    /// marks it for sync, leaving the saved `isOrderedToSit` order untouched.
+    /// False for horses, camels, other kinds that are not tamable animals,
+    /// players, armor stands, the dragon, or a stale handle.
+    #[access(WorldOnly)]
+    fn living_set_in_sitting_pose(&mut self, living: LivingRef, sitting: bool) -> bool;
     /// Side: server.
     /// Sets the entity's health (`LivingEntity.setHealth`; Paper's
     /// `Damageable#setHealth`), cut to its maximum health. No heal or damage
