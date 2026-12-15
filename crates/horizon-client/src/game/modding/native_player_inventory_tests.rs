@@ -332,17 +332,27 @@ fn an_update_in_place_is_silent_and_another_item_is_an_equip() {
                     r#"{{id:"minecraft:iron_boots",count:1,components:{{"minecraft:custom_data":{{energy:{energy}}}}}}}"#
                 ),
             );
-            assert_eq!(player.update_inventory_slot(game, 36, charged.clone()), Ok(()));
+            assert_eq!(
+                player.update_inventory_slot(game, 36, charged.clone()),
+                Ok(())
+            );
             assert_eq!(player.inventory_slots(game), Some(vec![(36, charged)]));
         }
         // iron boots: 2 armour points (`ArmorMaterials.IRON`, boots)
         assert_eq!(armor(game), Some(2.0));
-        assert!(game.audio.capture.as_ref().unwrap().is_empty(), "no equip sound in place");
+        assert!(
+            game.audio.capture.as_ref().unwrap().is_empty(),
+            "no equip sound in place"
+        );
         let diamond = stack(game, r#"{id:"minecraft:diamond_boots",count:1}"#);
         assert_eq!(player.update_inventory_slot(game, 36, diamond), Ok(()));
         // diamond boots: 3 armour points
         assert_eq!(armor(game), Some(3.0));
-        assert_eq!(game.audio.capture.as_ref().unwrap().len(), 1, "another item is an equip");
+        assert_eq!(
+            game.audio.capture.as_ref().unwrap().len(),
+            1,
+            "another item is an equip"
+        );
         // The offhand (slot 40): the new stack's own armour modifier holds once updated in place.
         let shard = |game: &super::Game<'_>, amount: u32| {
             stack(
@@ -356,5 +366,111 @@ fn an_update_in_place_is_silent_and_another_item_is_an_equip() {
         assert_eq!(player.set_inventory_slot(game, 40, Some(one)), Ok(()));
         assert_eq!(player.update_inventory_slot(game, 40, four), Ok(()));
         assert_eq!(armor(game), Some(7.0));
+    });
+}
+
+/// A stack goes out of one inventory (`server_take_inventory_stack`) and into another (`server_give_inventory_stack`)
+/// with the caller between them, as a move whose halves run in two regions does. Each half refuses on its own,
+/// writing nothing; a player another region holds is `Elsewhere` for every read and write, never their old file.
+#[test]
+#[ignore = "daily"]
+fn a_stack_is_taken_from_one_player_and_given_to_another_and_a_far_player_is_elsewhere() {
+    use mod_api::{
+        PlayerInventoryError as Error,
+        PlayerInventoryKind::{Ender, Player},
+    };
+    fn host<'a>(game: &'a mut super::Game<'_>) -> &'a mut dyn mod_api::ServerHost {
+        game
+    }
+    with_guests(|game| {
+        let diamonds = stack(game, r#"{id:"minecraft:diamond",count:5}"#);
+        let [a, b] = [12u32, 13].map(u128::from);
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(13, |g| {
+                g.ender_items = vec![Some(horizon_client::items::ItemStack::new(
+                    "minecraft:diamond",
+                    5,
+                ))]
+            })
+            .unwrap();
+        // Taken from the ender chest, held by the caller, given to the other player's main inventory.
+        assert_eq!(
+            host(game).server_take_inventory_stack(b, Ender, 1, &diamonds),
+            Err(Error::StackChanged)
+        );
+        let four = stack(game, r#"{id:"minecraft:diamond",count:4}"#);
+        assert_eq!(
+            host(game).server_take_inventory_stack(b, Ender, 0, &four),
+            Err(Error::StackChanged)
+        );
+        assert_eq!(
+            host(game).server_take_inventory_stack(b, Ender, 0, &diamonds),
+            Ok(())
+        );
+        assert_eq!(
+            host(game).server_take_inventory_stack(b, Ender, 0, &diamonds),
+            Err(Error::StackChanged),
+            "gone now"
+        );
+        assert_eq!(
+            host(game).server_give_inventory_stack(a, Player, &diamonds),
+            Ok(())
+        );
+        assert_eq!(
+            game.server_player_inventory(a, Player)
+                .unwrap()
+                .slots
+                .iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            [&diamonds]
+        );
+        assert_eq!(
+            game.server_player_inventory(b, Ender)
+                .unwrap()
+                .slots
+                .iter()
+                .flatten()
+                .count(),
+            0
+        );
+        // No room: nothing changes.
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(12, |g| {
+                for slot in g.inventory.iter_mut() {
+                    *slot = Some(horizon_client::items::ItemStack::new("minecraft:dirt", 64));
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            host(game).server_give_inventory_stack(a, Player, &diamonds),
+            Err(Error::NoRoom)
+        );
+        // Another region's player: the roster has them, this hub does not.
+        game.lan.as_mut().unwrap().hub.lend_guest(13);
+        assert_eq!(
+            game.server_player_inventory(b, Player),
+            Err(Error::Elsewhere)
+        );
+        assert_eq!(
+            host(game).server_take_inventory_stack(b, Player, 0, &diamonds),
+            Err(Error::Elsewhere)
+        );
+        assert_eq!(
+            host(game).server_give_inventory_stack(b, Ender, &diamonds),
+            Err(Error::Elsewhere)
+        );
+        let request =
+            mod_api::PlayerInventoryMove::new((a, Player, 0), diamonds.clone(), (b, Player));
+        assert_eq!(
+            game.server_move_inventory_stack(&request),
+            Err(Error::Elsewhere)
+        );
     });
 }

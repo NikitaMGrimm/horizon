@@ -108,6 +108,9 @@ impl PlayerMotion {
             swimming: false,
             is_passenger: false,
             fire_ticks: -20,
+            silent: false,
+            glowing: false,
+            no_gravity: false,
             air: 300,
             respiration: 0,
             speed: 0.0,
@@ -134,6 +137,7 @@ impl PlayerMotion {
             ticks_frozen: 0,
             leather_boots: false,
             freeze_immune: false,
+            breathes_under_water: false,
             burn_from_stepping_immune: false,
             old_position: position,
             server_copy: false,
@@ -147,6 +151,8 @@ impl PlayerMotion {
             attack_log: Vec::new(),
             border: None,
             collision_exclusions: Default::default(),
+            collision_reads: None,
+            inside_quiet: None,
         })
     }
 }

@@ -47,6 +47,31 @@ impl Hub {
         changed
     }
 
+    /// Whether the entity `uuid`'s disguise changed and its clients have not been sent it again.
+    pub fn disguise_repair_pending(&self, uuid: u128) -> bool {
+        self.disguise_dirty.contains(&uuid)
+    }
+
+    /// Takes the pending disguise repairs for entities present in this pass, keeping the rest
+    /// pending: this pass is one dimension's, so a change queued for another dimension waits
+    /// until that dimension's pass processes it instead of being drained here.
+    pub(super) fn take_disguise_dirty_for(&mut self, entities: &[&EntityState]) -> Vec<u128> {
+        if self.disguise_dirty.is_empty() {
+            return Vec::new();
+        }
+        let present: crate::fast_hash::FxHashSet<u128> = entities.iter().map(|e| e.uuid).collect();
+        let mut due = Vec::new();
+        self.disguise_dirty.retain(|uuid| {
+            if present.contains(uuid) {
+                due.push(*uuid);
+                false
+            } else {
+                true
+            }
+        });
+        due
+    }
+
     /// The type a mod shows the entity `uuid` as.
     pub fn disguise_of(&self, uuid: u128) -> Option<&str> {
         self.disguises.get(&uuid).map(|k| &**k)

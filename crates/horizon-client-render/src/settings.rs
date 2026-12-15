@@ -88,11 +88,13 @@ pub fn sound_source(event: &str) -> usize {
         index("record")
     } else if matches!(
         e,
-        "item.honeycomb.wax_on" | "item.bone_meal.use" | "item.book.put"
+        "item.honeycomb.wax_on" | "item.bone_meal.use" | "item.book.put" | "item.book.page_turn"
     ) {
         // Vanilla plays these on SoundSource.BLOCKS at every call site:
         // HoneycombItem.java:83,88,104, CopperGolem.java:233,
         // DispenseItemBehavior.java:357, LevelEventHandler.java:285 and LecternBlock.java:137.
+        // The page turn is LevelEventHandler's 1043, a lectern's page; the book
+        // screen's own button names the UI source (`PageButton.playDownSound`).
         index("block")
     } else if e.starts_with("music.") {
         index("music")
@@ -257,6 +259,9 @@ pub struct Settings {
     /// The name of the Horizon shader pack the renderer has loaded, from its manifest (set by
     /// the game, not saved): `shader_packs` holds no titles until its page was opened.
     pub running_pack: Option<String>,
+    /// Whether the currently loaded resource packs override or filter leaf assets (set by the
+    /// game on pack load/reload, not saved). `None` falls back to `!horizon.vanilla_models(...)`.
+    pub packs_override_leaves: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -344,6 +349,7 @@ impl Default for Settings {
             shader_packs: Vec::new(),
             shader_options: None,
             running_pack: None,
+            packs_override_leaves: None,
         }
     }
 }
@@ -373,6 +379,14 @@ fn put_s(f: &mut OptionsFile, key: &str, v: &str) {
     }
 }
 impl Settings {
+    /// `PackSelectionModel.commit`: the High Contrast option is that pack
+    /// (vanilla has no separate switch), so this keeps the two from
+    /// disagreeing when the pack list is changed elsewhere.
+    pub fn set_resource_packs(&mut self, ids: Vec<String>) {
+        self.high_contrast = ids.iter().any(|id| id == "high_contrast");
+        self.resource_packs = ids;
+    }
+
     /// The saved preference; the active pack determines whether `Auto` enables Better Grass.
     pub fn better_grass_mode(&self) -> BetterGrassMode {
         self.better_grass
@@ -597,6 +611,7 @@ impl Settings {
             shader_packs: Vec::new(),
             shader_options: None,
             running_pack: None,
+            packs_override_leaves: None,
             auto_jump: f.bool("autoJump"),
             language: f.string("lang"),
             force_unicode: f.bool("forceUnicodeFont"),
@@ -791,7 +806,19 @@ impl Settings {
         next.keys.set("key.emote", self.keys.get("key.emote"));
         next.keys
             .set("key.fullbright", self.keys.get("key.fullbright"));
+        next.keys.sync_action_bindings();
         Ok(next)
+    }
+    /// `KeyMapping.setKey` on the live options: a `keybind` text component shows the key
+    /// from now on (`key_display::display_name`).
+    pub fn bind_key(&mut self, name: &str, key: &str) {
+        self.keys.set(name, key);
+        self.keys.sync_action_bindings();
+    }
+    /// The key bindings screen's Reset All: every mapping back to its default.
+    pub fn reset_bindings(&mut self) {
+        self.keys.reset_all();
+        self.keys.sync_action_bindings();
     }
     /// The `options.txt` text (Options.save).
     pub fn serialize(&self) -> String {
@@ -993,6 +1020,9 @@ pub enum Opt {
     Page(usize, usize),
     /// 3D skin layers: the player's outer layer as extruded slabs.
     SkinLayers3d,
+    /// Fix reversed hotbar scrolling with Shift held on macOS (MC-266429):
+    /// the value lives in `extras`, shown on Controls on macOS only.
+    MacosShiftHotbarScrollFix,
     MainHand,
     AllowServerListing,
     RealmsNotifications,
@@ -1070,7 +1100,7 @@ mod tests {
         assert_eq!(super::sound_source("minecraft:item.bottle.empty"), 4);
         assert_eq!(super::sound_source("item.bottle.empty"), 4);
         // Another `item.*` sound still follows the family rule.
-        assert_eq!(super::sound_source("minecraft:item.book.page_turn"), 7);
+        assert_eq!(super::sound_source("minecraft:item.trident.throw"), 7);
     }
 
     /// `Equippable.shearingSound` for a llama carpet is played by `Mob.playSound`
@@ -1082,7 +1112,7 @@ mod tests {
             6
         );
         assert_eq!(super::sound_source("item.llama_carpet.unequip"), 6);
-        assert_eq!(super::sound_source("minecraft:item.book.page_turn"), 7);
+        assert_eq!(super::sound_source("minecraft:item.trident.throw"), 7);
     }
 
     /// These item id events play on SoundSource.BLOCKS in pinned vanilla 26.3.
@@ -1092,6 +1122,7 @@ mod tests {
             "item.honeycomb.wax_on",
             "item.bone_meal.use",
             "item.book.put",
+            "item.book.page_turn",
         ] {
             assert_eq!(sound_source(event), 4, "{event}");
         }
@@ -1344,6 +1375,25 @@ mod tests {
                 assert_eq!(saved.gui_scale, requested);
             }
         }
+    }
+
+    /// The High Contrast option is the pack: the Resource Packs screen's commit
+    /// keeps the two in step in both directions, so Accessibility never reads
+    /// on while the pack's textures are not loaded (or the other way round).
+    #[test]
+    fn the_high_contrast_option_follows_the_pack_list() {
+        let mut s = Settings {
+            high_contrast: true,
+            resource_packs: vec!["vanilla".into(), "high_contrast".into()],
+            ..Settings::default()
+        };
+        s.set_resource_packs(vec!["vanilla".into()]);
+        assert!(!s.high_contrast);
+        assert_eq!(s.resource_packs, ["vanilla"]);
+        s.set_resource_packs(vec!["vanilla".into(), "high_contrast".into()]);
+        assert!(s.high_contrast);
+        let saved = Settings::parse(&s.serialize());
+        assert!(saved.high_contrast);
     }
 
     #[test]

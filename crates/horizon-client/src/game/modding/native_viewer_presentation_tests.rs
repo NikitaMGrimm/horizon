@@ -138,6 +138,11 @@ fn a_scores_text_is_sent_for_the_objective_in_the_slot() {
             game.player_set_display_score_text(b, "list", "", 3, None),
             Err(View::EmptyTarget)
         );
+        assert_eq!(
+            game.player_set_display_score_text(b, "list", &"x".repeat(32768), 3, None),
+            Err(View::TooLarge),
+            "over the string codec's 32767 UTF-16 units nothing is sent"
+        );
         let text = Text::literal("42 ms");
         assert_eq!(
             game.player_set_display_score_text(b, "list", "Bob", 3, Some(text.clone())),

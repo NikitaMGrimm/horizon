@@ -89,6 +89,11 @@ impl Game<'_> {
         if target.is_empty() {
             return Err(View::EmptyTarget);
         }
+        // `SetScore.owner` is a `Str` on the wire: over 32767 UTF-16 units the client
+        // could not decode the packet, so refuse before sending anything.
+        if target.encode_utf16().count() > 32767 {
+            return Err(View::TooLarge);
+        }
         self.load_scoreboard();
         let objective = self
             .score

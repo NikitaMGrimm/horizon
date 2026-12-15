@@ -61,6 +61,8 @@ struct Level {
     /// position and original state.
     crop_asked: Vec<(BlockPos, bool)>,
     crop_grown: Vec<(BlockPos, BlockStateId)>,
+    /// A data pack's environment stack, sampled for `EYEBLOSSOM_OPEN` where set.
+    eyeblossom_system: Option<crate::environment_system::System>,
 }
 impl crate::level::BlockEntityNeighbors for Level {}
 impl LevelAccess for Level {
@@ -105,6 +107,26 @@ impl LevelAccess for Level {
     fn crop_grow_post(&mut self, pos: BlockPos, original: BlockStateId) {
         self.crop_grown.push((pos, original));
     }
+    fn eyeblossom_open(&self, _pos: BlockPos) -> Option<bool> {
+        let Some(system) = self.eyeblossom_system.as_ref() else {
+            return super::eyeblossom_open_window(self.dimension_type(), self.day);
+        };
+        let attribute = crate::environment_attributes::attribute("gameplay/eyeblossom_open")?;
+        let day = self.day;
+        let conditions = crate::environment_system::Conditions {
+            rain: 0.0,
+            thunder: 0.0,
+            blend: None,
+            biome: &|_| None,
+            clock: &|_| day,
+            post_blend: None,
+            post_biome: None,
+        };
+        match system.value(attribute, &conditions) {
+            Some(crate::environment_attributes::Value::TriState(state)) => state.as_bool(),
+            _ => None,
+        }
+    }
 }
 
 struct World {
@@ -133,6 +155,7 @@ impl World {
                 crop: None,
                 crop_asked: Vec::new(),
                 crop_grown: Vec::new(),
+                eyeblossom_system: None,
             },
             f,
             ticks,
@@ -231,7 +254,7 @@ fn a_tree_with_bees_fills_its_nest() {
         "minecraft:fancy_oak_bees",
         origin,
     );
-    assert_eq!(placed, Some(true));
+    assert_eq!(placed.map(|p| p.0), Some(true));
     assert_eq!(w.count("bee_nest"), 1);
     let [(at, nbt)] = &w.level.block_entities[..] else {
         panic!("one block entity: {:?}", w.level.block_entities);
@@ -723,6 +746,179 @@ fn snowy_biomes_freeze_and_snow() {
     assert_eq!(rain.kind, PrecipitationKind::Rain);
 }
 
+/// `getHeightmapPos(MOTION_BLOCKING, pos)` goes through `Level.getHeight`:
+/// inside -30000000 <= x, z < 30000000 the column is scanned; outside it
+/// the top is the sea level + 1, whatever the column holds.
+#[test]
+fn motion_blocking_top_outside_the_world_edge_is_sea_level_plus_one() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 1);
+    let stone = w.id("stone", &[]);
+    let inside = [(-30_000_000, -30_000_000), (29_999_999, 29_999_999)];
+    let outside = [
+        (30_000_000, 0),
+        (0, 30_000_000),
+        (-30_000_001, 0),
+        (0, -30_000_001),
+    ];
+    for &(x, z) in inside.iter().chain(&outside) {
+        w.put(BlockPos::new(x, 100, z), stone);
+    }
+    let b = &f.behaviours;
+    for &(x, z) in &inside {
+        assert_eq!(
+            b.motion_blocking_top(&w.level, BlockPos::new(x, 0, z)),
+            BlockPos::new(x, 101, z),
+            "inside ({x}, {z}) scans the column"
+        );
+    }
+    let sea_plus_one = w.level.sea_level() + 1;
+    for &(x, z) in &outside {
+        assert_eq!(
+            b.motion_blocking_top(&w.level, BlockPos::new(x, 0, z)),
+            BlockPos::new(x, sea_plus_one, z),
+            "outside ({x}, {z}) is the sea level + 1"
+        );
+    }
+    // An empty outside column also answers sea level + 1, not the minimum Y.
+    assert_eq!(
+        b.motion_blocking_top(&w.level, BlockPos::new(30_000_000, 0, 5)),
+        BlockPos::new(30_000_000, sea_plus_one, 5)
+    );
+}
+
+/// `/place feature` on a live level reaches the hooks `ServerLevel` gives a
+/// feature: a bonus chest's loot table, an End spike's crystals, an End
+/// gateway's exit and a snowy biome's freezing (#20861).
+#[test]
+fn place_feature_fills_the_bonus_chest() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    w.floor("grass_block", 16);
+    let (placed, _) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:bonus_chest",
+            BlockPos::new(0, 64, 0),
+        )
+        .expect("bonus_chest is a feature");
+    assert!(placed);
+    let chests: Vec<_> = w
+        .level
+        .block_entities
+        .iter()
+        .filter(|(at, _)| w.name(*at) == "minecraft:chest")
+        .collect();
+    let [(_, nbt)] = &chests[..] else {
+        panic!("one chest: {:?}", w.level.block_entities);
+    };
+    use horizon_core::nbt::Tag;
+    assert_eq!(
+        nbt.get(&"LootTable".into()),
+        Some(&Tag::String("minecraft:chests/spawn_bonus_chest".into()))
+    );
+    assert!(matches!(
+        nbt.get(&"LootTableSeed".into()),
+        Some(Tag::Long(_))
+    ));
+}
+/// `EndSpikeFeature.place` builds the spike whose centre is in the origin's
+/// chunk, and `placeSpike` adds its crystal.
+#[test]
+fn place_feature_puts_a_crystal_on_the_end_spike() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    // The level's seed is 0; its spikes sit on a circle of radius 42.
+    let spike = crate::worldgen::end_spike::spikes_for_seed(0)[0];
+    let (placed, entities) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:end_spike",
+            BlockPos::new(spike.center_x, 64, spike.center_z),
+        )
+        .expect("end_spike is a feature");
+    assert!(placed);
+    assert_eq!(entities.len(), 1, "the spike's crystal");
+    use horizon_core::nbt::Tag;
+    for crystal in &entities {
+        assert_eq!(
+            crystal.get(&"id".into()),
+            Some(&Tag::String("minecraft:end_crystal".into()))
+        );
+        let Some(Tag::List(p)) = crystal.get(&"Pos".into()) else {
+            panic!("Pos: {crystal:?}");
+        };
+        let [Tag::Double(x), Tag::Double(y), Tag::Double(z)] = p[..] else {
+            panic!("Pos: {p:?}");
+        };
+        let [x, y, z] = [x, y, z].map(f64::from_bits);
+        let at = BlockPos::new(x.floor() as i32, y as i32, z.floor() as i32);
+        assert_eq!(w.name(at), "minecraft:fire", "the crystal stands in fire");
+        assert_eq!(w.name(at.offset(0, -1, 0)), "minecraft:bedrock");
+    }
+}
+#[test]
+fn place_feature_end_gateway_return_leads_to_its_exit() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    let origin = BlockPos::new(0, 80, 0);
+    let (placed, _) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:end_gateway_return",
+            origin,
+        )
+        .expect("end_gateway_return is a feature");
+    assert!(placed, "vanilla reports success");
+    assert_eq!(w.name(origin), "minecraft:end_gateway");
+    let Some((_, nbt)) = w
+        .level
+        .block_entities
+        .iter()
+        .rev()
+        .find(|(at, _)| *at == origin)
+    else {
+        panic!("a gateway block entity: {:?}", w.level.block_entities);
+    };
+    use horizon_core::nbt::Tag;
+    assert_eq!(
+        nbt.get(&"exit_portal".into()),
+        Some(&Tag::IntArray(vec![100, 50, 0]))
+    );
+    assert_eq!(nbt.get(&"ExactTeleport".into()), Some(&Tag::Byte(1)));
+}
+#[test]
+fn place_feature_freeze_top_layer_freezes_and_snows() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    w.level.biome = "minecraft:snowy_plains";
+    w.floor("grass_block", 16);
+    let water = w.id("water", &[]);
+    w.put(BlockPos::new(1, 63, 0), water);
+    let (placed, _) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:freeze_top_layer",
+            BlockPos::new(0, 64, 0),
+        )
+        .expect("freeze_top_layer is a feature");
+    assert!(placed);
+    assert_eq!(w.name(BlockPos::new(1, 63, 0)), "minecraft:ice");
+    assert_eq!(w.name(BlockPos::new(0, 64, 0)), "minecraft:snow");
+    assert_eq!(
+        w.level.block_state(BlockPos::new(0, 63, 0)),
+        w.id("grass_block", &[("snowy", "true")])
+    );
+}
+
 #[test]
 fn a_template_with_entities_and_no_blocks_places_them() {
     use {
@@ -819,6 +1015,50 @@ fn eyeblossoms_open_at_night_and_wake_neighbours() {
         "neighbour scheduled"
     );
     assert!(w.level.events.iter().any(|e| matches!(e, LevelEvent::Sound { sound, .. } if &**sound == "minecraft:block.eyeblossom.open_long")));
+}
+/// A data pack's `gameplay/eyeblossom_open` timeline layer replaces the
+/// built-in day window: vanilla samples the attribute
+/// (`level.environmentAttributes().getValue(EYEBLOSSOM_OPEN, pos)`), so a pack
+/// whose track opens only from tick 1000 to 2000 blooms then — not at night.
+#[test]
+fn a_datapack_eyeblossom_timeline_shifts_the_bloom_window() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 4);
+    w.floor("grass_block", 4);
+    let pos = BlockPos::new(0, 64, 0);
+    w.put(pos, w.id("closed_eyeblossom", &[]));
+    let pack = serde_json::json!({
+        "clock": "minecraft:overworld",
+        "period_ticks": 24000,
+        "tracks": {
+            "minecraft:gameplay/eyeblossom_open": {
+                "keyframes": [
+                    {"ticks": 1000, "value": true},
+                    {"ticks": 2000, "value": false},
+                ],
+            },
+        },
+    });
+    let timeline = crate::environment_timeline::Timeline::parse(&pack).expect("timeline");
+    let mut builder = crate::environment_system::Builder::default();
+    builder.timeline_layer(&timeline);
+    w.level.eyeblossom_system = Some(builder.build());
+    // Tick 13000 is inside the built-in window but outside the pack's: stays closed.
+    w.level.day = 13_000;
+    f.behaviours.random_tick(&mut w.level, &mut w.ticks, pos);
+    assert_eq!(
+        w.name(pos),
+        "minecraft:closed_eyeblossom",
+        "the pack's window has not opened at 13000"
+    );
+    // Tick 1500 is inside the pack's window but outside the built-in one: opens.
+    w.level.day = 1500;
+    f.behaviours.random_tick(&mut w.level, &mut w.ticks, pos);
+    assert_eq!(
+        w.name(pos),
+        "minecraft:open_eyeblossom",
+        "the pack's window opens at 1500"
+    );
 }
 /// `EyeblossomBlock.Type.spawnTransformParticle` (and the same call in
 /// `FlowerPotBlock.randomTick`): a state change draws a lifetime and a
@@ -941,6 +1181,51 @@ fn sniffer_eggs_crack_twice_then_hatch_a_snifflet() {
             ..
         }
     )));
+}
+/// `SnifferEggBlock.hatchBoost`: the ground under a placed egg is tested
+/// against the world's `#sniffer_egg_hatch_boost`, so a data pack that replaces
+/// it with pale moss makes pale moss boost (level event 3009) and moss not.
+#[test]
+#[ignore = "daily"]
+fn a_data_pack_s_hatch_boost_tag_picks_the_ground_that_hatches_sooner() {
+    use crate::worldgen::overrides::WorldgenOverrides;
+    let Some(base) = fixture() else { return };
+    let root = std::env::var_os("HORIZON_RESOURCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    let mut overrides = WorldgenOverrides::default();
+    overrides.add_tag(
+        "block_tags",
+        "minecraft:sniffer_egg_hatch_boost",
+        "file/pale",
+        r#"{"replace":true,"values":["minecraft:pale_moss_block"]}"#.into(),
+    );
+    let data = GeneratorData::load_with(&root.join("worldgen"), base.registry, &overrides)
+        .expect("worldgen data");
+    let behaviours = Behaviours::load(base.registry, &root).expect("behaviours");
+    let features = LiveFeatures::new(&data).expect("features").expect("bundle");
+    behaviours.set_live_features(Arc::new(features));
+    let f: &'static Fixture = Box::leak(Box::new(Fixture {
+        registry: base.registry,
+        behaviours,
+    }));
+    for (ground, boosted) in [("pale_moss_block", true), ("moss_block", false)] {
+        let mut w = World::new(f, 5);
+        w.floor(ground, 1);
+        let pos = BlockPos::new(0, 64, 0);
+        let egg = w.id("sniffer_egg", &[]);
+        f.behaviours
+            .set_block(&mut w.level, &mut w.ticks, pos, egg, flags::UPDATE_ALL);
+        let particles =
+            w.level.events.iter().any(
+                |e| matches!(e, LevelEvent::LevelEvent { id: 3009, pos: at, .. } if *at == pos),
+            );
+        assert_eq!(particles, boosted, "{ground}");
+    }
 }
 #[test]
 fn a_non_strict_template_updates_its_shapes_and_neighbours() {
