@@ -607,9 +607,7 @@ def main():
             sys.exit('Java direct underwater reference prerequisite failed')
     if args.reference_only:
         reference = [json.loads(line) for line in (build / 'vanilla.jsonl').read_text().splitlines()]
-        recorded = [op for op in script if op['op'] in ('player_state', 'player_loop', 'map_state', 'frame_map_state', 'mob_anger', 'projectile_saved_type', 'raid_state', 'menu_state', 'craft_menu_state', 'map_files', 'merchant_state', 'merchant_saved_stats') or
-                    (op['op'] == 'cmd' and op.get('record', True)) or
-                    (op['op'] == 'tick' and op.get('record'))]
+        recorded = [op for op in script if records(op)]
         if len(recorded) != len(reference):
             sys.exit('reference-only record count differs')
         for op, row in zip(recorded, reference):
@@ -646,6 +644,9 @@ def main():
     # either, a discovery address that refuses at once, rather than Mojang's over the network.
     env = lab.game_env(HORIZON_PLAYER_NAME="Player", HORIZON_COMMAND_SCRIPT=script_path,
                        HORIZON_COMMAND_OUTPUT=build / 'rust.jsonl', HORIZON_API_DISCOVERY='http://127.0.0.1:9/')
+    # Match the vanilla oracle's temporary 5x5 DRAGON ticket area without changing
+    # the simulation distance of other command-script harnesses.
+    env['HORIZON_COMMAND_SIMULATION_DISTANCE'] = '2'
     if synced:
         env.update(seed_agent.ENV)
     if args.raid_village_fixture and not args.raid_release_command_diagnostic:
@@ -653,7 +654,6 @@ def main():
     elif args.raid_release_command_diagnostic:
         env.pop('HORIZON_DEV_COMMANDS', None)
     if args.loaded_fixture:
-        env['HORIZON_HARNESS_LOADED_FIXTURE'] = '1'
         env['HORIZON_HARNESS_CLIENT_CONFIG'] = str(build / 'rust-client-config.json')
     run([binary, '--resources', Path(os.environ.get('HORIZON_TEST_RESOURCES', lab.RESOURCES)), '--world', 'harness', '--seed', SEED, '--radius', 2 if args.loaded_fixture else 4], 'rust', game=True, cwd=rust_dir, env=env)
 
@@ -685,9 +685,7 @@ def main():
     rust = [json.loads(l) for l in (build / 'rust.jsonl').open(encoding='utf-8')]
     if len(vanilla) != len(rust):
         sys.exit(f'record count differs: vanilla {len(vanilla)} rust {len(rust)}')
-    recorded_ops = [op for op in script if op['op'] in ('falling', 'destroy_progress', 'weather_state', 'chunk_ready', 'server_distances', 'map_state', 'frame_map_state', 'light', 'player_state', 'player_loop', 'mob_anger', 'projectile_saved_type', 'raid_state', 'menu_state', 'craft_menu_state', 'map_files', 'merchant_state', 'merchant_saved_stats') or
-                    (op['op'] == 'cmd' and op.get('record', True)) or
-                    (op['op'] == 'tick' and op.get('record'))]
+    recorded_ops = [op for op in script if records(op)]
     if len(recorded_ops) != len(vanilla):
         sys.exit(f'script record count differs: expected {len(recorded_ops)}, got {len(vanilla)}')
     for op, reference in zip(recorded_ops, vanilla):
@@ -713,7 +711,7 @@ def main():
     commands_by_group = []
     index = 0
     for name, lines in groups:
-        n = sum(1 for op in lines if op['op'] in ('falling', 'destroy_progress', 'weather_state', 'chunk_ready', 'server_distances', 'map_state', 'frame_map_state', 'light', 'player_state', 'player_loop', 'mob_anger', 'projectile_saved_type', 'raid_state', 'menu_state', 'craft_menu_state', 'map_files', 'merchant_state', 'merchant_saved_stats') or (op['op'] == 'cmd' and op.get('record', True)) or (op['op'] == 'tick' and op.get('record')))
+        n = sum(1 for op in lines if records(op))
         commands_by_group.append((name, index, index + n))
         index += n
     mismatches = []
@@ -756,6 +754,27 @@ def main():
     if mismatches and not args.allow_gaps:
         sys.exit(f'{len(mismatches)} command execution mismatches; see {build}')
     print(f'Command execution parity report: {report_path}')
+
+
+ALWAYS_RECORDED_OPS = frozenset({
+    'falling', 'destroy_progress', 'weather_state', 'chunk_ready',
+    'server_distances', 'map_state', 'frame_map_state', 'light',
+    'player_state', 'player_loop', 'mob_anger', 'projectile_saved_type',
+    'raid_state', 'menu_state', 'craft_menu_state', 'map_files',
+    'merchant_state', 'merchant_saved_stats',
+})
+
+
+def records(op):
+    """Whether a command-harness script operation writes an output record."""
+    kind = op['op']
+    if kind in ALWAYS_RECORDED_OPS:
+        return True
+    if kind == 'cmd':
+        return op.get('record', True) is not False
+    if kind in ('tick', 'random_tick'):
+        return op.get('record') is True
+    return False
 
 
 def assemble(groups, unsynced_randoms=False):
