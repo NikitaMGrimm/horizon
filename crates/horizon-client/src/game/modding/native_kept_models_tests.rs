@@ -78,7 +78,7 @@ fn by_model_part(model: &ModelPart) -> Vec<u8> {
 
 fn by_handle(model: &ModelPart, parts: &[PartOverride]) -> Vec<u8> {
     let tree = KeptTree::flatten(model).unwrap();
-    let poses = overrides(&tree, parts).unwrap();
+    let poses = overrides(&tree, tree.parts.len() as u32, parts).unwrap();
     let mut d = draw();
     draw_kept_tree(&mut d, &tree, &poses, sprite(), 0xC0_FFEE);
     bytes(d)
@@ -142,7 +142,7 @@ fn a_hidden_part_hides_its_children_in_that_draw_only() {
     draw_kept_tree(
         &mut d,
         &tree,
-        &overrides(&tree, &shown).unwrap(),
+        &overrides(&tree, tree.parts.len() as u32, &shown).unwrap(),
         sprite(),
         0xC0_FFEE,
     );
@@ -153,11 +153,23 @@ fn a_hidden_part_hides_its_children_in_that_draw_only() {
 fn a_bad_override_refuses_the_draw() {
     let tree = KeptTree::flatten(&model()).unwrap();
     let parts = tree.parts.len() as u32;
-    assert!(overrides(&tree, &[PartOverride::new(parts - 1, PartPose::ZERO, true)]).is_some());
-    assert!(overrides(&tree, &[PartOverride::new(parts, PartPose::ZERO, true)]).is_none());
+    let one = |index| PartOverride::new(index, PartPose::ZERO, true);
+    assert!(overrides(&tree, parts, &[one(parts - 1)]).is_some());
+    assert!(overrides(&tree, parts, &[one(parts)]).is_none());
+    // A stale `KeptModel` (kept before its id was re-kept with more parts) refuses an index
+    // at or past its own count, though the tree now has that part.
+    assert!(overrides(&tree, parts - 1, &[one(parts - 1)]).is_none());
+    assert!(overrides(&tree, parts - 1, &[one(parts)]).is_none());
     let mut nan = PartPose::ZERO;
     nan.z_rot = f32::NAN;
-    assert!(overrides(&tree, &[PartOverride::new(1, nan, true)]).is_none());
+    assert!(
+        overrides(
+            &tree,
+            parts,
+            &[PartOverride::new(1, nan, true)]
+        )
+        .is_none()
+    );
     let many = vec![PartOverride::new(0, PartPose::ZERO, true); KEPT_MODEL_MAX_PARTS as usize + 1];
-    assert!(overrides(&tree, &many).is_none());
+    assert!(overrides(&tree, parts, &many).is_none());
 }

@@ -28,8 +28,8 @@ impl Game<'_> {
     }
     /// Draws kept model `model` under `draw`'s pose as `native_draw_model_part` draws the same
     /// tree, each part of `parts` at its pose and visibility for this draw. False, with nothing
-    /// drawn, for an unknown handle or sprite, an index out of the tree, too many overrides or
-    /// a pose that is not finite.
+    /// drawn, for an unknown handle or sprite, an index not below `model.parts` or out of the
+    /// tree, too many overrides or a pose that is not finite.
     pub(super) fn native_draw_kept_model(
         &self,
         draw: &mut BlockEntityDraw,
@@ -41,7 +41,7 @@ impl Game<'_> {
         let Some(tree) = self.kept_models.tree(model.handle) else {
             return false;
         };
-        let Some(overrides) = overrides(tree, parts) else {
+        let Some(overrides) = overrides(tree, model.parts, parts) else {
             return false;
         };
         let Some(rect) = self.gui.atlas.sprites.get(sprite).copied() else {
@@ -55,15 +55,21 @@ impl Game<'_> {
 }
 
 /// The pose and visibility of each part of `tree` for one draw: `parts` over the kept ones, the
-/// last entry for a part listed twice. None for an index out of the tree, too many entries, or
-/// a pose that is not finite.
-pub(super) fn overrides(tree: &KeptTree, parts: &[PartOverride]) -> Option<Vec<(PartPose, bool)>> {
+/// last entry for a part listed twice. None for an index not below `model_parts` (the count the
+/// caller's `KeptModel` carries: re-keeping an id replaces the tree under the same handle, so
+/// an earlier `KeptModel` can carry a stale count naming fewer parts than the tree now has),
+/// an index out of the tree, too many entries, or a pose that is not finite.
+pub(super) fn overrides(
+    tree: &KeptTree,
+    model_parts: u32,
+    parts: &[PartOverride],
+) -> Option<Vec<(PartPose, bool)>> {
     if parts.len() > KEPT_MODEL_MAX_PARTS as usize {
         return None;
     }
     let mut out: Vec<_> = tree.parts.iter().map(|p| (p.pose, p.visible)).collect();
     for part in parts {
-        if !pose_finite(&part.pose) {
+        if part.index >= model_parts || !pose_finite(&part.pose) {
             return None;
         }
         *out.get_mut(part.index as usize)? = (part.pose, part.visible);

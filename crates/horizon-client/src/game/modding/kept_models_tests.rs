@@ -125,6 +125,15 @@ fn a_tree_past_its_limits_is_refused_and_nothing_is_kept() {
         store.keep(Some("a"), &id("a:wide"), &wide(KEPT_MODEL_MAX_PARTS + 1)),
         Err(KeptModelError::TooManyParts)
     );
+    // A chain past the limit deep (not just wide) is refused the same way.
+    let mut deep = part(0, Vec::new());
+    for _ in 0..KEPT_MODEL_MAX_PARTS + 1 {
+        deep = part(0, vec![("down".into(), deep)]);
+    }
+    assert_eq!(
+        store.keep(Some("a"), &id("a:deep"), &deep),
+        Err(KeptModelError::TooManyParts)
+    );
     let max = KEPT_MODEL_MAX_POLYGONS as usize;
     assert!(store.keep(Some("a"), &id("a:full"), &faces(max)).is_ok());
     assert_eq!(
@@ -143,7 +152,7 @@ fn a_tree_past_its_limits_is_refused_and_nothing_is_kept() {
         store.keep(Some("a"), &id("a:bad"), &bad),
         Err(KeptModelError::NotFinite)
     );
-    for name in ["a:wide", "a:many", "a:nan", "a:bad"] {
+    for name in ["a:wide", "a:deep", "a:many", "a:nan", "a:bad"] {
         assert_eq!(
             store.free(Some("a"), &id(name)),
             Err(KeptModelError::Unknown)

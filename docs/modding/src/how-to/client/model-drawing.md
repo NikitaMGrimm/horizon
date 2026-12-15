@@ -228,27 +228,35 @@ little for it, but a wasm mod sends the tree as JSON each time: a humanoid's tre
 the game once instead, and draw it by its handle with the poses of this frame:
 
 ```rust,ignore
-static BODY: OnceLock<(KeptModel, ModelPart)> = OnceLock::new();
+static BODY_TREE: OnceLock<ModelPart> = OnceLock::new();
+static BODY: OnceLock<KeptModel> = OnceLock::new();
 
 fn client_tick_post(&self, host: &mut dyn ClientHost) {
-    if BODY.get().is_none() {
+    if BODY_TREE.get().is_none() {
         let tree = build_body(); // a MeshDefinition baked, or host.bake_layer(..)
         let id = Identifier::parse("mymod:guard_body").unwrap();
+        // Keep the source tree whatever keep_model answers, so a refusal (say a tree past
+        // the part limit) still leaves something to draw with model_part below.
+        let _ = BODY_TREE.set(tree.clone());
         match host.keep_model(&id, &tree) {
-            Ok(model) => { let _ = BODY.set((model, tree)); }
+            Ok(model) => { let _ = BODY.set(model); }
             Err(e) => log::warn!("keep_model refused: {e}"), // draw with model_part then
         }
     }
 }
 
 // In the mob's draw:
-let (model, tree) = BODY.get().unwrap();
-let parts = [
-    PartOverride::new(tree.part_index("head").unwrap(), head_pose, true),
-    PartOverride::new(tree.part_index("body/quiver").unwrap(), PartPose::ZERO, has_bow),
-];
-draw.kept_model(*model, &parts, "entity/villager/villager", 0xFFFFFF);
-draw.kept_model(*model, &parts, "mymod:entity/guard/clothing", 0xFFFFFF);
+if let (Some(model), Some(tree)) = (BODY.get(), BODY_TREE.get()) {
+    let parts = [
+        PartOverride::new(tree.part_index("head").unwrap(), head_pose, true),
+        PartOverride::new(tree.part_index("body/quiver").unwrap(), PartPose::ZERO, has_bow),
+    ];
+    draw.kept_model(*model, &parts, "entity/villager/villager", 0xFFFFFF);
+    draw.kept_model(*model, &parts, "mymod:entity/guard/clothing", 0xFFFFFF);
+} else if let Some(tree) = BODY_TREE.get() {
+    // keep_model refused the tree (or it has not been kept yet): draw the source tree.
+    draw.model_part(tree, "entity/villager/villager", 0xFFFFFF);
+}
 ```
 
 - `host.keep_model(id, &tree)` keeps a copy of the tree under `id`, in a namespace of the mod
@@ -267,7 +275,9 @@ draw.kept_model(*model, &parts, "mymod:entity/guard/clothing", 0xFFFFFF);
   `keep_model` refuses with `KeptModelError` (`NotOwned`, `TooManyParts`, `TooManyPolygons`,
   `NotFinite`, `OverBudget`) and keeps nothing; `free_model` with `NotOwned` or `Unknown`. A draw
   answers false and draws nothing for an unknown handle or sprite, an index not below
-  `model.parts`, more than 256 overrides, or a pose that is not finite.
+  `model.parts`, more than 256 overrides, or a pose that is not finite. Keeping the same id
+  again replaces the tree under the same handle, so an earlier `KeptModel` can carry a stale
+  part count: draw with the handle the latest `keep_model` answered.
 - Lifetime: until `free_model` or the game's end. A resource reload, a new renderer, and leaving
   or joining a world keep the model: it holds no texture, and the sprite is looked up by name
   at each draw.

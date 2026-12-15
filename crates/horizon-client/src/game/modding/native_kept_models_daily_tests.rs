@@ -95,6 +95,20 @@ fn a_kept_model_draws_as_its_tree_before_and_after_a_reload() {
             for glint in [false, true] {
                 assert_eq!(by_handle(game, model, glint), (true, by_part(game, glint)));
             }
+            // The sprite's atlas-map entry: a successful reload stages a new atlas while the
+            // old one is still installed, so the entry lives at a new address. A failed
+            // reload keeps the old atlas (and may schedule no retry), which the vertex
+            // comparison below would not notice on its own. The reference form (not
+            // `copied()`) is the entry in the live map.
+            let sprite_entry = |game: &crate::game::Game<'_>| {
+                game.gui
+                    .atlas
+                    .sprites
+                    .get(SPRITE)
+                    .map(|rect| rect as *const _ as usize)
+            };
+            let before_reload = sprite_entry(game);
+            assert!(before_reload.is_some(), "the sprite is in the atlas");
             game.spawn_pack_reload(crate::game::packs::ReloadKind::Selection)
                 .unwrap();
             let started = std::time::Instant::now();
@@ -106,6 +120,11 @@ fn a_kept_model_draws_as_its_tree_before_and_after_a_reload() {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 game.drive_pack_reload();
             }
+            assert_ne!(
+                sprite_entry(game),
+                before_reload,
+                "the reload replaced the resources"
+            );
             assert_eq!(
                 by_handle(game, model, false),
                 (true, by_part(game, false)),

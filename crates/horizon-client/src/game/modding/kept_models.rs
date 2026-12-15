@@ -42,7 +42,7 @@ pub(crate) struct KeptTree {
 impl KeptTree {
     /// `part` flattened; refused past the limits of one tree, or for a number that is not finite.
     pub(crate) fn flatten(part: &ModelPart) -> Result<Self, KeptModelError> {
-        if part.part_count() > KEPT_MODEL_MAX_PARTS {
+        if part_count_up_to(part, KEPT_MODEL_MAX_PARTS) > KEPT_MODEL_MAX_PARTS {
             return Err(KeptModelError::TooManyParts);
         }
         let mut tree = Self::default();
@@ -87,6 +87,24 @@ impl KeptTree {
         self.parts[index].end = self.parts.len() as u32;
         Ok(())
     }
+}
+
+/// How many parts `part` has, itself included, stopping as soon as the count passes `limit`:
+/// an explicit stack, so a tree deeper than the call stack answers (over `limit`, refused by
+/// the caller) instead of overflowing it during the count, before the part limit can refuse
+/// it. Exact up to `limit`. This bounds only the count: `add` above still recurses, but only
+/// over at most `KEPT_MODEL_MAX_PARTS` parts once this has passed.
+fn part_count_up_to(part: &ModelPart, limit: u32) -> u32 {
+    let mut count = 0u32;
+    let mut stack = vec![part];
+    while let Some(part) = stack.pop() {
+        count += 1;
+        if count > limit {
+            return count;
+        }
+        stack.extend(part.children().map(|(_, child)| child));
+    }
+    count
 }
 
 /// Whether every number of `pose` is finite.
@@ -146,10 +164,16 @@ impl KeptModels {
             return Err(KeptModelError::OverBudget);
         }
         let parts = tree.parts.len() as u32;
-        let handle = old.unwrap_or_else(|| {
-            self.last += 1;
-            self.last
-        });
+        let handle = match old {
+            Some(handle) => handle,
+            None => {
+                self.last = self
+                    .last
+                    .checked_add(1)
+                    .ok_or(KeptModelError::OverBudget)?;
+                self.last
+            }
+        };
         self.by_id.insert(key, handle);
         self.by_handle.insert(
             handle,
