@@ -1,6 +1,7 @@
 //! Cached server data and the preload/reload boundaries that own its resolved registries.
 use super::Game;
 use horizon_client::{
+    biome::Biomes,
     crafting::ResolvedSources,
     lan::data::{FrozenDamage, SyncData},
 };
@@ -25,6 +26,7 @@ pub(super) fn overlay_key(overlay: &horizon_world::loot::PackOverlay) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     overlay.files.hash(&mut hasher);
+    overlay.hidden.hash(&mut hasher);
     overlay.conditions.hash(&mut hasher);
     hasher.finish()
 }
@@ -155,12 +157,17 @@ pub(super) struct SyncCache {
     pub(super) data: Option<Synced>,
     pub(super) damage: Option<FrozenDamage>,
     pub(super) world_packs: bool,
+    /// The open world's biome table when its packs add or replace biomes: the
+    /// registry its packs' biome tags bind against (`TagLoader` sees the
+    /// world's registry, never the built-in list alone).
+    pub(super) biomes: Option<Arc<Biomes>>,
 }
 
 static SYNC: Mutex<SyncCache> = Mutex::new(SyncCache {
     data: None,
     damage: None,
     world_packs: false,
+    biomes: None,
 });
 
 /// Load wire data once, retaining this session's frozen damage definitions.
@@ -179,7 +186,7 @@ pub(super) fn cached_sync_data(
     overlay: &horizon_world::loot::PackOverlay,
     item_data: &ItemData,
 ) -> std::result::Result<Arc<SyncData>, String> {
-    let packs = !overlay.files.is_empty();
+    let packs = !overlay.is_empty();
     let generation = item_data.defaults().generation();
     if sync
         .data
@@ -191,15 +198,18 @@ pub(super) fn cached_sync_data(
     let load = || {
         let sources =
             server_sources(root, item_data, overlay).map_err(|error| error.to_string())?;
+        // The world's biome registry is frozen at entry: a `/reload` that drops every pack keeps it.
+        let biomes = sync.biomes.as_deref();
         match &sync.damage {
             Some(damage) => SyncData::load_with_frozen_damage(
                 root,
                 overlay,
+                biomes,
                 damage,
                 item_data.defaults(),
                 &sources,
             ),
-            None => SyncData::load(root, overlay, item_data.defaults(), &sources),
+            None => SyncData::load_with(root, overlay, biomes, item_data.defaults(), &sources),
         }
         .map(Arc::new)
     };
@@ -218,13 +228,16 @@ pub(super) fn cached_sync_data(
         .clone()
 }
 
+/// `biomes`: the world's table, when its packs change biomes.
 pub(in crate::game) fn open_world_sync_data(
     root: &std::path::Path,
     item_data: &ItemData,
     overlay: &horizon_world::loot::PackOverlay,
     damage: &horizon_world::damage_source::Catalog,
+    biomes: Option<Arc<Biomes>>,
 ) -> std::result::Result<(), String> {
     let mut sync = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    sync.biomes = biomes;
     initialize_world_sync_data(&mut sync, root, overlay, damage, item_data)
 }
 
@@ -235,7 +248,7 @@ pub(super) fn initialize_world_sync_data(
     damage: &horizon_world::damage_source::Catalog,
     item_data: &ItemData,
 ) -> std::result::Result<(), String> {
-    sync.world_packs = !overlay.files.is_empty();
+    sync.world_packs = !overlay.is_empty();
     if sync.world_packs
         || sync.data.as_ref().is_some_and(|cached| {
             cached.generation != item_data.defaults().generation() || cached.root != root
@@ -274,7 +287,7 @@ pub(super) fn prepare_sync_reload(
     sync: &mut SyncCache,
     overlay: &horizon_world::loot::PackOverlay,
 ) -> Option<Arc<SyncData>> {
-    sync.world_packs = !overlay.files.is_empty();
+    sync.world_packs = !overlay.is_empty();
     sync.data
         .as_ref()
         .and_then(|cached| cached.result.as_ref().ok())
@@ -307,10 +320,10 @@ pub(in crate::game) fn install_wire_reload(
     // Kept pack dialogs count as packs: a world opened without packs after
     // a `/reload` that dropped them must read its own registries again.
     let mut cache = SYNC.lock().unwrap_or_else(|e| e.into_inner());
-    cache.world_packs = !overlay.files.is_empty();
+    cache.world_packs = !overlay.is_empty();
     cache.data = sync.map(|sync| Synced {
         root: root.to_owned(),
-        with_packs: !overlay.files.is_empty() || sync.has_pack_entries(),
+        with_packs: !overlay.is_empty() || sync.has_pack_entries(),
         generation: item_data.defaults().generation(),
         result: Ok(sync),
     });
@@ -410,7 +423,7 @@ impl SyncPreload {
     /// The world is open: without packs of its own (`overlay`), what was read
     /// becomes `sync_data`'s; with them, `sync_data` loads them as before.
     pub(in crate::game) fn adopt(self, overlay: &horizon_world::loot::PackOverlay) {
-        if !overlay.files.is_empty() {
+        if !overlay.is_empty() {
             return;
         }
         if let Ok(read) = self.worker.join() {

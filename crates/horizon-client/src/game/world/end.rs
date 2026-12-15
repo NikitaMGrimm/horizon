@@ -28,9 +28,6 @@ const PORTAL_TICKET: u32 = 300;
 
 /// ServerLevel.END_SPAWN_POINT.
 pub(super) const END_SPAWN: [i32; 3] = [100, 50, 0];
-/// EnderDragonFight gateway ring radius and height.
-const GATEWAY_RADIUS: f64 = 96.0;
-const GATEWAY_Y: i32 = 75;
 
 /// A gateway teleport waiting for its destination chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,9 +112,17 @@ fn chunks_around(around: [i32; 3], reach: i32) -> impl Iterator<Item = (i32, i32
     span(around[2]).flat_map(move |cz| span(around[0]).map(move |cx| (cx, cz)))
 }
 
-fn fallback_spawn(own: Option<Vec3>, world: Option<[i32; 3]>) -> Vec3 {
+/// The one fallback when neither a level's own spawn nor the world spawn is set. Vanilla's
+/// `LevelData.RespawnData.DEFAULT` names the Overworld's `BlockPos.ZERO`; the spawn finder
+/// then raises that to a standing spot on the surface. Horizon's finders and column landings
+/// override this block's height whenever the column is loaded, so the pre-finder default is
+/// sea level at the origin column, the same for an End exit, a death with no respawn block
+/// and a rider's vehicle (`respawn_at_world_spawn`): one helper, no second default.
+const DEFAULT_SHARED_SPAWN: [i32; 3] = [0, 64, 0];
+
+pub(super) fn fallback_spawn(own: Option<Vec3>, world: Option<[i32; 3]>) -> Vec3 {
     let s = own.unwrap_or_else(|| {
-        let [x, y, z] = world.unwrap_or([0, 64, 0]);
+        let [x, y, z] = world.unwrap_or(DEFAULT_SHARED_SPAWN);
         Vec3::new(f64::from(x), f64::from(y), f64::from(z))
     });
     Vec3::new(s.x.floor() + 0.5, s.y, s.z.floor() + 0.5)
@@ -219,12 +224,14 @@ impl EndState {
     pub(super) fn eye_ids(&mut self) -> impl Iterator<Item = &mut u32> {
         self.eyes.iter_mut().map(|e| &mut e.id)
     }
-    /// The numbered eyes as a server's clients track them: (id, position, motion).
-    pub(super) fn eyes_tracked(&self) -> impl Iterator<Item = (u32, [f64; 3], [f64; 3])> {
+    /// The numbered eyes as a server's clients track them: (id, position, motion, item).
+    pub(super) fn eyes_tracked(
+        &self,
+    ) -> impl Iterator<Item = (u32, [f64; 3], [f64; 3], &ItemStack)> {
         self.eyes
             .iter()
             .filter(|e| e.id != 0)
-            .map(|e| (e.id, e.position.to_array(), e.velocity.to_array()))
+            .map(|e| (e.id, e.position.to_array(), e.velocity.to_array(), &e.item))
     }
     /// `handleAddEntity` for an eye of ender on a server's client: it flies
     /// where the server says.
@@ -239,7 +246,24 @@ impl EndState {
             target: at,
             life: 0,
             survive: false,
+            item: EyeOfEnder::default_item(),
         });
+    }
+    /// `EyeOfEnder.DATA_ITEM_STACK` on a server's client: the stack the eye is
+    /// drawn as. False when `id` isn't one.
+    pub(super) fn remote_eye_item(&mut self, id: u32, stack: ItemStack) -> bool {
+        let Some(e) = self.eyes.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        e.item = EyeOfEnder::stack_of(&stack);
+        true
+    }
+    /// An explicit empty `DATA_ITEM_STACK` from the server: the client assigns it as it is
+    /// (`SynchedEntityData.assignValue`, not `setItem`), so the eye draws nothing.
+    pub(super) fn remote_eye_cleared(&mut self, id: u32) {
+        if let Some(e) = self.eyes.iter_mut().find(|e| e.id == id) {
+            e.item = ItemStack::new("minecraft:air", 0);
+        }
     }
     /// Where each eye in flight was last tick and is now (the hitbox view).
     pub(super) fn eye_motions(&self) -> impl Iterator<Item = (glam::DVec3, glam::DVec3)> + '_ {
@@ -367,8 +391,26 @@ struct EyeOfEnder {
     target: glam::DVec3,
     life: u32,
     survive: bool,
+    /// `DATA_ITEM_STACK`: one of the stack it was thrown from, which it is
+    /// drawn as and drops back.
+    item: ItemStack,
 }
 impl EyeOfEnder {
+    /// `EyeOfEnder.getDefaultItem`.
+    fn default_item() -> ItemStack {
+        ItemStack::new("minecraft:ender_eye", 1)
+    }
+    /// `EyeOfEnder.setItem`: one of `source` (with its components), or the
+    /// plain eye for an empty stack.
+    fn stack_of(source: &ItemStack) -> ItemStack {
+        if source.count == 0 || &*source.item == "minecraft:air" {
+            return Self::default_item();
+        }
+        ItemStack {
+            count: 1,
+            ..source.clone()
+        }
+    }
     /// EyeOfEnder.updateDeltaMovement.
     fn update_delta(old: glam::DVec3, position: glam::DVec3, target: glam::DVec3) -> glam::DVec3 {
         let horizontal = glam::DVec3::new(target.x - position.x, 0.0, target.z - position.z);
@@ -497,6 +539,16 @@ impl Game<'_> {
             .clone()
     }
 
+    /// [`Self::block_name`] without the `Arc` clone (an atomic count up and down per look), for a caller that only
+    /// compares the name.
+    pub(super) fn block_name_ref(&self, p: [i32; 3]) -> &str {
+        &self
+            .res
+            .facts()
+            .get(self.world.block(p[0], p[1], p[2]))
+            .name
+    }
+
     /// EnderEyeItem.use's `getPlayerPOVHitResult`: whether the block aimed
     /// at is an End portal frame (the use passes there).
     pub(super) fn aims_at_end_portal_frame(&self) -> bool {
@@ -524,7 +576,7 @@ impl Game<'_> {
             // lasts until the button lets go), then the eye is thrown towards
             // the nearest stronghold if there is one (CONSUME without).
             self.start_using_item();
-            self.throw_ender_eye();
+            self.throw_ender_eye(stack);
             return Ok(true);
         };
         if !use_on_block {
@@ -645,15 +697,10 @@ impl Game<'_> {
     /// End portals, End gateways and the exit portal, once per tick.
     pub(super) fn tick_end(&mut self) -> Result<()> {
         self.end.gateway_cooldown = self.end.gateway_cooldown.saturating_sub(1);
-        if self.dimension_type().has_ender_dragon_fight {
-            self.tick_fight();
-            // The fireballs fly with the other projectiles; the breath
-            // clouds tick here, once.
-            self.tick_breath();
-        } else {
-            // `/summon ender_dragon` outside the End: no fight, but the dragon flies.
-            self.tick_fight();
-        }
+        self.tick_fight();
+        // A dragon or its fireball can leave a cloud in any dimension,
+        // even one without an EnderDragonFight.
+        self.tick_breath();
         if let Some((id, from, to)) = self.dragon.as_ref().map(|d| (d.id, d.previous, d.position)) {
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         }
@@ -722,11 +769,14 @@ impl Game<'_> {
     /// the yaw it faces there: the platform below the End's spawn point,
     /// facing west, or the top of the Overworld's spawn column.
     /// None while a candidate of the world spawn's search loads (`finder`
-    /// keeps it, see `search_spawn`).
+    /// keeps it, see `search_spawn`). `own_point`: out of the End a player's
+    /// bed or anchor puts them down; a rider (`false`) goes where their
+    /// vehicle does, to the world spawn.
     pub(super) fn end_arrival(
         &mut self,
         target: Vec3,
         finder: &mut Option<PlayerSpawnFinder>,
+        own_point: bool,
     ) -> Result<Option<(Vec3, Option<f32>)>> {
         if self.dim == Dim::End {
             // EndPlatformFeature.createEndPlatform below the spawn point.
@@ -762,7 +812,10 @@ impl Game<'_> {
         // ServerPlayer.findRespawnPositionAndUseSpawnBlock: where the bed or
         // anchor puts the player, facing it; else onto the spawn column.
         let mut target = target;
-        if let Some(c) = self.respawn_config.filter(|c| c.dim == self.dim) {
+        if let Some(c) = self
+            .respawn_config
+            .filter(|c| own_point && c.dim == self.dim)
+        {
             // This existing owner transition adapter carries yaw only; its pitch path remains open.
             if let Some((at, yaw, _pitch)) = self.find_respawn_and_use(c, false)? {
                 return Ok(Some((at, Some(yaw))));
@@ -786,18 +839,18 @@ impl Game<'_> {
     }
 
     /// EnderDragonFight without a dragon: once the centre of the main island
-    /// is loaded, place the active exit portal (EndPodiumFeature) and the
-    /// first gateway (spawnNewGateway) if the portal is not there yet. Like
-    /// scanState and spawnExitPortal, only while the fight has no exit portal
-    /// location: a podium that is later broken stays broken.
-    fn ensure_exit_portal(&mut self) -> Result<()> {
+    /// is loaded, place the exit portal (EndPodiumFeature) if it is not there
+    /// yet. Like scanState and spawnExitPortal, only while the fight has no
+    /// exit portal location: a podium that is later broken stays broken. No
+    /// gateway: vanilla places one only when the dragon dies
+    /// (`setDragonKilled` → `spawnNewGateway`), and a removed one stays removed.
+    pub(super) fn ensure_exit_portal(&mut self) -> Result<()> {
         if !(-1..=0).all(|cz| (-1..=0).all(|cx| self.streaming.is_lit(cx, cz)))
             || !self.fight_ready()
         {
             return Ok(());
         }
         let won = self.fight.previously_killed;
-        let gateway = self.first_gateway();
         if self.exit_portal().is_none() {
             // findExitPortal remembers the location of a podium that is already there.
             if let Some(level) = self.podium_level() {
@@ -805,15 +858,6 @@ impl Game<'_> {
             }
         }
         if self.exit_portal().is_some() {
-            // The gateway may have been out of range when it was placed.
-            if won
-                && self.gateway_footprint_loaded(gateway)
-                && &*self.block_name(gateway) != "minecraft:end_gateway"
-                && &*self.block_name([gateway[0], gateway[1] + 2, gateway[2]])
-                    != "minecraft:bedrock"
-            {
-                self.place_gateway(gateway)?;
-            }
             return Ok(());
         }
         // getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, podium location).below()
@@ -831,9 +875,6 @@ impl Game<'_> {
         let origin = [0, y.max(1), 0];
         self.set_exit_portal(origin);
         self.place_podium(origin, won)?;
-        if won && self.gateway_footprint_loaded(gateway) {
-            self.place_gateway(gateway)?;
-        }
         Ok(())
     }
     /// The portal level of the podium around the centre column, read from the
@@ -874,6 +915,10 @@ impl Game<'_> {
         };
         self.place_podium(origin, true)
     }
+    /// `spawnNewGateway(pos)`: `END_GATEWAY_DELAYED` at `pos`. Vanilla's level
+    /// loads the chunks it writes; Horizon's drops a write to an unloaded
+    /// chunk, so a gateway whose chunks are not loaded waits in
+    /// `pending_gateways` until they are.
     pub(super) fn place_gateway_at(&mut self, pos: [i32; 3]) -> Result<()> {
         if !self.gateway_footprint_loaded(pos) {
             if !self.end.pending_gateways.contains(&pos) {
@@ -904,33 +949,20 @@ impl Game<'_> {
             return Ok(());
         }
         let pending = std::mem::take(&mut self.end.pending_gateways);
-        for pos in pending {
+        for (i, &pos) in pending.iter().enumerate() {
             if self.gateway_footprint_loaded(pos) {
-                self.place_gateway(pos)?;
+                // A placement that fails stays queued with the rest (placing again is
+                // harmless: it writes the same blocks).
+                if let Err(e) = self.place_gateway(pos) {
+                    self.end.pending_gateways.extend_from_slice(&pending[i..]);
+                    return Err(e);
+                }
                 self.fight.dirty = true;
             } else {
                 self.end.pending_gateways.push(pos);
             }
         }
         Ok(())
-    }
-
-    /// The first gateway of the shuffled ring (EnderDragonFight constructor
-    /// and spawnNewGateway).
-    fn first_gateway(&self) -> [i32; 3] {
-        let mut gateways: Vec<i32> = (0..20).collect();
-        let mut random = LegacyRandom::new(self.level.seed);
-        for i in (2..=gateways.len()).rev() {
-            let j = random.next_int_bound(i as i32).unwrap_or(0) as usize;
-            gateways.swap(i - 1, j);
-        }
-        let index = f64::from(gateways[gateways.len() - 1]);
-        let angle = 2.0 * (-std::f64::consts::PI + std::f64::consts::PI / 20.0 * index);
-        [
-            (GATEWAY_RADIUS * angle.cos()).floor() as i32,
-            GATEWAY_Y,
-            (GATEWAY_RADIUS * angle.sin()).floor() as i32,
-        ]
     }
 
     /// EndPodiumFeature(active).place at `origin` (the portal level).
@@ -1039,7 +1071,7 @@ impl Game<'_> {
         {
             g.exit_portal = Some(exit);
             g.exact_teleport = exact;
-            self.world.modified.insert(chunk);
+            self.world.mark_dirty(chunk);
         }
         Ok(())
     }
@@ -1399,9 +1431,9 @@ impl Game<'_> {
     }
 
     /// EnderEyeItem.use: findNearestMapStructure over the stronghold rings,
-    /// then an EyeOfEnder signalled towards it. Without a stronghold (other
-    /// dimensions) nothing is thrown.
-    fn throw_ender_eye(&mut self) {
+    /// then an EyeOfEnder signalled towards it, carrying one of `stack`
+    /// (`setItem`). Without a stronghold (other dimensions) nothing is thrown.
+    fn throw_ender_eye(&mut self, stack: &ItemStack) {
         let rings = self
             .end
             .locator
@@ -1465,6 +1497,7 @@ impl Game<'_> {
             target,
             life: 0,
             survive,
+            item: EyeOfEnder::stack_of(stack),
         });
         let r = self.world.random.next_float();
         let pitch = 0.33 + r * (0.5 - 0.33);
@@ -1501,16 +1534,11 @@ impl Game<'_> {
             self.audio
                 .play("minecraft:entity.ender_eye.death", Some(at), 1.0, 1.0);
             if eye.survive {
-                // new ItemEntity(level, x, y, z, item): random spread, 0.2 up.
+                // new ItemEntity(level, x, y, z, getItem()): the thrown
+                // stack, with a random spread and 0.2 up.
                 let vx = self.world.random.next_double() * 0.2 - 0.1;
                 let vz = self.world.random.next_double() * 0.2 - 0.1;
-                let stack = ItemStack {
-                    item: "minecraft:ender_eye".into(),
-                    count: 1,
-                    damage: 0,
-                    extra: None,
-                };
-                self.spawn_item(stack, at, [vx, 0.2, vz], 0);
+                self.spawn_item(eye.item.clone(), at, [vx, 0.2, vz], 0);
             } else {
                 shattered.push(at.map(|v| v.floor() as i32));
             }
@@ -1580,22 +1608,30 @@ impl Game<'_> {
             }
         }
     }
-    /// ThrownItemRenderer: the ender eye item facing the camera.
+    /// `ThrownItemRenderer` (scale 1, full-bright) for the eyes in flight: the
+    /// stack each carries (`ItemSupplier.getItem`, `DATA_ITEM_STACK`) as its
+    /// GROUND item model, turned to face the camera.
     fn eye_geometry(&self, camera: glam::DVec3, out: &mut Vec<Vertex>) {
-        let Some(r) = self.gui.atlas.sprites.get("item/ender_eye").copied() else {
+        if self.end.eyes.is_empty() {
             return;
-        };
+        }
         let alpha = self.clock.fraction();
-        let (yaw, pitch) = (self.yaw.to_radians(), self.pitch.to_radians());
-        let right = glam::Vec3::new(-yaw.cos(), 0.0, -yaw.sin()) * 0.25;
-        let up = glam::Vec3::new(
-            -yaw.sin() * pitch.sin(),
-            pitch.cos(),
-            yaw.cos() * pitch.sin(),
-        ) * 0.25;
+        let orientation = glam::Mat4::from_quat(self.camera_orientation());
+        let light = horizon_client::block_entity_render::vertex_light(0xFF);
         for eye in &self.end.eyes {
-            let p = eye.previous + (eye.position - eye.previous) * alpha - camera;
-            out.extend(eye_quad(p.as_vec3(), right, up, r));
+            let p = eye.previous + (eye.position - eye.previous) * alpha;
+            let owner = super::item_draw::owner_at(p.to_array(), 0.0, "minecraft:eye_of_ender");
+            let state = self.resolve_item(
+                &eye.item,
+                horizon_assets::item_model::DisplayContext::Ground,
+                Some(&owner),
+                0,
+            );
+            if state.is_empty() {
+                continue;
+            }
+            let pose = glam::Mat4::from_translation((p - camera).as_vec3()) * orientation;
+            self.submit_item_world(&state, pose, light, out);
         }
     }
 
@@ -1983,40 +2019,6 @@ impl Game<'_> {
     }
 }
 
-/// item/generated's ground display `translation [0, 2, 0]` is 2/16 of a block, and
-/// ThrownItemRenderer draws the eye at scale 1.0.
-const GROUND_LIFT: f32 = 0.125;
-
-/// `ThrownItemRenderer.submit`: the four camera-facing vertices of an eye of ender at `at` (the
-/// entity's position; the quad itself is lifted above it). `right` and `up` are the camera's axes
-/// times the quad's 0.25 half extent.
-fn eye_quad(
-    at: glam::Vec3,
-    right: glam::Vec3,
-    up: glam::Vec3,
-    r: horizon_client::hud::Rect,
-) -> [Vertex; 4] {
-    // The lift is along the billboard's own up axis (the camera's up, so world +Y only at pitch 0):
-    // item/ender_eye parents item/generated with no display override, so its ground transform's
-    // `translation [0, 2, 0]` = 0.125 blocks applies here.
-    let c = at + up.normalize() * GROUND_LIFT;
-    [
-        (c - right - up, [r.u0, r.v1]),
-        (c + right - up, [r.u1, r.v1]),
-        (c + right + up, [r.u1, r.v0]),
-        (c - right + up, [r.u0, r.v0]),
-    ]
-    .map(|(pos, uv)| Vertex {
-        normal: [0; 4],
-        pos: pos.to_array(),
-        uv,
-        layer: 0,
-        color: 0xFFFF_FFFF,
-        light: (15 * 16) | ((15 * 16) << 8),
-        glint_uv: [0.0, 0.0],
-    })
-}
-
 #[cfg(test)]
 #[path = "end/end_gateway_ticking_tests.rs"]
 mod ticking_tests;
@@ -2129,6 +2131,10 @@ mod tests {
             fallback_spawn(Some(Vec3::new(10.5, 70.0, 12.5)), world),
             Vec3::new(10.5, 70.0, 12.5)
         );
+        assert_eq!(
+            fallback_spawn(Some(Vec3::new(10.5, 70.0, 12.5)), None),
+            Vec3::new(10.5, 70.0, 12.5)
+        );
         assert_eq!(fallback_spawn(None, None), Vec3::new(0.5, 64.0, 0.5));
     }
 
@@ -2181,49 +2187,57 @@ mod tests {
         }
     }
 
-    /// The eye sprite's atlas region; only its UVs are used here.
-    fn eye_rect() -> horizon_client::hud::Rect {
-        horizon_client::hud::Rect {
-            u0: 0.0,
-            v0: 0.0,
-            u1: 1.0,
-            v1: 1.0,
-            w: 16,
-            h: 16,
-        }
-    }
-
+    /// `EnderEyeItem.use` gives the eye one of the thrown stack
+    /// (`EyeOfEnder.setItem`), and `EyeOfEnder.tick` drops that stack back
+    /// when the eye survives: a renamed eye comes back with its name.
     #[test]
-    fn a_thrown_eye_is_lifted_by_the_item_ground_transform() {
-        let right = glam::Vec3::X * 0.25;
-        let up = glam::Vec3::Y * 0.25;
-        let quad = eye_quad(glam::Vec3::new(0.0, 100.0, 0.0), right, up, eye_rect());
-        let corners = quad.map(|v| glam::Vec3::from_array(v.pos));
-        let centre = corners.iter().copied().sum::<glam::Vec3>() / 4.0;
-        let low = corners.iter().copied().reduce(glam::Vec3::min).unwrap();
-        let high = corners.iter().copied().reduce(glam::Vec3::max).unwrap();
-        // The eye at y = 100 + item/generated's 0.125 lift.
-        assert!(
-            centre.abs_diff_eq(glam::Vec3::new(0.0, 100.125, 0.0), 1e-5),
-            "{centre}"
-        );
-        assert_eq!((low.x, high.x), (-0.25, 0.25));
-        assert_eq!((high.x - low.x) * 0.5, 0.25);
-        assert_eq!((high.y - low.y) * 0.5, 0.25);
-        // ThrownItemRenderer draws the eye full-bright.
-        assert!(quad.iter().all(|v| v.light == 0xF0F0));
-    }
-
-    #[test]
-    fn a_thrown_eye_is_lifted_along_the_cameras_up_axis() {
-        // A camera tilted down 45 degrees: its up axis is (0, 1, 1)/sqrt(2), so the lift must
-        // move the quad along that axis, not straight up world Y.
-        let up_dir = glam::Vec3::new(0.0, 1.0, 1.0).normalize();
-        let at = glam::Vec3::new(0.0, 100.0, 0.0);
-        let quad = eye_quad(at, glam::Vec3::X * 0.25, up_dir * 0.25, eye_rect());
-        let corners = quad.map(|v| glam::Vec3::from_array(v.pos));
-        let centre = corners.iter().copied().sum::<glam::Vec3>() / 4.0;
-        assert!((centre - at).abs_diff_eq(up_dir * 0.125, 1e-5), "{centre}");
+    #[ignore = "daily"]
+    fn a_thrown_eye_drops_back_the_stack_it_was_thrown_from() {
+        use horizon_core::nbt::Tag;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let root =
+                std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+            let terrain = VanillaTerrain::new(
+                horizon_client::vanillagen::TerrainResources {
+                    dir: &root.join("worldgen"),
+                    data: Some(&game.pack.data_changes),
+                    registry: game.pack.assets.registry,
+                    biomes: &game.res.core.biomes,
+                    item_data: &game.res.core.item_data,
+                },
+                1234,
+            )
+            .unwrap();
+            game.end.set_locator(Some(Arc::new(terrain)));
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(10.5, 64.0, -3.25),
+                )
+                .unwrap(),
+            );
+            let components =
+                Tag::compound([("minecraft:custom_name", Tag::String("Seeker".into()))]);
+            let (damage, extra) = horizon_client::item_data::decode_components(Some(&components));
+            let thrown = ItemStack {
+                stack_id: Default::default(),
+                item: "minecraft:ender_eye".into(),
+                count: 3,
+                damage,
+                extra,
+            };
+            *game.held_mut() = Some(thrown.clone());
+            assert!(game.use_ender_eye(&thrown, false).unwrap());
+            assert_eq!(game.end.eyes.len(), 1, "the eye is thrown");
+            game.end.eyes[0].survive = true;
+            let before = game.dropped.len();
+            for _ in 0..81 {
+                game.tick_eyes();
+            }
+            assert!(game.end.eyes.is_empty(), "the eye dies on tick 81");
+            let dropped: Vec<_> = game.dropped.iter().skip(before).map(|d| &d.stack).collect();
+            assert_eq!(dropped, [&ItemStack { count: 1, ..thrown }]);
+        });
     }
 
     /// `endFlashPosition`'s direction: the flash sprite's centre, 100 blocks away.

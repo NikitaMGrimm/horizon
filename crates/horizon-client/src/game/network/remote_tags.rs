@@ -20,8 +20,10 @@ impl Game<'_> {
             Arc::make_mut(&mut r.registries).add_tags(tags);
         }
         if let Some(r) = self.remote.as_ref() {
-            self.server_items = self.server_items(&r.registries);
+            let items = self.server_items(&r.registries);
+            self.set_server_items(items);
         }
+        self.refresh_server_stonecutting();
         self.invalidate_tagged_shader_ids();
         self.refresh_infiniburn();
         self.install_remote_tags();
@@ -241,6 +243,69 @@ mod tests {
                         lava_in_fluid_tag: Some(true),
                     }
                 );
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn piglin_admiration_tracks_server_tags_and_equipment_without_item_use() {
+        use horizon_client::mobs::{Mob, anim};
+        use horizon_core::geometry::Vec3;
+        use horizon_items::equipment::OFFHAND;
+
+        mod_platform::testing::with_mods(Vec::new().into(), || {
+            with_client_game(|game| {
+                let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
+                game.connect_local(pipe, "PiglinTags").unwrap();
+                game.handle_packet(login()).unwrap();
+                let builtin = game.remote.as_ref().unwrap().builtin.clone();
+                let kind = game
+                    .res
+                    .mob_types()
+                    .get("minecraft:piglin")
+                    .unwrap()
+                    .clone();
+                let mut mob = Mob::new(8, kind, Vec3::ZERO, 0.0);
+                mob.extra.left_handed = false;
+                mob.extra
+                    .set_slot_id(OFFHAND, Some("minecraft:gold_ingot".into()));
+                game.mobs.push(mob);
+                let i = game.mobs.len() - 1;
+                let arm = |mob: &Mob| {
+                    let mut poses = anim::Poses::new(&mob.kind.model);
+                    anim::setup(mob, &anim::state(mob, 0.0), &mut poses, &Default::default());
+                    poses.get("left_arm")[3]
+                };
+                game.tick_remote_arm_poses();
+                assert_eq!(arm(&game.mobs[i]), -0.9);
+
+                // Replacing the tag changes an already equipped stack's pose.
+                game.handle_packet(C::UpdateTags(update(
+                    &builtin,
+                    &[(
+                        "minecraft:item",
+                        "minecraft:piglin_loved",
+                        &["minecraft:emerald"],
+                    )],
+                )))
+                .unwrap();
+                game.tick_remote_arm_poses();
+                assert_eq!(arm(&game.mobs[i]), 0.0);
+                game.mobs[i]
+                    .extra
+                    .set_slot_id(OFFHAND, Some("minecraft:emerald".into()));
+                game.tick_remote_arm_poses();
+                assert_eq!(arm(&game.mobs[i]), -0.9);
+                game.mobs[i].extra.set_slot_stack(
+                    OFFHAND,
+                    Some(horizon_client::items::ItemStack::new(
+                        "minecraft:emerald",
+                        0,
+                    )),
+                );
+                game.tick_remote_arm_poses();
+                assert_eq!(arm(&game.mobs[i]), 0.0);
             });
         });
     }

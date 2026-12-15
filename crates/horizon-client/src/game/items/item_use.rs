@@ -58,12 +58,12 @@ impl Game<'_> {
         let kinetic =
             horizon_client::spear::UseTiming::of_stack(stack, info.and_then(|i| i.kinetic_timing));
         let fixed = match &*stack.item {
-            "minecraft:bow" => Some(UseAnimation::Bow),
             "minecraft:crossbow" => Some(UseAnimation::Crossbow),
             "minecraft:trident" => Some(UseAnimation::Trident),
             "minecraft:brush" => Some(UseAnimation::Brush),
             "minecraft:spyglass" => Some(UseAnimation::Spyglass),
             "minecraft:goat_horn" => Some(UseAnimation::TootHorn),
+            _ if info.is_some_and(|i| i.is("minecraft:bow")) => Some(UseAnimation::Bow),
             _ if info.is_some_and(|i| i.bundle) => Some(UseAnimation::Bundle),
             _ => None,
         };
@@ -133,7 +133,8 @@ impl Game<'_> {
         let info = self.items().get(&stack.item);
         let (patched_ticks, patched_blocks) = horizon_client::item_sync::patched_use(stack);
         let mut duration = match &*stack.item {
-            "minecraft:bow" | "minecraft:crossbow" | "minecraft:trident" => 72_000,
+            "minecraft:crossbow" | "minecraft:trident" => 72_000,
+            _ if info.is_some_and(|i| i.is("minecraft:bow")) => 72_000,
             "minecraft:spyglass" => 1200,
             "minecraft:brush" => 200,
             _ if info.is_some_and(|i| i.bundle) => 200,
@@ -163,6 +164,7 @@ impl Game<'_> {
     pub(super) fn mod_use(&self, stack: &ItemStack) -> bool {
         let info = self.items().get(&stack.item);
         !stack.item.starts_with("minecraft:")
+            && !info.is_some_and(|i| i.is("minecraft:bow"))
             && info.is_some()
             && self.consumable(stack).is_none()
             && !self.stack_carries_blocks_attacks(stack, info)
@@ -337,6 +339,10 @@ impl Game<'_> {
                 game.use_start.item = None;
                 return true;
             };
+            if game.quarantine_holds(&stack) {
+                game.stop_using_item(&stack);
+                return false;
+            }
             // `releaseUsing` only for the same item; `stopUsingItem` always,
             // from the stack the use began with.
             let (stack, hand_changed) = match game.use_start.item.take() {
@@ -349,9 +355,12 @@ impl Game<'_> {
             });
             if let Some((uuid, name)) = &player
                 && !hand_changed
-                && &*stack.item == "minecraft:bow"
+                && game
+                    .items()
+                    .get(&stack.item)
+                    .is_some_and(|i| i.is("minecraft:bow"))
                 && let Some(arrow) = game
-                    .projectile_slot("minecraft:bow")
+                    .projectile_slot(&stack.item)
                     .and_then(|slot| game.stack_in(slot).map(|s| s.item.clone()))
             {
                 game.native_player_ready_arrow(*uuid, name, &arrow);
@@ -645,8 +654,8 @@ pub(super) fn held_use_pose(
 #[cfg(test)]
 mod tests {
     use super::{
-        bow_release_power, consumes_at_once, count_down, duration_leaving, held, release_parts,
-        held_use_pose, start_of, tick_left, ticks_left, use_counter_leaving, use_pose,
+        bow_release_power, consumes_at_once, count_down, duration_leaving, held, held_use_pose,
+        release_parts, start_of, tick_left, ticks_left, use_counter_leaving, use_pose,
     };
     use horizon_client::first_person::ItemPose;
     use horizon_core::use_animation::UseAnimation;
@@ -1543,8 +1552,15 @@ pub(super) mod interact_vibration_tests {
             let stack = game.reload_datapacks(false, &[]).unwrap();
             let root = game.options.resources.clone();
             game.world_tables = game.stage_world_tables(&stack, false, &root).unwrap().0;
-            let items =
-                &mut std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).items;
+            let items = std::sync::Arc::make_mut(
+                &mut game
+                    .world_tables
+                    .as_mut()
+                    .and_then(std::sync::Arc::get_mut)
+                    .unwrap()
+                    .items,
+            );
+            let items = std::sync::Arc::make_mut(&mut items.items);
             let mut info = items["minecraft:fishing_rod"].clone();
             info.id = std::sync::Arc::from("ruby:rod");
             info.template = Some(std::sync::Arc::from("minecraft:fishing_rod"));
@@ -1554,8 +1570,15 @@ pub(super) mod interact_vibration_tests {
             );
             items.insert(info.id.clone(), info);
 
-            let items =
-                &mut std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).items;
+            let items = std::sync::Arc::make_mut(
+                &mut game
+                    .world_tables
+                    .as_mut()
+                    .and_then(std::sync::Arc::get_mut)
+                    .unwrap()
+                    .items,
+            );
+            let items = std::sync::Arc::make_mut(&mut items.items);
             let mut stick_info = items["minecraft:stick"].clone();
             stick_info.id = std::sync::Arc::from("ruby:stick");
             stick_info.template = Some(std::sync::Arc::from("minecraft:stick"));
@@ -1589,6 +1612,82 @@ pub(super) mod interact_vibration_tests {
             );
             assert!(game.hook.is_none());
             assert_eq!(game.cast_rod(), None);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }) else {
+            panic!("prepared resources failed to load")
+        };
+    }
+
+    /// `BowItem.use` and `releaseUsing` take a content mod's item copied
+    /// from the bow (`ItemInfo::is`) as a bow: it draws (Bow animation,
+    /// 72000-tick use), shoots, and earns its own `used` statistic. Another
+    /// item is not a bow.
+    #[test]
+    #[ignore = "daily"]
+    fn a_content_mods_bow_draws_and_shoots() {
+        let Some(_) = with_game("minecraft:bow", |game| {
+            let dir = std::env::temp_dir()
+                .join(format!("horizon-content-bow-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("datapacks/bows/data/ruby/tags/item")).unwrap();
+            std::fs::write(
+                dir.join("datapacks/bows/pack.mcmeta"),
+                r#"{"pack":{"description":"fixture"}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("datapacks/bows/data/ruby/tags/item/bows.json"),
+                r#"{"values":["minecraft:bow"]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("datapacks.json"),
+                r#"{"enabled":["file/bows"],"disabled":[]}"#,
+            )
+            .unwrap();
+            game.world_root = dir.clone();
+            let stack = game.reload_datapacks(false, &[]).unwrap();
+            let root = game.options.resources.clone();
+            game.world_tables = game.stage_world_tables(&stack, false, &root).unwrap().0;
+            let items = std::sync::Arc::make_mut(
+                &mut game
+                    .world_tables
+                    .as_mut()
+                    .and_then(std::sync::Arc::get_mut)
+                    .unwrap()
+                    .items,
+            );
+            let items = std::sync::Arc::make_mut(&mut items.items);
+            let mut info = items["minecraft:bow"].clone();
+            info.id = std::sync::Arc::from("ruby:electric_bow");
+            info.template = Some(std::sync::Arc::from("minecraft:bow"));
+            items.insert(info.id.clone(), info);
+            let bow = ItemStack::new("ruby:electric_bow", 1);
+            assert_eq!(game.item_use_animation(&bow), UseAnimation::Bow);
+            assert_eq!(game.use_duration(&bow), 72_000);
+            assert!(
+                super::super::remote::item_has_use(
+                    game.items().get("ruby:electric_bow").unwrap()
+                ),
+                "remote use accepts content bows"
+            );
+            *game.held_mut() = Some(bow.clone());
+            game.creative = false;
+            game.inventory[9] = Some(ItemStack::new("minecraft:arrow", 4));
+            let before = game.creatures.projectiles.len();
+            let used_before = game.stats.get("used", "ruby:electric_bow");
+            let vanilla_before = game.stats.get("used", "minecraft:bow");
+            game.release_bow(&bow, 20);
+            assert_eq!(
+                game.creatures.projectiles.len(),
+                before + 1,
+                "the mod's bow shoots"
+            );
+            assert_eq!(game.stats.get("used", "ruby:electric_bow"), used_before + 1);
+            assert_eq!(
+                game.stats.get("used", "minecraft:bow"),
+                vanilla_before
+            );
             std::fs::remove_dir_all(&dir).unwrap();
         }) else {
             panic!("prepared resources failed to load")
@@ -1743,13 +1842,8 @@ mod finish_remainder_tests {
         assert_eq!(&*left.item, "minecraft:bowl");
 
         let plain = ItemStack::new("minecraft:mushroom_stew", 1);
-        let left = finish_remaining(
-            &plain,
-            Some("minecraft:glass_bottle".into()),
-            false,
-            true,
-        )
-        .unwrap();
+        let left =
+            finish_remaining(&plain, Some("minecraft:glass_bottle".into()), false, true).unwrap();
         assert_eq!(&*left.item, "minecraft:glass_bottle");
 
         let mut removed = plain.clone();
@@ -1758,7 +1852,8 @@ mod finish_remainder_tests {
             Some(Tag::compound(Vec::<(&str, Tag)>::new())),
         );
         assert!(
-            finish_remaining(&removed, Some("minecraft:glass_bottle".into()), false, true).is_none()
+            finish_remaining(&removed, Some("minecraft:glass_bottle".into()), false, true)
+                .is_none()
         );
     }
 }

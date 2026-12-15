@@ -1,7 +1,7 @@
 //! Abilities, pushing, and ticking the server's entities on the client.
 
-use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 use super::*;
+use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 
 impl Game<'_> {
     /// The last `ClientboundPlayerAbilities` the server sent, on a client.
@@ -153,6 +153,7 @@ impl Game<'_> {
     }
     /// Humanoid held arm poses, once the tick has set equipment and use state.
     pub(super) fn tick_remote_arm_poses_body(&mut self) {
+        let items = world_items!(self);
         for i in 0..self.mobs.len() {
             let m = &self.mobs[i];
             if !horizon_client::mobs::anim::extracts_humanoid(m) {
@@ -187,6 +188,7 @@ impl Game<'_> {
                     })
             });
             self.mobs[i].extra.held_arm_pose = poses;
+            horizon_client::mobs::piglin::extract_admiration(&mut self.mobs[i], items);
             if let Some(duration) = charge_duration {
                 self.mobs[i].extra.ints[5] = duration;
             }
@@ -294,6 +296,49 @@ impl Game<'_> {
         } else {
             Vec::new()
         };
+        // Guardian.aiStep's client branch: a guardian with an active attack
+        // target turns its head toward the target's eyes from this client's
+        // positions, by network entity id and eye point.
+        let guardian_aims: Vec<(i32, [f64; 3])> = if self.mobs.iter().any(|m| {
+            matches!(
+                m.species(),
+                horizon_client::mobs::Species::Guardian
+                    | horizon_client::mobs::Species::ElderGuardian
+            )
+        }) {
+            use horizon_client::mobs::Who;
+            let own = self
+                .remote
+                .as_ref()
+                .zip(self.eye_position())
+                .map(|(r, eye)| (r.entity_id, eye));
+            let mut aims = Vec::new();
+            for g in &self.mobs {
+                if !matches!(
+                    g.species(),
+                    horizon_client::mobs::Species::Guardian
+                        | horizon_client::mobs::Species::ElderGuardian
+                ) || !g.extra.flag
+                {
+                    continue;
+                }
+                let look = match g.ai.target {
+                    Some(Who::Player) => own.map(|(_, eye)| eye),
+                    Some(Who::Mob(id)) => self
+                        .mobs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| [t.position.x, t.eye_y(), t.position.z]),
+                    None => None,
+                };
+                if let Some(look) = look {
+                    aims.push((g.id as i32, look));
+                }
+            }
+            aims
+        } else {
+            Vec::new()
+        };
         // ExperienceOrb.followNearbyPlayer: the players an orb may go for,
         // their feet and the point `eyeHeight / 2` above them. Skip building when no orbs exist.
         let followed: Vec<([f64; 3], [f64; 3])> = if self.orbs.is_empty() {
@@ -370,6 +415,20 @@ impl Game<'_> {
         } else {
             Vec::new()
         };
+        // `BodyRotationControl.notCarryingMobPassengers`: the passengers that are a `Mob`, for
+        // the vehicles whose first passenger (`SetPassengers`) is one of them.
+        let mob_passengers: std::collections::HashSet<u32> =
+            self.remote.as_ref().map_or_else(Default::default, |r| {
+                self.mobs
+                    .iter()
+                    .filter(|m| {
+                        m.extra.mount.is_some()
+                            && horizon_client::mobs::riders::is_mob(m)
+                            && !r.level_players.contains_key(&(m.id as i32))
+                    })
+                    .map(|m| m.id)
+                    .collect()
+            });
         let Some(r) = self.remote.as_mut() else {
             return;
         };
@@ -504,6 +563,21 @@ impl Game<'_> {
             {
                 place_interpolated(m, at);
             }
+            // Guardian.aiStep's client branch: the head turns toward the
+            // attack target's eyes (and the body yaw follows it) before the
+            // synced head rotation lerps it below.
+            if matches!(
+                m.species(),
+                horizon_client::mobs::Species::Guardian
+                    | horizon_client::mobs::Species::ElderGuardian
+            ) && m.extra.flag
+            {
+                if let Some(&(_, look)) = guardian_aims.iter().find(|(id, _)| *id == m.id as i32) {
+                    horizon_client::mobs::guardian::client_aim(m, look);
+                } else {
+                    m.yaw = m.head_yaw;
+                }
+            }
             // `ClientLevel.tickNonPassenger`'s `commonTick` interpolated the
             // entity before `Player.tick`, which `Pre` precedes.
             if let Some(player) = player_ref {
@@ -581,7 +655,15 @@ impl Game<'_> {
                     m.previous_head_pitch = 0.0;
                 }
             } else if m.alive() {
+                m.ai.body.mob_passenger = m
+                    .extra
+                    .rider
+                    .is_some_and(|rider| mob_passengers.contains(&rider));
                 m.body_rotation_tick();
+                // A mannequin's swim amount and wings, from its synched pose.
+                if &*m.kind.id == "minecraft:mannequin" {
+                    m.tick_avatar_pose(m.fluids.in_water);
+                }
             }
             // Squid.aiStep; WalkAnimationState.update from the horizontal distance.
             horizon_client::mobs::aquatic::squid_client_step(m, &mut mob_fx);

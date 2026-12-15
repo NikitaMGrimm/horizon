@@ -392,7 +392,7 @@ impl Game<'_> {
     pub(super) fn craft_recipe(&self) -> Option<(String, ItemStack)> {
         let n = self.craft_size;
         let grid: Vec<Option<ItemStack>> = (0..n * n).map(|i| self.craft_grid[i].clone()).collect();
-        let scale = |id: i32| self.maps.data.get(&id).map(|m| m.scale);
+        let scale = |id: i32| self.maps.data.get(id).map(|m| m.scale);
         self.recipes()
             .find_for(
                 &self.loop_context,
@@ -477,7 +477,13 @@ impl Game<'_> {
                         }
                     };
                     // `AbstractFurnaceScreen.extractBackground`: a standalone texture.
-                    batch.texture_blit_baked(atlas, tex, [ox, oy, 176.0, 166.0], [0.0; 2], [256.0; 2]);
+                    batch.texture_blit_baked(
+                        atlas,
+                        tex,
+                        [ox, oy, 176.0, 166.0],
+                        [0.0; 2],
+                        [256.0; 2],
+                    );
                     self.draw_screen_phase(
                         batch,
                         horizon_client::screen_draw::RenderPhase::Background,
