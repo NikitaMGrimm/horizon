@@ -61,6 +61,13 @@ pub struct Parts {
     pub(crate) settings: Vec<(&'static str, crate::SettingSpec)>,
     /// Touch buttons by owner, in registration order (`Registrar::register_touch_button`).
     pub(crate) touch_buttons: Vec<(&'static str, crate::TouchButtonSpec)>,
+    /// Categories by owner and setting key (`Registrar::categorize_setting`), one entry per
+    /// setting: a later call replaces the earlier category.
+    pub(crate) setting_categories: Vec<(&'static str, String, String)>,
+    /// Visibility rules by owner and setting key (`Registrar::show_setting_when_choice`):
+    /// `(owner, key, when_key, when_value)`, one entry per setting, a later call replacing the
+    /// earlier rule.
+    pub(crate) setting_visibility: Vec<(&'static str, String, String, crate::SettingValue)>,
     /// Block parts, and block entity parts as the block parts they also are.
     pub(crate) blocks: HashMap<Box<str>, Vec<Attached<dyn BlockPart>>>,
     /// Block entity parts by block, for the hooks asked by block (`block_entity`, `screen`).
