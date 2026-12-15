@@ -359,7 +359,7 @@ mod tests {
     ];
 
     #[test]
-    fn an_old_sdk_payload_still_decodes() {
+    fn an_old_four_field_payload_still_decodes() {
         let mut input = Reader::new(OLD_SETTING_SPEC_BYTES);
         assert_eq!(
             input.take::<SettingSpec>().unwrap(),
