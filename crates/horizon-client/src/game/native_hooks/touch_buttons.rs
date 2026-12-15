@@ -12,11 +12,14 @@ impl Game<'_> {
     pub(in crate::game) fn touch_mode(&self) -> Option<mod_api::TouchMode> {
         Some(touch_mode(self.touch_settings.mode))
     }
-    /// The calling mod's touch buttons as the game merged them into the layout,
-    /// with effective placements for the current mode.
-    pub(in crate::game) fn touch_buttons(&self, mod_id: &str) -> Vec<mod_api::TouchButtonView> {
+    /// The merged layout with each button's owner and spec, for the readback
+    /// below. The buttons (`entry.button`, player's first, then mods') are
+    /// exactly the transient list the touch controls draw and hit-test
+    /// (`TouchControls::set_merged_custom_buttons`); mod entries never enter
+    /// the player's saved settings.
+    fn merged_touch_layout(&self) -> Vec<MergedTouchButton<'static>> {
         let owned = &self.touch_settings;
-        let merged = merged_touch_buttons(
+        merged_touch_buttons(
             owned,
             mod_api::__private::touch_buttons(),
             |owner, id| {
@@ -30,7 +33,13 @@ impl Game<'_> {
                         .0,
                 )
             },
-        );
+        )
+    }
+    /// The calling mod's touch buttons as the game merged them into the layout,
+    /// with effective placements for the current mode.
+    pub(in crate::game) fn touch_buttons(&self, mod_id: &str) -> Vec<mod_api::TouchButtonView> {
+        let owned = &self.touch_settings;
+        let merged = self.merged_touch_layout();
         let mode = owned.mode;
         let aspect = self.touch_aspect();
         merged
@@ -74,8 +83,10 @@ struct MergedTouchButton<'a> {
 /// The player's saved buttons first, then the mods' registered buttons in
 /// registration order, deduplicated by key token and capped at
 /// [`MAX_TOUCH_BUTTONS`], never persisted. A bare key id is resolved to the token
-/// the touch layer understands by `resolve`; a button whose key cannot be
-/// resolved, or whose token the layout does not know, is dropped.
+/// the touch layer understands by `resolve` (the owning mod's mapping wins,
+/// even when its id looks like a token); a literal token is taken as given only
+/// when no mapping resolves. A button whose key cannot be resolved, or whose
+/// token the layout does not know, is dropped.
 fn merged_touch_buttons<'a>(
     owned: &TouchSettings,
     specs: &'a [(&'a str, TouchButtonSpec)],
@@ -94,13 +105,12 @@ fn merged_touch_buttons<'a>(
         if merged.len() >= MAX_TOUCH_BUTTONS {
             break;
         }
-        let token = if spec.key_is_token() {
-            spec.key.clone()
-        } else {
-            let Some(token) = resolve(owner, &spec.key) else {
-                continue;
-            };
-            token
+        // The owning mod's registered mapping resolves first, even when its id
+        // looks like a token (`key.zoom`); a literal token is the fallback.
+        let token = match resolve(owner, &spec.key) {
+            Some(token) => token,
+            None if spec.key_is_token() => spec.key.clone(),
+            None => continue,
         };
         // The layout's backstop: a well-shaped token that names nothing is dropped.
         if !CustomButton::valid_token(&token) {
@@ -191,9 +201,10 @@ mod tests {
     }
 
     fn owned_with(buttons: Vec<CustomButton>) -> TouchSettings {
-        let mut owned = TouchSettings::default();
-        owned.custom_buttons = buttons;
-        owned
+        TouchSettings {
+            custom_buttons: buttons,
+            ..Default::default()
+        }
     }
 
     fn resolve_known(owner: &str, id: &str) -> Option<String> {
@@ -229,6 +240,23 @@ mod tests {
         let merged = merged_touch_buttons(&owned, &specs, resolve_known);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].button.key, "key.keyboard.x");
+    }
+
+    #[test]
+    fn a_mapping_id_that_looks_like_a_token_resolves_to_its_mapping_first() {
+        let owned = owned_with(vec![]);
+        // `key.zoom` starts with `key.`, but it is this mod's mapping id (to
+        // `key.keyboard.y`): the mapping wins over the literal-token reading,
+        // which names nothing the layout knows.
+        let specs = [("first", TouchButtonSpec::new("zoomer", "key.zoom", "Zoomer"))];
+        let merged = merged_touch_buttons(&owned, &specs, |owner, id| {
+            (owner == "first" && id == "key.zoom").then(|| "key.keyboard.y".to_owned())
+        });
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].button.key, "key.keyboard.y");
+        // With no such mapping the same key is a literal token, and dropped.
+        let merged = merged_touch_buttons(&owned, &specs, |_, _| None);
+        assert!(merged.is_empty());
     }
 
     #[test]
@@ -322,16 +350,20 @@ mod tests {
 
     #[test]
     fn an_effective_placement_mirrors_for_left_hands_and_stays_on_screen() {
-        let mut owned = TouchSettings::default();
-        owned.left_handed = true;
-        owned.button_scale = 1.0;
+        let owned = TouchSettings {
+            left_handed: true,
+            button_scale: 1.0,
+            ..Default::default()
+        };
         let button = CustomButton {
             key: "key.keyboard.z".to_owned(),
             layouts: [Placement::new(0.8, 0.6, 0.2); 3],
         };
         let placement =
             effective_touch_placement(&button, &owned, LayoutMode::Crosshair, 16.0 / 9.0);
-        assert_eq!(placement.center, [0.2, 0.6]);
+        // Mirrored: 1.0 - 0.8 is not exactly 0.2 in f32, so compare with a tolerance.
+        assert!((placement.center[0] - 0.2).abs() < 1e-6, "{placement:?}");
+        assert!((placement.center[1] - 0.6).abs() < 1e-6, "{placement:?}");
         assert_eq!(placement.size, 0.2);
         assert_eq!(placement.opacity, 0.65);
 
@@ -341,8 +373,11 @@ mod tests {
         };
         let placement = effective_touch_placement(&wide, &owned, LayoutMode::Crosshair, 16.0 / 9.0);
         // Mirrored to 0.01, then clamped to half the button's width from the edge.
-        assert_eq!(placement.center[0], 0.1125);
-        assert_eq!(placement.center[1], 0.5);
+        assert!(
+            (placement.center[0] - 0.1125).abs() < 1e-6,
+            "{placement:?}"
+        );
+        assert!((placement.center[1] - 0.5).abs() < 1e-6, "{placement:?}");
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub const TOUCH_BUTTON_UNASSIGNED: &str = "key.keyboard.unknown";
 /// The touch layout mode the player saved: which placements of a button apply.
 /// Mirrors the render crate's `touch::layout::Mode`, in the same order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub enum TouchMode {
     /// A joystick moves; attack and use act on the crosshair.

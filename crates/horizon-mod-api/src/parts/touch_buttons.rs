@@ -58,12 +58,20 @@ pub mod tests {
             "a refused button is the mod's error, not startup's"
         );
 
-        // A second mod firing the same key refuses startup, and its button is
-        // not installed.
-        registrar.mod_id = "second";
-        registrar.register_key_mapping(KeyRegistration::new("zoom", "key.keyboard.z"));
+        // A mapping id that looks like a token (`key.zoom`) still resolves to
+        // the mapping first: the button fires its key, so a literal token for
+        // that same key conflicts with it instead of registering beside it.
+        registrar.register_key_mapping(KeyRegistration::new("key.zoom", "key.keyboard.y"));
         assert_eq!(
-            registrar.register_touch_button(TouchButtonSpec::new("zoom", "zoom", "Zoom")),
+            registrar.register_touch_button(TouchButtonSpec::new("zoomer", "key.zoom", "Zoomer")),
+            Ok(())
+        );
+        assert_eq!(
+            registrar.register_touch_button(TouchButtonSpec::new(
+                "why",
+                "key.keyboard.y",
+                "Why"
+            )),
             Ok(())
         );
         assert_eq!(registrar.refused.len(), 1);
@@ -72,9 +80,28 @@ pub mod tests {
                 .parts
                 .touch_buttons
                 .iter()
+                .map(|(_, spec)| spec.id.as_str())
+                .collect::<Vec<_>>(),
+            ["zoom", "jump", "use", "zoomer"]
+        );
+
+        // A second mod firing the same key refuses startup, and its button is
+        // not installed.
+        registrar.mod_id = "second";
+        registrar.register_key_mapping(KeyRegistration::new("zoom", "key.keyboard.z"));
+        assert_eq!(
+            registrar.register_touch_button(TouchButtonSpec::new("zoom", "zoom", "Zoom")),
+            Ok(())
+        );
+        assert_eq!(registrar.refused.len(), 2);
+        assert_eq!(
+            registrar
+                .parts
+                .touch_buttons
+                .iter()
                 .map(|(owner, _)| *owner)
                 .collect::<Vec<_>>(),
-            ["first", "first", "first"]
+            ["first", "first", "first", "first"]
         );
 
         // An unassigned button fires nothing, so it never conflicts.
@@ -86,26 +113,26 @@ pub mod tests {
             )),
             Ok(())
         );
-        assert_eq!(registrar.refused.len(), 1);
+        assert_eq!(registrar.refused.len(), 2);
     }
 }
 
-/// The token a button fires, if the touch layer can take it: a `key.*` or
-/// `action:*` token as given, or a bare id resolved to the owning mod's key
-/// mapping default. None when a bare id names no mapping of that mod.
+/// The token a button fires, if the touch layer can take it: the owning mod's
+/// registered mapping named by a bare `key` (resolved first, even when the
+/// mapping's id looks like a token, as `key.zoom` does), else a `key.*` or
+/// `action:*` token as given. None when a bare id names no mapping of that mod.
 fn token_of(
     button: &crate::TouchButtonSpec,
     owner: &str,
     mappings: &[(&'static str, crate::KeyRegistration)],
 ) -> Option<String> {
-    if button.key_is_token() {
-        Some(button.key.clone())
-    } else {
-        mappings
-            .iter()
-            .find(|(mapping_owner, mapping)| *mapping_owner == owner && mapping.id == button.key)
-            .map(|(_, mapping)| mapping.key.clone())
+    if let Some(mapping) = mappings
+        .iter()
+        .find(|(mapping_owner, mapping)| *mapping_owner == owner && mapping.id == button.key)
+    {
+        return Some(mapping.1.key.clone());
     }
+    button.key_is_token().then(|| button.key.clone())
 }
 
 impl TouchButtonsRegistrar for PartRegistrar {

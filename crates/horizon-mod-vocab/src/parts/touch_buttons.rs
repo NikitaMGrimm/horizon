@@ -11,8 +11,9 @@ pub trait TouchButtonsRegistrar {
     /// [`TouchButtonSpec::check`](crate::TouchButtonSpec::check) refuses, or an
     /// id the mod registered already, is not registered and comes back as the
     /// error. A bare `key` must name a key mapping this mod registered, so the
-    /// button fires the player's current binding for it; a `key.keyboard.*` or
-    /// `action:*` token is taken as given, and the layout's sanitize is the
+    /// button fires the player's current binding for it; this resolution wins
+    /// even when the mapping's id looks like a token (`key.zoom`). Otherwise a
+    /// `key.keyboard.*` or `action:*` token is taken as given, and the layout's sanitize is the
     /// backstop for a token that names nothing. A button whose key token
     /// another installed mod's button already fires refuses startup, as a
     /// conflicting key mapping does.

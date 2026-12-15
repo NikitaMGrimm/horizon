@@ -97,7 +97,7 @@ impl TouchControls {
 
     /// Custom button `index` on this surface, mirrored and scaled like the rest.
     pub(super) fn custom_placement(&self, index: usize) -> Placement {
-        let mut p = self.settings.custom_buttons[index].layouts[self.settings.mode.index()];
+        let mut p = self.custom_button_layout()[index].layouts[self.settings.mode.index()];
         if self.settings.left_handed {
             p.center[0] = 1.0 - p.center[0];
         }
@@ -106,7 +106,7 @@ impl TouchControls {
 
     /// The custom button under `point`, the last-drawn one first.
     pub fn custom_at(&self, point: [f32; 2]) -> Option<usize> {
-        (0..self.settings.custom_buttons.len())
+        (0..self.custom_button_layout().len())
             .rev()
             .find(|&i| layout::contains(self.custom_placement(i).rect(self.aspect()), point))
     }
@@ -146,7 +146,7 @@ impl TouchControls {
             return true;
         }
         if started && let Some(index) = self.custom_at(point) {
-            let token = self.settings.custom_buttons[index].key.clone();
+            let token = self.custom_button_layout()[index].key.clone();
             if token == UNASSIGNED {
                 return false;
             }
@@ -187,7 +187,7 @@ impl TouchControls {
     }
 
     pub(super) fn draw_custom(&self, b: &mut HudBatch, a: &HudAtlas) {
-        for (i, button) in self.settings.custom_buttons.iter().enumerate() {
+        for (i, button) in self.custom_button_layout().iter().enumerate() {
             let p = self.custom_placement(i);
             if p.opacity <= 0.0 {
                 continue;

@@ -112,6 +112,11 @@ pub struct TouchControls {
     fingers: BTreeMap<u64, (Role, [f32; 2])>,
     /// The key or action each custom button finger holds.
     custom_fingers: BTreeMap<u64, String>,
+    /// A transient merged layout (the player's buttons, then mods') supplied
+    /// by the game with [`Self::set_merged_custom_buttons`]: drawn and hit
+    /// tested instead of the saved `settings.custom_buttons`, and never
+    /// saved. `None` uses the saved buttons.
+    merged_custom_buttons: Option<Vec<CustomButton>>,
     /// Presses that must reach the game even if released before the next poll.
     pending: PadState,
     /// Key or action presses for the game's key bindings: (token, down).
@@ -134,6 +139,22 @@ impl TouchControls {
     /// The surface size in pixels; controls stay square on any shape.
     pub fn viewport(&mut self, width: u32, height: u32) {
         self.aspect = width.max(1) as f32 / height.max(1) as f32;
+    }
+
+    /// Supply the transient merged custom-button layout (the player's saved
+    /// buttons, then mods' registered ones): it replaces the saved buttons
+    /// for drawing and hit testing until replaced, and is never written to
+    /// the player's settings file.
+    pub fn set_merged_custom_buttons(&mut self, buttons: Vec<CustomButton>) {
+        self.merged_custom_buttons = Some(buttons);
+    }
+
+    /// The custom buttons drawn and hit tested: the supplied merged layout
+    /// when the game gave one, else the player's saved buttons.
+    fn custom_button_layout(&self) -> &[CustomButton] {
+        self.merged_custom_buttons
+            .as_deref()
+            .unwrap_or(&self.settings.custom_buttons)
     }
 
     fn aspect(&self) -> f32 {

@@ -160,6 +160,40 @@ fn saved_buttons_survive_and_bad_ones_are_dropped() {
 }
 
 #[test]
+fn a_supplied_merged_layout_is_drawn_and_pressed_without_touching_saved_buttons() {
+    let a = crate::hud::HudAtlas::build(&crate::resource_source::ResourceSource::directory(
+        std::path::PathBuf::from("/nonexistent/horizon-touch-custom"),
+    ))
+    .unwrap();
+    let count = |t: &TouchControls| {
+        let mut b = crate::hud::HudBatch::new(
+            [1920, 1080],
+            crate::hud::GuiScale {
+                requested: 0,
+                unicode: false,
+            },
+        );
+        t.draw(&mut b, &a);
+        b.vertices.len()
+    };
+    let mut t = TouchControls::default();
+    t.viewport(1920, 1080);
+    let without = count(&t);
+    // A mod's button, merged by the game: not in the saved settings at all.
+    t.set_merged_custom_buttons(vec![CustomButton::new("key.keyboard.z".into(), 0)]);
+    assert!(t.settings.custom_buttons.is_empty());
+    assert!(count(&t) > without, "the merged button is drawn");
+    let p = t.custom_placement(0).center;
+    assert_eq!(t.custom_at(p), Some(0));
+    t.update(1, p, true, false);
+    assert_eq!(t.key_events(), [("key.keyboard.z".into(), true)]);
+    t.update(1, p, false, true);
+    assert_eq!(t.key_events(), [("key.keyboard.z".into(), false)]);
+    // Nothing entered the saved (persisted) settings.
+    assert!(t.settings.custom_buttons.is_empty());
+}
+
+#[test]
 fn custom_buttons_are_drawn() {
     let a = crate::hud::HudAtlas::build(&crate::resource_source::ResourceSource::directory(
         std::path::PathBuf::from("/nonexistent/horizon-touch-custom"),

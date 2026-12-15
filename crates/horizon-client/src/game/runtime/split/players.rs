@@ -354,11 +354,16 @@ impl Split<'_> {
                 .p1_server()
                 .ok_or_else(|| horizon_client::lang::tr("horizon.splitscreen.no_world", &[]))?),
         };
+        // This profile's touch layout, beside its options.txt: the guest was
+        // loaded from the scratch `.joining/` file (or its previous profile).
+        let touch_path = options.with_file_name("horizon-touch.json");
         self.guests[i].options = options;
         self.turn(i + 1);
         let guest = &mut self.guests[i];
         // Its profile page closes as it goes in.
         guest.game.set_screen(crate::game::Screen::Playing);
+        guest.game.touch_settings =
+            horizon_client_render::touch::Settings::load(&touch_path);
         settings.extras.agent_control &= guest.game.options.control.is_some();
         guest.game.settings = settings;
         guest.game.options.player_name = Some(name.clone());
