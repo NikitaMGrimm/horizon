@@ -248,7 +248,7 @@ impl ControlCameraPath {
 
 fn parse_control_camera_keyframe(
     words: &[&str],
-    default_roll: f32,
+    previous_track_roll: f32,
     default_fov: f32,
 ) -> Result<CameraKeyframe> {
     const USAGE: &str = "usage: camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV]";
@@ -276,7 +276,9 @@ fn parse_control_camera_keyframe(
         position: [x, y, z],
         yaw,
         pitch: pitch.clamp(-90.0, 90.0),
-        roll: roll.unwrap_or(default_roll),
+        // Studio stores the Z rotation. Camera.setRotation renders -roll.
+        // An inherited value is already in the track's convention.
+        roll: roll.map_or(previous_track_roll, |degrees| -degrees),
         fov: fov.unwrap_or(default_fov).clamp(1.0, 179.0),
     })
 }
@@ -286,7 +288,7 @@ fn control_camera_from_pose(pose: EvaluatedPose) -> ControlCamera {
         position: Vec3::new(pose.position.x, pose.position.y, pose.position.z),
         yaw: pose.yaw,
         pitch: pose.pitch,
-        roll: Some(pose.roll),
+        roll: Some(-pose.roll),
         fov: Some(pose.fov.clamp(1.0, 179.0)),
     }
 }
@@ -2746,7 +2748,7 @@ mod tests {
             80.0,
         )
         .unwrap();
-        assert_eq!(keyframe.roll, 15.0);
+        assert_eq!(keyframe.roll, -15.0);
         assert_eq!(keyframe.fov, 179.0);
         assert!(
             parse_control_camera_keyframe(
@@ -2756,6 +2758,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn camera_path_interpolates_the_rendered_orientation_when_turning_and_rolling() {
+        let mut track = CameraTrack::new();
+        for line in [
+            "camera path add 0 0 64 0 0 0",
+            "camera path add 1000 0 64 0 90 0 --roll 90",
+            "camera path add 2000 0 64 0 90 0",
+        ] {
+            let previous = track.keyframes.last().map_or(0.0, |key| key.roll);
+            let words = line.split_whitespace().collect::<Vec<_>>();
+            track.insert(parse_control_camera_keyframe(&words, previous, 70.0).unwrap());
+        }
+        // Halfway from identity to Y(-90) Z(-90), the unit quaternion is
+        // (1, -1, -1, 3) / sqrt(12). A reversed roll flips the pitch.
+        let mid = control_camera_from_pose(track.evaluate(500).unwrap());
+        assert!((mid.yaw - 45.0).abs() < 0.001);
+        assert!((mid.pitch + 19.47122).abs() < 0.001);
+        assert!((mid.roll.unwrap() - 45.0).abs() < 0.001);
+        let end = control_camera_from_pose(track.evaluate(2000).unwrap());
+        assert_eq!(end.roll, Some(90.0));
     }
 
     #[test]
