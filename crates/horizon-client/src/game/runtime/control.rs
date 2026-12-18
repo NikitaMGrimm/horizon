@@ -1856,8 +1856,13 @@ impl Game<'_> {
                 let folder = arg(1)?;
                 let seed = words.get(2).map(|s| s.parse::<i64>()).transpose()?;
                 let creative = words.get(3) == Some(&"creative");
+                let refusal = self.title.as_ref().and_then(|t| t.open_refusal(folder));
+                // The title shows the refusal too; the client hears it instead of `ok`.
                 self.open_world(folder, Some(folder), seed, creative, None)?;
-                ok()
+                match refusal {
+                    Some(why) => Err(why.into()),
+                    None => ok(),
+                }
             }
             "connect" => {
                 if self.title.is_none() {
@@ -2037,7 +2042,7 @@ impl Game<'_> {
             Screen::Mod => "mod",
             Screen::HudEditor => "hud-editor",
             Screen::Studio => "studio",
-            Screen::EmoteWheel => "emote-wheel",
+            Screen::Overlay(_) => self.overlay_control_name().unwrap_or("overlay"),
         }
     }
 
@@ -2223,6 +2228,10 @@ impl Game<'_> {
             "frames": self.frames,
             "ticks": self.ticks,
             "day_time": self.world.day_time,
+            "weather": {
+                "raining": self.world.weather.raining,
+                "thundering": self.world.weather.thundering,
+            },
             "music": self.music.current(&self.audio.engine),
             "sounds": self.audio.census(),
             "fishing": self.hook_status(),
@@ -2284,7 +2293,12 @@ impl Game<'_> {
         // Primed TNT, falling blocks, projectiles, tridents and end crystals.
         status["projectiles"] = json!(self.projectiles_status());
         let mut fangs_vertices = Vec::new();
-        self.fangs_geometry(glam::DVec3::ZERO, 0.5, &mut fangs_vertices);
+        {
+            let mut draw = self.fangs_geometry(glam::DVec3::ZERO, 0.5);
+            for fangs in &self.fangs.list {
+                draw(fangs, &mut fangs_vertices);
+            }
+        }
         status["fangs_vertices"] = json!(fangs_vertices.len());
         status["maps"] = json!(self.maps_status());
         // The particles made so far, by type.

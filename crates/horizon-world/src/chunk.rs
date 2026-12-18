@@ -30,6 +30,27 @@ fn bits_for_palette(len: usize, min: u8) -> u8 {
     }
 }
 
+/// Copies every compound entry except `"palette"` and `"data"`, avoiding a
+/// full clone of the palette list and packed long array in the common case.
+fn extra_fields(
+    map: &Compound,
+    palette_key: &JavaString,
+    data_key: &JavaString,
+    has_data: bool,
+) -> Compound {
+    let known = if has_data { 2 } else { 1 };
+    if map.len() <= known {
+        return Compound::new();
+    }
+    let mut extra = Compound::new();
+    for (k, v) in map {
+        if k != palette_key && k != data_key {
+            extra.insert(k.clone(), v.clone());
+        }
+    }
+    extra
+}
+
 /// `BlockEntity.getPosFromTag(chunk, tag)`: a saved block entity's `x`, `y`,
 /// `z`, moved into `chunk` when the tag names another chunk. Vanilla warns
 /// about such a save and keeps only the low four bits of each coordinate, so
@@ -80,35 +101,61 @@ impl PalettedContainer {
         let Tag::Compound(map) = tag else {
             return Err(invalid("palette container is not a compound"));
         };
-        let Some(Tag::List(palette)) = map.get(&key("palette")) else {
+        let palette_key = key("palette");
+        let Some(Tag::List(palette)) = map.get(&palette_key) else {
             return Err(invalid("missing palette list"));
         };
-        let first = palette.first().ok_or_else(|| invalid("empty palette"))?;
-        let mut result = Self::uniform(first.clone(), entries, min_bits)?;
+        if palette.is_empty() {
+            return Err(invalid("empty palette"));
+        }
+        if entries == 0 || !(1..=32).contains(&min_bits) {
+            return Err(invalid("invalid palette dimensions"));
+        }
         if palette.len() > i32::MAX as usize || palette.iter().any(|t| matches!(t, Tag::End)) {
             return Err(invalid("invalid palette"));
         }
-        result.palette = palette.clone();
         let bits = bits_for_palette(palette.len(), min_bits);
-        if bits > 0 {
-            let Some(Tag::LongArray(words)) = map.get(&key("data")) else {
+        let data_key = key("data");
+        let storage = if bits > 0 {
+            let Some(Tag::LongArray(words)) = map.get(&data_key) else {
                 return Err(invalid("nonuniform palette is missing data"));
             };
             let storage =
                 PackedStorage::from_words(bits, entries, words.iter().map(|&w| w as u64).collect())
                     .map_err(|e| invalid(e.to_string()))?;
-            for index in 0..entries {
-                if storage.get(index).unwrap() as usize >= palette.len() {
+            let palette_len = palette.len();
+            if entries <= 4096 {
+                let mut indices = [0u32; 4096];
+                storage.unpack_into(&mut indices[..entries]);
+                if indices[..entries]
+                    .iter()
+                    .any(|&id| id as usize >= palette_len)
+                {
                     return Err(invalid("palette index outside palette"));
                 }
+            } else if storage
+                .unpack()
+                .into_iter()
+                .any(|id| id as usize >= palette_len)
+            {
+                return Err(invalid("palette index outside palette"));
             }
-            result.aliases = duplicate_palette_slots(palette);
-            result.storage = Some(storage);
-        }
-        result.extra = map.clone();
-        result.extra.remove(&key("palette"));
-        result.extra.remove(&key("data"));
-        Ok(result)
+            Some(storage)
+        } else {
+            None
+        };
+        Ok(Self {
+            palette: palette.clone(),
+            aliases: if bits > 0 {
+                duplicate_palette_slots(palette)
+            } else {
+                None
+            },
+            storage,
+            entries,
+            min_bits,
+            extra: extra_fields(map, &palette_key, &data_key, bits > 0),
+        })
     }
 
     pub fn bits(&self) -> u8 {
@@ -126,11 +173,25 @@ impl PalettedContainer {
     }
 
     pub fn set(&mut self, index: usize, value: Tag) -> io::Result<Tag> {
-        let old = self.get(index)?.clone();
+        if index >= self.entries {
+            return Err(invalid("section index out of bounds"));
+        }
         if matches!(value, Tag::End) {
             return Err(invalid("End cannot be a palette entry"));
         }
+        // The slot the cell holds now, without cloning its tag: the old tag
+        // is only materialized when the value actually changes.
+        let current = self
+            .storage
+            .as_ref()
+            .map_or(0, |s| s.get(index).unwrap() as usize);
         let id = if let Some(id) = self.palette.iter().position(|v| *v == value) {
+            if id == current {
+                // The cell already holds this value: the tag moved in is
+                // itself the previous value, so hand it back instead of
+                // cloning the palette slot's copy.
+                return Ok(value);
+            }
             id
         } else {
             if self.palette.len() >= i32::MAX as usize {
@@ -147,9 +208,13 @@ impl PalettedContainer {
                 }
                 self.storage = Some(next);
             }
+            // The pushed value is the one just compared against every slot,
+            // so its id is known without moving it into the palette yet.
+            let id = self.palette.len();
             self.palette.push(value);
-            self.palette.len() - 1
+            id
         };
+        let old = self.palette[current].clone();
         if let Some(storage) = &mut self.storage {
             storage
                 .set(index, id as u32)
@@ -159,27 +224,68 @@ impl PalettedContainer {
     }
 
     /// Maps unpacked cell indices into a minimal first-use palette, hashing each
-    /// distinct palette slot at most once rather than once per cell.
-    fn remap_first_use<'a>(palette_src: &'a [Tag], indices: &mut [u32]) -> Vec<&'a Tag> {
+    /// distinct palette slot at most once rather than once per cell. When
+    /// `dedup` is false the source slots are already pairwise distinct (the
+    /// container records duplicate slots in `aliases`, and `set` never pushes
+    /// a tag equal to an existing slot), so first use alone decides the new
+    /// order and no tag is hashed.
+    fn remap_first_use<'a>(
+        palette_src: &'a [Tag],
+        indices: &mut [u32],
+        dedup: bool,
+    ) -> Vec<&'a Tag> {
         let mut palette: Vec<&'a Tag> = Vec::with_capacity(palette_src.len());
-        let mut seen: HashMap<&'a Tag, u32> = HashMap::with_capacity(palette_src.len());
         let mut old_to_new = vec![u32::MAX; palette_src.len()];
-        for id in indices.iter_mut() {
-            let old = *id as usize;
-            let mapped = old_to_new[old];
-            if mapped != u32::MAX {
-                *id = mapped;
-            } else {
-                let value = &palette_src[old];
-                let new_id = *seen.entry(value).or_insert_with(|| {
-                    palette.push(value);
-                    palette.len() as u32 - 1
-                });
-                old_to_new[old] = new_id;
-                *id = new_id;
+        if dedup {
+            let mut seen: HashMap<&'a Tag, u32> = HashMap::with_capacity(palette_src.len());
+            for id in indices.iter_mut() {
+                let old = *id as usize;
+                let mapped = old_to_new[old];
+                if mapped != u32::MAX {
+                    *id = mapped;
+                } else {
+                    let value = &palette_src[old];
+                    let new_id = *seen.entry(value).or_insert_with(|| {
+                        palette.push(value);
+                        palette.len() as u32 - 1
+                    });
+                    old_to_new[old] = new_id;
+                    *id = new_id;
+                }
+            }
+        } else {
+            for id in indices.iter_mut() {
+                let old = *id as usize;
+                let mapped = old_to_new[old];
+                if mapped != u32::MAX {
+                    *id = mapped;
+                } else {
+                    let new_id = palette.len() as u32;
+                    old_to_new[old] = new_id;
+                    palette.push(&palette_src[old]);
+                    *id = new_id;
+                }
             }
         }
         palette
+    }
+
+    /// Packs cell ids into storage words in bulk: entries never split across
+    /// words and the tail word's unused bits stay zero, exactly as a
+    /// zero-initialised [`PackedStorage`] written entry by entry produces.
+    fn pack_words(ids: &[u32], bits: u8) -> Vec<u64> {
+        let per_word = 64 / usize::from(bits);
+        let mut words = Vec::with_capacity(ids.len().div_ceil(per_word));
+        for chunk in ids.chunks(per_word) {
+            let mut word = 0u64;
+            let mut shift = 0u32;
+            for &id in chunk {
+                word |= u64::from(id) << shift;
+                shift += u32::from(bits);
+            }
+            words.push(word);
+        }
+        words
     }
 
     /// Rebuild a minimal palette in first-use order, preserving every entry.
@@ -198,20 +304,30 @@ impl PalettedContainer {
             heap = storage.unpack();
             &mut heap
         };
-        let new_palette: Vec<Tag> = Self::remap_first_use(&self.palette, indices)
-            .into_iter()
-            .cloned()
-            .collect();
-        let bits = bits_for_palette(new_palette.len(), self.min_bits);
+        let refs = Self::remap_first_use(&self.palette, indices, self.aliases.is_some());
+        let bits = bits_for_palette(refs.len(), self.min_bits);
+        // Already minimal in first-use order at the same width: the palette
+        // and storage the cells came in with are the compacted ones, so
+        // neither the tags nor the packed cells need rebuilding.
+        if refs.len() == self.palette.len()
+            && bits == self.bits()
+            && refs
+                .iter()
+                .zip(&self.palette)
+                .all(|(used, slot)| std::ptr::eq(*used, slot))
+        {
+            self.aliases = None;
+            return Ok(());
+        }
+        let new_palette: Vec<Tag> = refs.into_iter().cloned().collect();
         self.storage = if bits == 0 {
             None
         } else {
-            let mut packed =
-                PackedStorage::new(bits, self.entries).map_err(|e| invalid(e.to_string()))?;
-            for (index, &id) in indices.iter().enumerate() {
-                packed.write(index, id);
-            }
-            Some(packed)
+            let words = Self::pack_words(indices, bits);
+            Some(
+                PackedStorage::from_words(bits, self.entries, words)
+                    .map_err(|e| invalid(e.to_string()))?,
+            )
         };
         self.palette = new_palette;
         // The rebuilt palette holds each tag once, so no slot aliases another.
@@ -230,9 +346,20 @@ impl PalettedContainer {
             map.insert(key("palette"), Tag::List(vec![self.palette[0].clone()]));
             return Tag::Compound(map);
         };
-        let mut ids = storage.unpack();
+        // A section's cells fit the stack buffer a section-sized unpack
+        // needs; only an oversized container pays for the heap copy.
+        let mut stack = [0u32; 4096];
+        let mut heap;
+        let ids: &mut [u32] = if self.entries <= stack.len() {
+            let slice = &mut stack[..self.entries];
+            storage.unpack_into(slice);
+            slice
+        } else {
+            heap = storage.unpack();
+            &mut heap
+        };
         if let Some(aliases) = &self.aliases {
-            for id in &mut ids {
+            for id in ids.iter_mut() {
                 if let Some(&first) = aliases.get(*id as usize) {
                     *id = first;
                 }
@@ -240,7 +367,7 @@ impl PalettedContainer {
         }
         let mut palette = Vec::with_capacity(self.palette.len().min(self.entries));
         let mut remap = vec![u32::MAX; self.palette.len()];
-        for id in &mut ids {
+        for id in ids.iter_mut() {
             let saved = &mut remap[*id as usize];
             if *saved == u32::MAX {
                 *saved = palette.len() as u32;
@@ -251,14 +378,13 @@ impl PalettedContainer {
         let bits = bits_for_palette(palette.len(), self.min_bits);
         map.insert(key("palette"), Tag::List(palette));
         if bits > 0 {
-            let mut storage = PackedStorage::new(bits, self.entries).unwrap();
-            for (index, id) in ids.into_iter().enumerate() {
-                storage.set(index, id).unwrap();
-            }
-            map.insert(
-                key("data"),
-                Tag::LongArray(storage.words().iter().map(|&v| v as i64).collect()),
-            );
+            // Packed fresh rather than copied from the stored words: a loaded
+            // storage keeps its input's padding bits, which a save does not.
+            let words = Self::pack_words(ids, bits)
+                .into_iter()
+                .map(|word| word as i64)
+                .collect();
+            map.insert(key("data"), Tag::LongArray(words));
         }
         Tag::Compound(map)
     }
@@ -266,19 +392,33 @@ impl PalettedContainer {
 
 /// Resolve duplicate imported palette tags once, not once per cell on every save.
 fn duplicate_palette_slots(palette: &[Tag]) -> Option<Box<[u32]>> {
-    use std::collections::hash_map::Entry;
+    // Small palettes dominate chunk sections: scanning for an earlier equal
+    // tag avoids hashing every Tag (usually a compound) into a throwaway
+    // HashMap. Larger palettes keep the hash index.
+    if palette.len() > 16 {
+        use std::collections::hash_map::Entry;
 
-    let mut seen = HashMap::with_capacity(palette.len());
+        let mut seen = HashMap::with_capacity(palette.len());
+        let mut aliases: Option<Box<[u32]>> = None;
+        for (id, tag) in (0u32..).zip(palette) {
+            match seen.entry(tag) {
+                Entry::Vacant(slot) => {
+                    slot.insert(id);
+                }
+                Entry::Occupied(slot) => {
+                    let aliases =
+                        aliases.get_or_insert_with(|| (0..palette.len() as u32).collect());
+                    aliases[id as usize] = *slot.get();
+                }
+            }
+        }
+        return aliases;
+    }
     let mut aliases: Option<Box<[u32]>> = None;
-    for (id, tag) in (0u32..).zip(palette) {
-        match seen.entry(tag) {
-            Entry::Vacant(slot) => {
-                slot.insert(id);
-            }
-            Entry::Occupied(slot) => {
-                let aliases = aliases.get_or_insert_with(|| (0..palette.len() as u32).collect());
-                aliases[id as usize] = *slot.get();
-            }
+    for (id, tag) in palette.iter().enumerate() {
+        if let Some(first) = palette[..id].iter().position(|t| t == tag) {
+            let aliases = aliases.get_or_insert_with(|| (0..palette.len() as u32).collect());
+            aliases[id] = first as u32;
         }
     }
     aliases
@@ -569,23 +709,155 @@ impl<'r> BlockSection<'r> {
         })
     }
     pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
-        let container = PalettedContainer::from_nbt(tag, 4096, 4)?;
-        let resolved = container
-            .palette
-            .iter()
-            .map(|tag| registry.resolve(&BlockState::from_nbt(tag)?))
-            .collect::<io::Result<Vec<_>>>()?;
-        let first_index = container.storage.as_ref().map_or(0, |s| s.get(0).unwrap()) as usize;
-        let mut section = Self::uniform(resolved[first_index], registry)?;
-        for index in 0..4096 {
-            let id = container
-                .storage
-                .as_ref()
-                .map_or(0, |s| s.get(index).unwrap()) as usize;
-            section.set(index, resolved[id])?;
+        let Tag::Compound(map) = tag else {
+            return Err(invalid("palette container is not a compound"));
+        };
+        let palette_key = key("palette");
+        let Some(Tag::List(palette_tags)) = map.get(&palette_key) else {
+            return Err(invalid("missing palette list"));
+        };
+        if palette_tags.is_empty() {
+            return Err(invalid("empty palette"));
         }
-        section.extra = container.extra;
-        Ok(section)
+        if palette_tags.len() > i32::MAX as usize
+            || palette_tags.iter().any(|t| matches!(t, Tag::End))
+        {
+            return Err(invalid("invalid palette"));
+        }
+        let bits = bits_for_palette(palette_tags.len(), 4);
+        let data_key = key("data");
+        if bits == 0 {
+            let state = registry.resolve(&BlockState::from_nbt(&palette_tags[0])?)?;
+            let mut section = Self::uniform(state, registry)?;
+            section.extra = extra_fields(map, &palette_key, &data_key, false);
+            return Ok(section);
+        }
+
+        let Some(Tag::LongArray(words)) = map.get(&data_key) else {
+            return Err(invalid("nonuniform palette is missing data"));
+        };
+        let storage =
+            PackedStorage::from_words(bits, 4096, words.iter().map(|&w| w as u64).collect())
+                .map_err(|e| invalid(e.to_string()))?;
+        let mut indices = [0u32; 4096];
+        storage.unpack_into(&mut indices);
+
+        let palette_len = palette_tags.len();
+        let mut counts = vec![0u16; palette_len];
+        for &idx in &indices {
+            let slot = counts
+                .get_mut(idx as usize)
+                .ok_or_else(|| invalid("palette index outside palette"))?;
+            *slot += 1;
+        }
+
+        let resolved = palette_tags
+            .iter()
+            .map(|t| registry.resolve(&BlockState::from_nbt(t)?))
+            .collect::<io::Result<Vec<_>>>()?;
+        let extra = extra_fields(map, &palette_key, &data_key, true);
+
+        let mut live_count = 0usize;
+        let mut first_live = 0usize;
+        let mut has_duplicates = false;
+        if palette_len <= 64 {
+            for (i, (&state, &count)) in resolved.iter().zip(&counts).enumerate() {
+                if count == 0 {
+                    continue;
+                }
+                if live_count == 0 {
+                    first_live = i;
+                } else if !has_duplicates
+                    && resolved[..i]
+                        .iter()
+                        .zip(&counts[..i])
+                        .any(|(&prev, &prev_count)| prev_count != 0 && prev == state)
+                {
+                    has_duplicates = true;
+                }
+                live_count += 1;
+            }
+        } else {
+            let mut seen = HashMap::with_capacity(palette_len);
+            for (i, (&state, &count)) in resolved.iter().zip(&counts).enumerate() {
+                if count == 0 {
+                    continue;
+                }
+                if live_count == 0 {
+                    first_live = i;
+                }
+                if seen.insert(state, i).is_some() {
+                    has_duplicates = true;
+                }
+                live_count += 1;
+            }
+        }
+
+        if live_count == 1 {
+            let mut section = Self::uniform(resolved[first_live], registry)?;
+            section.extra = extra;
+            return Ok(section);
+        }
+
+        if !has_duplicates {
+            let mut free = Vec::new();
+            if live_count < palette_len {
+                free.reserve(palette_len - live_count);
+                for (i, &count) in counts.iter().enumerate() {
+                    if count == 0 {
+                        free.push(i as u32);
+                    }
+                }
+            }
+            return Ok(Self {
+                last: Some((resolved[first_live], first_live as u32)),
+                palette: resolved,
+                counts,
+                free,
+                storage: Some(storage),
+                registry,
+                extra,
+            });
+        }
+
+        // Duplicate live states in NBT palette: merge them into unique live slots.
+        let mut dedup_palette = Vec::with_capacity(live_count);
+        let mut dedup_counts = Vec::with_capacity(live_count);
+        let mut remap = vec![0u32; palette_len];
+        let mut state_to_slot = HashMap::with_capacity(live_count);
+        for (i, (&state, &count)) in resolved.iter().zip(&counts).enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let slot = *state_to_slot.entry(state).or_insert_with(|| {
+                let id = dedup_palette.len() as u32;
+                dedup_palette.push(state);
+                dedup_counts.push(0);
+                id
+            });
+            dedup_counts[slot as usize] += count;
+            remap[i] = slot;
+        }
+        if dedup_palette.len() == 1 {
+            let mut section = Self::uniform(dedup_palette[0], registry)?;
+            section.extra = extra;
+            return Ok(section);
+        }
+        let dedup_bits = bits_for_palette(dedup_palette.len(), 4);
+        let mut dedup_storage =
+            PackedStorage::new(dedup_bits, 4096).map_err(|e| invalid(e.to_string()))?;
+        for (i, &old_id) in indices.iter().enumerate() {
+            dedup_storage.write(i, remap[old_id as usize]);
+        }
+        Ok(Self {
+            last: Some((dedup_palette[0], 0)),
+            palette: dedup_palette,
+            counts: dedup_counts,
+            free: Vec::new(),
+            storage: Some(dedup_storage),
+            registry,
+            extra,
+        })
     }
     /// Test current distinct states without unpacking all 4,096 cells. The
     /// predicate should be pure; unused palette slots are intentionally skipped.
