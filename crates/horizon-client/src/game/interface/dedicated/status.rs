@@ -142,9 +142,8 @@ impl Game<'_> {
                     super::events::since(since.trim().parse().unwrap_or(0))
                 }
                 Some(("management", rest)) => self.management(state, rest),
-                Some(("view-center", rest)) => self.control_view_center(rest),
-                // A proxy moving a player here or away (transfer.rs, lan/arrivals.rs).
-                Some((verb, rest)) if verb.starts_with("player-") => {
+                // Run player-specific controls on the region that owns the guest.
+                Some((verb, rest)) if verb == "view-center" || verb.starts_with("player-") => {
                     if self.forward_player_request(verb, rest, &request.reply) {
                         continue;
                     }
@@ -435,12 +434,12 @@ mod tests {
     fn control_view_center_sets_queries_and_clears_chunk_coordinates() {
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let uuid = horizon_protocol::crypto::uuid_string(12);
-            let query = game.control_view_center(&uuid);
+            let query = game.player_request("view-center", &uuid);
             assert_eq!(query["ok"], true);
             assert_eq!(query["uuid"], uuid);
             assert_eq!(query["chunk"], json!(null));
 
-            let set = game.control_view_center(&format!("{uuid} 31.9 -0.1"));
+            let set = game.player_request("view-center", &format!("{uuid} 31.9 -0.1"));
             assert_eq!(set["ok"], true);
             assert_eq!(set["uuid"], uuid);
             assert_eq!(set["chunk"], json!([1, -1]));
@@ -454,7 +453,7 @@ mod tests {
 
             let query = game.control_view_center(&uuid);
             assert_eq!(query["chunk"], json!([1, -1]));
-            let clear = game.control_view_center(&format!("{uuid} off"));
+            let clear = game.player_request("view-center", &format!("{uuid} off"));
             assert_eq!(clear["ok"], true);
             assert_eq!(clear["chunk"], json!(null));
             assert_eq!(game.lan.as_ref().unwrap().hub.view_center(12), None);

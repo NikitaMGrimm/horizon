@@ -249,15 +249,11 @@ fn quat_to_euler(q: glam::Quat, base_yaw1: f32, base_yaw2: f32) -> (f32, f32, f3
     let raw_yaw = -negative_yaw.to_degrees();
     let pitch = -negative_pitch.to_degrees();
 
-    // Preserve yaw wrapping continuous with inputs
-    let avg_yaw = (base_yaw1 + base_yaw2) * 0.5;
-    let mut yaw = raw_yaw;
-    while yaw - avg_yaw > 180.0 {
-        yaw -= 360.0;
-    }
-    while yaw - avg_yaw < -180.0 {
-        yaw += 360.0;
-    }
+    // Choose the turn nearest the input angles. Adding one turn at a time
+    // can stop making progress for large but finite control-socket yaws.
+    let avg_yaw = f64::from(base_yaw1).midpoint(f64::from(base_yaw2));
+    let turns = ((avg_yaw - f64::from(raw_yaw)) / 360.0).round_ties_even();
+    let yaw = (f64::from(raw_yaw) + turns * 360.0) as f32;
 
     (yaw, pitch.clamp(-90.0, 90.0), roll.to_degrees())
 }
@@ -310,6 +306,15 @@ mod tests {
         // Sample path generates points
         let samples = track.sample_path(100);
         assert!(samples.len() >= 20);
+    }
+
+    #[test]
+    fn path_interpolates_large_unwrapped_yaw() {
+        let mut track = CameraTrack::new();
+        for time in [0, 1000] {
+            track.insert(CameraKeyframe::new(time, [0.0; 3], 1e12, 0.0, 70.0));
+        }
+        assert_eq!(track.evaluate(500).unwrap().yaw, 1e12);
     }
 
     #[test]

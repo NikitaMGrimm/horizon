@@ -167,13 +167,16 @@ returns the active pose and path state, and `camera off` returns to normal contr
 be finite; pitch clamps to `-90..90` and FOV to `1..179`. `--roll` and `--fov` are independent;
 without one the game keeps its ordinary calculation. Studio freecam keeps its existing precedence while it is flying.
 
-`camera path` builds a live view-only spline path from keyframes. `camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV]`
+Use `horizon-ctl camera-path` on the command line or `camera path` on the socket. Add at least two distinct keyframe times
+before playing. `camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV]`
 inserts or replaces a keyframe at `TIME_MS` milliseconds after playback starts; `camera path play` starts it and replies when the
 last keyframe is reached, and `camera path clear` removes the keyframes. Positions use Studio's Catmull-Rom interpolation and
 rotations use quaternion slerp, so multi-keyframe paths curve smoothly. An omitted roll or FOV repeats the path's last keyframe;
 the first keyframe defaults to roll `0` and the game's current FOV. Before the first keyframe time the camera holds its first pose.
 Playback leaves the final pose active. `camera pose` or `camera off` stops playback, while the stored keyframes remain until
-`camera path clear`. The player entity, input, movement packets and server chunk streaming stay unchanged throughout.
+`camera path clear`. Clearing stops playback and keeps the current pose. Use `camera off` to restore the normal view.
+For a held export, start `camera-path play` in the background and send `export step N` from another connection.
+Playback advances on the export clock, so waiting for the play reply before stepping would stall the export.
 
 ## No AI
 
