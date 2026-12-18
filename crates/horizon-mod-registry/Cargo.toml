@@ -44,6 +44,8 @@ tower = { version = "0.5", features = ["util"] }
 # report uses the vendored `mi_thread_id` export.
 [patch.crates-io]
 libmimalloc-sys = { path = "../../third_party/libmimalloc-sys" }
+# horizon-shader-api uses the game's HLSL multisampling option.
+naga = { path = "../../third_party/naga" }
 
 [profile.release]
 strip = true
