@@ -78,6 +78,28 @@ pub fn level(m: &Mob, slot: usize, id: &str) -> u32 {
 pub fn enchanted(m: &Mob, slot: usize) -> bool {
     gear(m).is_some_and(|g| !g.slots[slot].is_empty())
 }
+/// Whether what `m` wears in `slot` (a `gear` slot) has a trim layer, read
+/// from the effective stack (`finalize::item_stack`: the kept stack with
+/// the gear store's trim and enchantments overlaid), the same stack the
+/// worn layers and their trims are resolved from. A baby's
+/// `humanoid_baby` layers draw no trim (`EquipmentLayerRenderer` forces
+/// `hasTrim` false there), so a baby never reports one — its glint stays
+/// on the base layer.
+pub fn trimmed(m: &Mob, slot: usize) -> bool {
+    if m.is_baby() {
+        return false;
+    }
+    use horizon_items::equipment::{CHEST as ECHEST, FEET as EFEET, HEAD as EHEAD, LEGS as ELEGS};
+    let equipment = match slot {
+        HEAD => EHEAD,
+        CHEST => ECHEST,
+        LEGS => ELEGS,
+        FEET => EFEET,
+        _ => return false,
+    };
+    super::finalize::item_stack(m, equipment)
+        .is_some_and(|s| s.data().and_then(|d| d.trim.as_ref()).is_some())
+}
 /// Replace the enchantments of a slot; an empty list removes them. The slot's
 /// item is new, so its trim goes too (`set_trim` puts one back).
 pub fn set(m: &mut Mob, slot: usize, levels: Levels) {
@@ -169,6 +191,7 @@ pub fn attack_damage(m: &Mob, items: Option<&crate::items::Items>) -> f32 {
         "minecraft:attack_damage",
         base,
         super::equip::Slot::MainHand,
+        None,
     ) as f32
 }
 /// The extra damage of the mob's held weapon against a target species.
@@ -194,15 +217,20 @@ pub struct ArrowBonus {
     pub pierce: u32,
 }
 pub fn arrow_bonus(m: &Mob) -> ArrowBonus {
-    let power = level(m, MAIN, "minecraft:power");
+    arrow_bonus_in(m, MAIN)
+}
+/// What the weapon in `slot` adds to its arrows: a crossbow fired from the
+/// off hand brings its own Piercing, not the main hand's.
+pub fn arrow_bonus_in(m: &Mob, slot: usize) -> ArrowBonus {
+    let power = level(m, slot, "minecraft:power");
     ArrowBonus {
         damage: if power > 0 {
             1.0 + 0.5 * (power as f32 - 1.0)
         } else {
             0.0
         },
-        punch: level(m, MAIN, "minecraft:punch"),
-        pierce: level(m, MAIN, "minecraft:piercing"),
+        punch: level(m, slot, "minecraft:punch"),
+        pierce: level(m, slot, "minecraft:piercing"),
     }
 }
 /// Enchantment protection points of the worn armour against a damage kind
