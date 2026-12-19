@@ -73,6 +73,19 @@ impl Default for Outstanding {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Wait<'a> {
+    Async,
+    All,
+    Columns(&'a [(i32, i32)]),
+}
+
+impl From<bool> for Wait<'_> {
+    fn from(wait: bool) -> Self {
+        if wait { Self::All } else { Self::Async }
+    }
+}
+
 impl SaveDir {
     /// Queue `records` for the writer thread; with `wait`, return once
     /// they and every earlier write are on disk.
@@ -84,11 +97,11 @@ impl SaveDir {
     ) -> Result<()> {
         self.write_records_fenced(folder, records, wait, None)
     }
-    pub(super) fn write_records_fenced(
+    pub(super) fn write_records_fenced<'a>(
         &self,
         folder: &str,
         records: Vec<((i32, i32), Option<NamedTag>)>,
-        wait: bool,
+        wait: impl Into<Wait<'a>>,
         fence: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<()> {
         let records = records
@@ -105,11 +118,11 @@ impl SaveDir {
     ) -> Result<()> {
         self.queue_fenced(folder, records, wait, None)
     }
-    pub(super) fn queue_fenced(
+    pub(super) fn queue_fenced<'a>(
         &self,
         folder: Folder,
         records: Vec<((i32, i32), Record)>,
-        wait: bool,
+        wait: impl Into<Wait<'a>>,
         fence: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<()> {
         let records = records
@@ -131,23 +144,29 @@ impl SaveDir {
             .collect();
         self.queue_fenced_with_poi_and_callbacks(folder, records, poi, wait, None)
     }
-    pub(super) fn queue_fenced_with_poi_and_callbacks(
+    pub(super) fn queue_fenced_with_poi_and_callbacks<'a>(
         &self,
         folder: Folder,
         records: Vec<((i32, i32), Record, Option<PersistCallback>)>,
         poi: Vec<Record>,
-        wait: bool,
+        wait: impl Into<Wait<'a>>,
         fence: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<()> {
         self.check_storage()?;
         if fence.is_some_and(|abandoned| abandoned.load(Ordering::Acquire)) {
             return Err(WriteFenced.into());
         }
+        let wait = wait.into();
+        let barrier = || match wait {
+            Wait::Async => Ok(()),
+            Wait::All => self.flush(),
+            Wait::Columns(keys) => self.flush_columns(keys),
+        };
         if records.is_empty() {
-            return if wait { self.flush() } else { Ok(()) };
+            return barrier();
         }
         let mut batch = self.register_fenced_with_poi_and_callbacks(folder, records, poi, fence)?;
-        if !wait {
+        if matches!(wait, Wait::Async) {
             return self.submit(batch);
         }
         // The current rejection map may already describe a later submission
@@ -158,7 +177,7 @@ impl SaveDir {
         if fence.is_some_and(|abandoned| abandoned.load(Ordering::Acquire)) {
             return Err(WriteFenced.into());
         }
-        self.flush()?;
+        barrier()?;
         let errors = result.recv().map_err(|_| "the region writer stopped")?;
         if errors.is_empty() {
             Ok(())
@@ -577,32 +596,28 @@ impl SaveDir {
     /// Wait for the terrain, entities, POI and completion callbacks covered by a
     /// provenance census. A replacement keeps its column pending. As with `flush`,
     /// the caller handles individual rejections through `failed_chunk_writes`.
-    pub fn flush_columns(&self, mut columns: &[(i32, i32)]) -> Result<()> {
+    pub fn flush_columns(&self, columns: &[(i32, i32)]) -> Result<()> {
         let mut count = self
             .outstanding
             .count
             .lock()
             .map_err(|_| "writer poisoned")?;
-        while !columns.is_empty() {
-            {
+        loop {
+            let writing = {
                 let pending = self.pending.lock().map_err(|_| "pending writes poisoned")?;
                 let rejected = self.outstanding.rejected.lock().unwrap();
-                while let Some(&(x, z)) = columns.first() {
-                    let writing = [Folder::Region, Folder::Entities, Folder::Poi]
+                columns.iter().any(|&(x, z)| {
+                    [Folder::Region, Folder::Entities, Folder::Poi]
                         .into_iter()
                         .any(|folder| {
                             let key = (folder, x, z);
                             pending.get(&key).is_some_and(|(seq, _)| {
                                 rejected.get(&key).is_none_or(|r| r.sequence != *seq)
                             })
-                        });
-                    if writing {
-                        break;
-                    }
-                    columns = &columns[1..];
-                }
-            }
-            if columns.is_empty() {
+                        })
+                })
+            };
+            if !writing {
                 break;
             }
             self.write_result()?;

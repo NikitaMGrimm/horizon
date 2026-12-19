@@ -2801,18 +2801,42 @@ fn a_column_barrier_waits_for_its_replacement_and_ignores_other_columns() {
         let (done, finished) = mpsc::channel();
         let writer = &save;
         scope.spawn(move || {
-            writer.flush_columns(&[(2, 0)]).unwrap();
+            writer
+                .save_entities_for_census(Vec::new(), &HashSet::from([(2, 0)]), None)
+                .unwrap();
             done.send(false).unwrap();
-            writer.flush_columns(&[(0, 0)]).unwrap();
+            writer.flush_columns(&[(2, 0), (0, 0)]).unwrap();
             done.send(true).unwrap();
         });
         assert!(!finished.recv_timeout(Duration::from_secs(2)).unwrap());
         assert!(finished.recv_timeout(Duration::from_millis(50)).is_err());
+        let earlier = save
+            .register(Folder::Entities, vec![((2, 0), Record::Delete)], Vec::new())
+            .unwrap();
         release.send(()).unwrap();
+        save.flush_columns(&[(0, 0)]).unwrap();
+        assert!(finished.recv_timeout(Duration::from_millis(50)).is_err());
+        save.submit(earlier).unwrap();
         assert!(finished.recv_timeout(Duration::from_secs(2)).unwrap());
     });
     let reopened = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
     assert_eq!(reopened.load_entities(0, 0), vec![entity]);
+}
+
+#[test]
+fn entity_census_reports_its_rejected_submission() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    let invalid = Tag::compound([("invalid", Tag::End)]);
+    let error = save
+        .save_entities_for_census(
+            vec![((3, 4), vec![invalid])],
+            &HashSet::from([(3, 4)]),
+            None,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("entities record 3,4"), "{error}");
 }
 
 #[test]
