@@ -198,6 +198,7 @@ impl Game<'_> {
         let mut cursor = 0;
         let mut retained_through = 0;
         let mut resuming = false;
+        let mut processed_writes = 0;
         // An invalid removed vehicle is retried once at this rider's own
         // eligible entity tick, never from the later global positioning pass.
         let mut retried_rider = None;
@@ -659,7 +660,6 @@ impl Game<'_> {
                         continue;
                     }
                     horizon_client::mobs::apply_mob_pushes(m, &mut pushes);
-                    horizon_client::mobs::blocks_changed(m, &path_changes);
                     if !resuming
                         && let Some((id, _)) = mobs[i].last_hurt_mob
                     {
@@ -748,6 +748,14 @@ impl Game<'_> {
                     };
                     w.section_writer = live_section_observer.clone();
                     w.controlling_player_movement = controlling_player_movement;
+                    if resuming {
+                        // Only writes made during the pause are new to this mob.
+                        let writes = &path_writes[processed_writes..];
+                        let changes = horizon_client::mobs::collision_changes(&w, writes);
+                        horizon_client::mobs::blocks_changed(m, &w, &changes);
+                    } else {
+                        horizon_client::mobs::blocks_changed(m, &w, &path_changes);
+                    }
                     let credit_expiring = if resuming {
                         resume_credit_expiring
                     } else {
@@ -1152,6 +1160,7 @@ impl Game<'_> {
                 })
                 .unwrap_or_default();
             spare = guests.first().map(|g| g.1.clone());
+            processed_writes = path_writes.len();
             if let Some(writes) = self.world.path_writes.as_mut() {
                 path_writes.append(writes);
             }

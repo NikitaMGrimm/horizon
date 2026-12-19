@@ -3551,13 +3551,14 @@ mod pending_push_tests {
 /// `ServerLevel.sendBlockUpdated`: for each write that changed a block's collision
 /// shape, a mob whose path runs near it re-paths (`PathNavigation.shouldRecomputePath`).
 /// The writes whose shape changed are found once per tick ([`collision_changes`]).
-pub fn blocks_changed(m: &mut Mob, changed: &[[i32; 3]]) {
+/// Apply them before goals run: a goal can stop the new path on this tick.
+pub fn blocks_changed(m: &mut Mob, w: &MobWorld, changed: &[[i32; 3]]) {
     if m.ai.nav.is_done() {
         return;
     }
     for &at in changed {
         if m.should_recompute_path(at) {
-            m.queue_path_recompute();
+            m.recompute_path(w);
             return;
         }
     }
