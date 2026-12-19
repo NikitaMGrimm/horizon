@@ -32,6 +32,30 @@ use std::time::{Duration, Instant};
 /// `MinecraftServer.OVERLOADED_THRESHOLD_NANOS`).
 const OVERLOADED: Duration = Duration::from_secs(2);
 
+/// Keep the usual cadence through ordinary jitter. When skipping missed ticks after
+/// a shared stall, stagger the restart over one interval to avoid a second burst.
+fn next_region_tick(due: Instant, now: Instant, interval: Duration, id: u64) -> Instant {
+    if now.saturating_duration_since(due) <= OVERLOADED {
+        return due;
+    }
+    now + interval * (1 + (id % 32) as u32) / 32
+}
+
+#[test]
+fn overloaded_regions_resume_across_one_interval_without_replaying_debt() {
+    let due = Instant::now();
+    let tick = Duration::from_millis(50);
+    let threshold = due + Duration::from_secs(2);
+    assert_eq!(next_region_tick(due, threshold, tick, 0), due);
+    let now = due + Duration::from_secs(11);
+    let deadlines = (0..32)
+        .map(|id| next_region_tick(due, now, tick, id))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(deadlines.len(), 32);
+    assert!(deadlines.iter().all(|at| *at > now && *at <= now + tick));
+    assert_eq!(next_region_tick(due, now, Duration::ZERO, 1), now);
+}
+
 /// How long a region may run one tick before the watchdog lets it go (`HORIZON_REGION_WATCHDOG_MS`, 60 s as
 /// vanilla's `max-tick-time`).
 pub(super) fn hang_limit() -> Duration {
@@ -505,12 +529,8 @@ impl RegionCell {
                 st.ends.pop_front();
             }
             let due = st.next.unwrap_or(now) + interval;
-            // Behind by more than vanilla's threshold: the ticks it missed are skipped, not caught up.
-            st.next = Some(if now.saturating_duration_since(due) > OVERLOADED {
-                now
-            } else {
-                due
-            });
+            let id = w.regions.link.as_ref().map_or(0, |link| link.id);
+            st.next = Some(next_region_tick(due, now, interval, id));
             let parks = report.wants.is_some();
             st.report.absorb(report);
             if self.abandoned.load(Ordering::Acquire) {
