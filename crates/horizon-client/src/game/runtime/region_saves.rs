@@ -2,7 +2,7 @@
 //! mod's request) writes what the server's own game holds: the chunks and entities no region owns, the level's
 //! data (level.dat, the border, the forced chunks, maps, scores and the rest of the global tick's data) and the
 //! players it holds. It brings no region home: it asks each resident region for a save, which the region runs on
-//! its own thread at the end of its next tick: its chunks, its entities and its players. The regions share the
+//! its own thread at tick end: its chunks, its entities and its players. The regions share the
 //! level's save folder, so their writes to one `.mca` file go through that file's lock and the folder's one
 //! writer, and no region waits for another.
 //!
@@ -18,6 +18,7 @@
 //! and its part is written, on its own game while it rests (`stop_region`). Closing the world still brings every
 //! region home first.
 use super::*;
+use std::time::{Duration, Instant};
 
 /// Returned when a region game's write is aborted because the watchdog abandoned it or its
 /// generation changed before committing to disk.
@@ -59,6 +60,8 @@ pub(super) struct SaveRounds {
     /// A region's game: the save it was asked for and has not run yet (with whether it waits for the disk), and
     /// the last one it ran.
     pub(super) due: Option<(u64, bool)>,
+    // Only routine saves are staggered. A durable request always takes priority.
+    periodic_start: Option<Instant>,
     pub(super) saved: u64,
     /// A region's game: whether the last round it ran waited for the disk.
     saved_flush: bool,
@@ -71,6 +74,10 @@ pub(super) struct SaveRounds {
 }
 
 impl SaveRounds {
+    fn waiting_for_autosave(&self, now: impl FnOnce() -> Instant) -> bool {
+        matches!(self.due, Some((_, false))) && self.periodic_start.is_some_and(|at| now() < at)
+    }
+
     /// Merges another region game's save state into this game's when absorbing or landing it.
     pub(super) fn absorb(&mut self, other: &mut SaveRounds, into_worker: bool) {
         if into_worker {
@@ -93,6 +100,8 @@ impl SaveRounds {
                     self.due.is_some_and(|(_, f)| f) || self_saved_flush || other_saved_flush;
                 self.due = Some((due_round, due_flush));
             }
+            // A merge must never delay either incoming save.
+            self.periodic_start = None;
             self.resave |= other.resave;
             self.last_save_error = None;
         } else {
@@ -110,6 +119,7 @@ impl SaveRounds {
             self.saved = parent.saved;
             self.saved_flush = parent.saved_flush;
             self.due = parent.due;
+            self.periodic_start = parent.periodic_start;
         } else {
             self.saved = parent.completed;
             self.saved_flush = parent.completed > 0 && parent.flush == parent.completed;
@@ -147,7 +157,7 @@ impl Game<'_> {
         (self.regions.saves.asked, self.regions.saves.flush)
     }
 
-    /// A region's game: the server's [`Game::save_ask`] taken in, run at the end of its next tick.
+    /// A region's game: the server's [`Game::save_ask`] taken in for a tick-end write.
     pub(super) fn take_save_ask(&mut self, (asked, flush): (u64, u64)) {
         let mine = &mut self.regions.saves;
         if asked > mine.saved {
@@ -156,15 +166,27 @@ impl Game<'_> {
         }
     }
 
-    /// Posts the current save ask to every non-stopped resident region across all levels. When
-    /// `wait` is true (`save-all flush`), waits boundedly until every active region finishes that
-    /// save round (or fails / is abandoned / times out). Periodic autosaves (`wait == false`)
-    /// stay fire-and-forget.
+    /// Only periodic world saves share the writer with a scheduled ledger checkpoint.
+    pub(super) fn dispatch_region_autosave(&mut self) {
+        let delay = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.provenance())
+            .map_or(Duration::ZERO, |sink| sink.checkpoint_head_start());
+        self.post_region_saves(Some(Instant::now() + delay));
+    }
+
+    /// Explicit saves and flushes bypass the autosave delay.
     pub(super) fn dispatch_region_save_ask(&mut self, wait: bool) {
-        let save = self.save_ask();
-        if save.0 == 0 {
-            return;
+        self.post_region_saves(None);
+        if wait {
+            self.wait_for_region_saves(self.regions.saves.asked);
         }
+    }
+
+    fn post_region_saves(&mut self, periodic: Option<Instant>) {
+        let save = self.save_ask();
+        let mut index = 0;
         for set in self.regions.resident.values_mut() {
             for slot in &mut set.games {
                 if slot.stopped {
@@ -172,12 +194,19 @@ impl Game<'_> {
                 }
                 if save.0 > slot.save_sent {
                     slot.save_sent = save.0;
-                    slot.post(move |w| w.take_save_ask(save));
+                    // Post immediately for parcel accounting. Space routine writes two
+                    // ticks apart after the ledger snapshot, bounded even on large servers.
+                    let at =
+                        periodic.map(|start| start + Duration::from_millis((index % 61) * 100));
+                    index += 1;
+                    slot.post(move |w| {
+                        if at.is_none() || w.regions.saves.due.is_none() {
+                            w.regions.saves.periodic_start = at;
+                        }
+                        w.take_save_ask(save);
+                    });
                 }
             }
-        }
-        if wait {
-            self.wait_for_region_saves(save.0);
         }
     }
 
@@ -332,6 +361,14 @@ impl Game<'_> {
     /// A region's game, at the end of its tick on its own thread: the save it was asked for, if any. A region the
     /// watchdog let go writes nothing: its chunks are read again from disk.
     pub(super) fn save_region_if_due(&mut self) {
+        let saves = &mut self.regions.saves;
+        if saves.waiting_for_autosave(Instant::now)
+            // Do not strand an entity crossing from a region that already wrote this round.
+            && self.regions.crossing.held_entities_in_dim(self.dim) == 0
+        {
+            return;
+        }
+        saves.periodic_start = None;
         if let RegionSaveStep::Failed(e) = self.try_save_region_if_due() {
             log::warn!(
                 "a region of {} did not save, tried again after its next tick: {e}",
@@ -551,6 +588,25 @@ mod tests {
     use horizon_client::save::{LevelShape, SaveDir, WriteFenced};
     use horizon_core::nbt::Tag;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_flush_overtakes_a_staggered_autosave_even_after_a_split() {
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let start = now + Duration::from_secs(2);
+        let parent = SaveRounds {
+            due: Some((1, false)),
+            periodic_start: Some(start),
+            ..SaveRounds::default()
+        };
+        let mut child = SaveRounds::default();
+        child.inherit_from(&parent, true);
+        assert!(child.waiting_for_autosave(|| now));
+        assert!(!child.waiting_for_autosave(|| start));
+        child.due = Some((2, true));
+        assert!(!child.waiting_for_autosave(|| now));
+    }
 
     #[test]
     fn save_rounds_absorb_merges_saved_due_and_resave_and_resets_absorbed() {

@@ -412,6 +412,10 @@ pub trait Sink: Send + Sync {
     fn reports(&self, _out: &mut Vec<(u64, Report)>) {}
     /// Drain changes to the held-ID set. The first call supplies saved holds.
     fn standing(&self, _out: &mut Vec<(StackId, bool)>) {}
+    /// Estimated time to leave the checkpoint writer alone before routine region saves.
+    fn checkpoint_head_start(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
     fn flush(&self, why: Flush);
 }
 

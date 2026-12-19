@@ -2230,6 +2230,18 @@ impl Sink for Ledger {
         self.config.alert_level
     }
 
+    fn checkpoint_head_start(&self) -> std::time::Duration {
+        use std::time::Duration;
+        let inner = self.inner.lock().unwrap();
+        // Before the first measurement, budget about 400 ms per million places.
+        // Leave headroom for metadata and variation, but never postpone a round indefinitely.
+        let estimate = inner.writer.save_costs().1.map_or_else(
+            || Duration::from_millis((inner.state.sealed_places.len() / 2500) as u64),
+            |cost| cost.write,
+        );
+        (estimate + estimate / 4).min(Duration::from_secs(5))
+    }
+
     fn flush(&self, why: Flush) {
         let mut inner = self.inner.lock().unwrap();
         match why {

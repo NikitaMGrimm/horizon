@@ -259,7 +259,11 @@ impl Game<'_> {
         // so regions can save in parallel with metadata/players.
         let region_round = if self.has_active_resident_regions() {
             let round = self.ask_regions_to_save(wait);
-            self.dispatch_region_save_ask(false);
+            if wait {
+                self.dispatch_region_save_ask(false);
+            } else {
+                self.dispatch_region_autosave();
+            }
             Some(round)
         } else {
             None
