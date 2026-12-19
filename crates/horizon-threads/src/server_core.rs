@@ -210,6 +210,44 @@ fn begin(plan: Plan) -> Option<ServerCore> {
     })
 }
 
+/// A container can expose the whole host while budgeting only a few CPUs.
+/// Do this once, before worker creation. Otherwise all resident regions can
+/// burn the quota at once and Linux stalls even the coordinator until refill.
+#[cfg(target_os = "linux")]
+pub fn spread_dedicated_quota() -> Option<Vec<usize>> {
+    let budget = std::thread::available_parallelism().ok()?.get();
+    let allowed = os::affinity(0)?;
+    if allowed.len() <= budget {
+        return None;
+    }
+    let (cores, _) = os::topology()?;
+    if cores.is_empty() {
+        return None;
+    }
+    let cpus = quota_cpus(&cores, &allowed, budget, std::process::id() as usize);
+    pin_current(&cpus).then_some(cpus)
+}
+
+#[cfg(target_os = "linux")]
+fn quota_cpus(cores: &[Core], allowed: &[usize], budget: usize, seed: usize) -> Vec<usize> {
+    // Use one sibling per physical core first. Rotate so servers sharing a
+    // machine don't all start at CPU 0. Respect a narrower inherited cpuset.
+    let mut cpus = Vec::new();
+    let (head, tail) = cores.split_at(seed % cores.len());
+    for core in tail.iter().chain(head) {
+        if let Some(&cpu) = core.cpus.iter().find(|cpu| allowed.contains(cpu)) {
+            cpus.push(cpu);
+        }
+    }
+    for &cpu in allowed {
+        if !cpus.contains(&cpu) {
+            cpus.push(cpu);
+        }
+    }
+    cpus.truncate(budget);
+    cpus
+}
+
 /// Pin the calling thread to `cpus` as its own choice: no reservation moves it or gives it
 /// anything back, and [`leave_reserved`] leaves it alone. The way for Horizon's code to pin a
 /// thread, so the keeper knows the mask was chosen (Linux; elsewhere nothing, `false`).
@@ -892,6 +930,15 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quota_uses_separate_allowed_cores_before_siblings() {
+        let cores = machine(4, 2);
+        let allowed = [0, 3, 4, 5];
+        assert_eq!(quota_cpus(&cores, &allowed, 3, 3), [3, 0, 5]);
+        assert_eq!(quota_cpus(&cores, &allowed, 4, 3), [3, 0, 5, 4]);
+    }
 
     /// `physical` cores of `smt` CPUs each, numbered as Linux does (core n's CPUs n, n +
     /// physical...), all equally fast.

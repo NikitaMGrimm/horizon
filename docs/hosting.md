@@ -1008,6 +1008,14 @@ Turn it on when memory is what you're short of, for example on a small VPS. It a
 A game started without `horizon-server` (`horizon-client --dedicated`, a container of your own) gets the same
 effect from the environment variable `MIMALLOC_ALLOW_THP=0`. On macOS and Windows it changes nothing.
 
+### Linux containers with a CPU quota
+
+If the host exposes more CPUs than your quota allows, busy regions can spend the quota early
+and stall together until the next period. Set `HORIZON_CPU_QUOTA=1` in the engine environment
+to limit new workers to the CPU count Rust reports as available. The engine picks one allowed
+thread per core before using siblings and logs the selected CPU IDs at startup. The setting is
+off by default. An explicit `HORIZON_SERVER_CORE=1` reservation takes precedence.
+
 ### Parallel tick: `parallel_tick`
 
 Off by default, and the server ticks on one thread as vanilla does until you turn it on. Under `[engine]`,

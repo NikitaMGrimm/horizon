@@ -167,6 +167,15 @@ pub fn start<G>(
     }
     // The log's first line names the build, so a bug report that carries the log says which one it was.
     log::info!("Horizon {}", crash::version());
+    #[cfg(target_os = "linux")]
+    if side == "server"
+        && !is_convert
+        && std::env::var("HORIZON_CPU_QUOTA").as_deref() == Ok("1")
+        && !horizon_threads::server_core::dedicated_enabled()
+        && let Some(cpus) = horizon_threads::server_core::spread_dedicated_quota()
+    {
+        log::info!("Dedicated CPU quota: workers share CPUs {cpus:?}");
+    }
     // The machine's power state, on its own thread at 1 Hz and never in the frame loop: the
     // window's tick says in the log what changed, and the graphics page says what the OS is
     // reporting about the machine (its energy saver, or a CPU held below full speed;
