@@ -448,6 +448,7 @@ impl RegionCell {
                 }
             };
             let began = Instant::now();
+            super::region_profile::begin_worker();
             let mut report = Report::default();
             // The passes its tick takes are its own: its save waits for them, not for another region's.
             let scope = w.regions.pass_owner.scope();
