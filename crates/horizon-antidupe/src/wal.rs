@@ -1265,8 +1265,8 @@ impl Writer {
             .map(|_| ())
     }
 
-    /// A checkpoint of the writer's shadow, returning how long the server thread was held to queue
-    /// it and how long the whole checkpoint took until published.
+    /// Time to enqueue a shadow checkpoint and total time through publication.
+    /// Both exclude the save barrier.
     #[cfg(test)]
     pub(crate) fn checkpoint_shadow(
         &mut self,
@@ -1494,6 +1494,8 @@ fn run_writer(
                 let _ = until.recv();
             }
             Ok(Work::Barrier(ack)) => {
+                #[cfg(test)]
+                test_pause(&dir, "save-barrier");
                 if dirty && !degraded {
                     if let Err(err) = sync_log(&dir, &mut wal) {
                         report("WAL save barrier", &err);

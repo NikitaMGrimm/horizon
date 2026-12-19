@@ -4167,13 +4167,15 @@ fn a_save_that_holds_the_server_thread_shows_in_status() {
     assert!(status(&ledger).contains("saves over 100 ms: 0"));
     let id = ledger.reserve(1).start;
     view(&ledger, 1, Pass::Save, 1, &[totem(id, slot(1, 0))]);
-    let resume = ledger.stall_writer();
+    let store = scratch.storage();
+    let pause = store.join("test-pause-save-barrier");
+    fs::write(&pause, b"").unwrap();
     std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
-            resume.send(()).unwrap();
-        });
-        ledger.flush(Flush::Save);
+        scope.spawn(|| ledger.flush(Flush::Save));
+        let held = wait_for(&store.join("paused-save-barrier"), Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(150));
+        fs::remove_file(pause).unwrap();
+        assert!(held, "the save never reached its barrier");
     });
     let shown = status(&ledger);
     assert!(shown.contains("saves over 100 ms: 1 (last "), "{shown}");

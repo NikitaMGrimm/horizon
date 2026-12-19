@@ -158,7 +158,7 @@ fn a_live_store_counted_and_timed() {
     inner.ship_with(true);
     let Inner { state, writer, .. } = &mut *inner;
     let (queued, whole) = writer.checkpoint_shadow(state, false).unwrap();
-    println!("shadow checkpoint: server-thread hold {queued:?}, whole (encode, publish) {whole:?}");
+    println!("shadow checkpoint: enqueue {queued:?}, total (enqueue, encode, publish) {whole:?}");
     drop(inner);
     drop(ledger);
     let snapshot = scratch.join("horizon-antidupe/snapshot.bin");
