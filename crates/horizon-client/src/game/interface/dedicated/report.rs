@@ -301,7 +301,7 @@ impl Game<'_> {
         }
     }
 
-    fn active_perf_view(&self) -> super::super::levels::EntityCountView<'_> {
+    pub(in crate::game) fn active_perf_view(&self) -> super::super::levels::EntityCountView<'_> {
         super::super::levels::entity_count_view!(
             self,
             &self.creatures.projectiles,
@@ -352,19 +352,19 @@ impl Game<'_> {
             for entity in world.block_entities.values() {
                 *block_entities.entry(entity.id().to_owned()).or_default() += 1;
             }
-            let (away_chunks, away_entities) = self.resident_totals(dim);
-            let mut entities = view.registry_counts();
-            // The region census reports a total, not a per-type inventory.
-            if away_entities > 0 {
-                entities.push((
-                    "horizon:unclassified_region_entities".into(),
-                    away_entities as u32,
-                ));
+            let (away_chunks, _) = self.resident_totals(dim);
+            let mut entities = BTreeMap::<String, u32>::from_iter(view.registry_counts());
+            if let Some(set) = self.regions.resident.get(&dim) {
+                for slot in &set.games {
+                    for (id, count) in &slot.entity_types {
+                        *entities.entry(id.clone()).or_default() += count;
+                    }
+                }
             }
             LevelCounts {
                 dimension: dim.id().to_owned(),
                 chunks: (world.chunks.len() + away_chunks) as u32,
-                entities,
+                entities: entities.into_iter().collect(),
                 block_entities: block_entities.into_iter().collect(),
             }
         };

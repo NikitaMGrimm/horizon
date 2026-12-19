@@ -70,7 +70,7 @@ static REGION_TICKS: std::sync::LazyLock<Mutex<WorkerWindow>> =
     std::sync::LazyLock::new(Mutex::default);
 
 /// Merge the completed tick once, under the existing wall-time lock.
-pub(super) fn record_region_tick(took: Duration) {
+pub(super) fn record_region_tick(took: Duration, completed: bool) {
     lap(Phase::Finish);
     let worker = WORKER.take();
     let mut window = REGION_TICKS
@@ -78,7 +78,7 @@ pub(super) fn record_region_tick(took: Duration) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if window.wall.len() < 1 << 20 {
         window.wall.push(took.as_secs_f32() * 1000.0);
-        if worker.last.is_some() {
+        if completed && worker.last.is_some() {
             window.measured += 1;
             for (sum, elapsed) in window.cpu.iter_mut().zip(worker.cpu) {
                 *sum += elapsed;

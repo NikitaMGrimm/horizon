@@ -741,6 +741,7 @@ pub(super) struct Report {
 pub(super) struct Seen {
     pub(super) chunks: usize,
     pub(super) entities: usize,
+    pub(super) entity_types: Vec<(String, u32)>,
     pub(super) places: Vec<(i32, i32)>,
     pub(super) sleep: (i64, i64, i64),
     pub(super) wake_epoch: u64,
@@ -813,6 +814,7 @@ pub(super) struct Slot {
     /// Its players as `server-status` tells of them, and what it held, as it last reported.
     pub(super) status: Vec<AwayStatus>,
     pub(super) entities: usize,
+    pub(super) entity_types: Vec<(String, u32)>,
     /// The last save request posted to it ([`Game::save_ask`]).
     pub(super) save_sent: u64,
     /// The last save round this region reported as completed.
@@ -851,7 +853,10 @@ impl Slot {
         let wake_sent = game.lan.as_ref().map_or(0, |h| h.hub.wake_epoch);
         cell.saved.store(save_saved, Ordering::Release);
         game.regions.abandoned = Some(Arc::clone(&cell.abandoned));
-        Self {
+        // A capture can read this slot before the first worker tick.
+        let mut report = Report::default();
+        game.fill_region_report(&mut report);
+        let mut slot = Self {
             uid,
             game: Some(game),
             cell,
@@ -869,11 +874,14 @@ impl Slot {
             chat: Vec::new(),
             status: Vec::new(),
             entities: 0,
+            entity_types: Vec::new(),
             save_sent: 0,
             save_saved,
             stopped: false,
             keep: false,
-        }
+        };
+        slot.take_in(report);
+        slot
     }
 
     /// The latest save round this region is known to have completed.
@@ -905,6 +913,7 @@ impl Slot {
         if let Some(seen) = seen {
             self.chunks = seen.chunks;
             self.entities = seen.entities;
+            self.entity_types = seen.entity_types;
             self.places = seen.places;
             self.sleep = if seen.wake_epoch < self.wake_sent {
                 (seen.sleep.0, 0, 0)
@@ -3382,7 +3391,8 @@ impl Game<'_> {
     pub(super) fn fill_region_report(&mut self, report: &mut Report) {
         report.saved = Some(self.regions.saves.saved);
         let chunks = self.world.chunks.len();
-        let entities = self.entity_count();
+        let entity_types = self.active_perf_view().registry_counts();
+        let entities = entity_types.iter().map(|(_, n)| *n as usize).sum();
         let Some(shell) = self.lan.as_mut() else {
             return;
         };
@@ -3392,6 +3402,7 @@ impl Game<'_> {
         report.seen = Some(Seen {
             chunks,
             entities,
+            entity_types,
             places: hub.guests.iter().map(|g| g.chunk()).collect(),
             sleep: hub.away_sleep_for(self.dim.id()),
             wake_epoch: hub.wake_epoch,
@@ -3670,6 +3681,7 @@ impl Game<'_> {
             slot.born.append(&mut gone_slot.born);
             slot.status.append(&mut gone_slot.status);
             slot.entities += gone_slot.entities;
+            slot.entity_types.append(&mut gone_slot.entity_types);
             slot.keep = false;
             slot.players.append(&mut gone_slot.players);
             slot.places.append(&mut gone_slot.places);
@@ -4679,31 +4691,41 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn performance_capture_keeps_the_far_players_chunks_and_cow_after_a_split() {
         crate::game::region_teleport_tests::on_server_stack(|| {
-            region_of_two_far_players(|home, spare, shared, spares| {
-                spares.give(spare);
-                let mut worker = home.region_topology().born.pop().unwrap().game;
-                let mut report = Report::default();
-                worker.fill_region_report(&mut report);
-                let mut slot = Slot::new(worker, 8);
-                slot.take_in(report);
-                home.regions.resident.insert(
-                    Dim::Overworld,
-                    ResidentSet {
-                        shared,
-                        games: vec![slot],
-                        lent: Arc::default(),
-                    },
-                );
+            let drone = mod_api::__private::GeneralEntityTypeDeclaration {
+                mod_id: "regiontest".into(),
+                id: "regiontest:drone".into(),
+                ..Default::default()
+            };
+            crate::game::general::with_test_general_catalog(&[drone], || {
+                region_of_two_far_players(|home, spare, shared, spares| {
+                    home.spawn_fresh_general_row(0, [4800.5, 64.0, 5.5], [0.0; 3], [0.0; 2])
+                        .unwrap();
+                    spares.give(spare);
+                    let worker = home.region_topology().born.pop().unwrap().game;
+                    assert_eq!(worker.entity_count(), 2);
+                    let slot = Slot::new(worker, 8);
+                    home.regions.resident.insert(
+                        Dim::Overworld,
+                        ResidentSet {
+                            shared,
+                            games: vec![slot],
+                            lent: Arc::default(),
+                        },
+                    );
 
-                let counts = home.perf_world_counts();
-                assert_eq!((counts.players, counts.chunks, counts.entities), (2, 18, 2));
-                let levels = home.level_counts();
-                let level = levels
-                    .iter()
-                    .find(|l| l.dimension == Dim::Overworld.id())
-                    .unwrap();
-                assert_eq!(level.chunks, 18);
-                assert_eq!(level.entities.iter().map(|(_, n)| n).sum::<u32>(), 2);
+                    let counts = home.perf_world_counts();
+                    assert_eq!((counts.players, counts.chunks, counts.entities), (2, 18, 3));
+                    let levels = home.level_counts();
+                    let level = levels
+                        .iter()
+                        .find(|l| l.dimension == Dim::Overworld.id())
+                        .unwrap();
+                    assert_eq!(level.chunks, 18);
+                    assert_eq!(
+                        level.entities,
+                        [("minecraft:cow".into(), 2), ("regiontest:drone".into(), 1)]
+                    );
+                });
             });
         });
     }
@@ -6647,6 +6669,7 @@ pub(super) mod tests {
                     seen: Some(Seen {
                         chunks: 1,
                         entities: 0,
+                        entity_types: Vec::new(),
                         places: vec![(0, 0)],
                         sleep: (1, 1, 1),
                         wake_epoch: 0,
