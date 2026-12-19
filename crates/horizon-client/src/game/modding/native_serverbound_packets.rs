@@ -25,20 +25,21 @@ impl Game<'_> {
         let heard = self.lan.as_ref().and_then(|host| {
             let (player, packet) = host.hub.heard_packet(conn)?;
             let view = super::native_hooks::serverbound_packet_view(packet);
-            Some((player, view, packet.clone(), body_of(packet)))
+            let edit = mod_api::__private::packet_body_listened(view.id.path())
+                .then(|| (packet.clone(), body_of(packet)));
+            Some((player, view, edit))
         });
         let mut canceled = false;
         let mut replacement = None;
-        if let Some((player, view, packet, original)) = heard {
-            let mut body = original.clone();
-            let listened = mod_api::__private::listened(mod_api::HookId::ServerboundPacketBody);
+        if let Some((player, view, edit)) = heard {
+            let mut body = edit.as_ref().map(|(_, original)| original.clone());
             self.as_guest(conn, |game| {
                 game.native_serverbound_packet(player, &view, &mut canceled);
-                if !canceled && listened {
-                    game.native_serverbound_packet_body(player, &view, &mut body, &mut canceled);
+                if !canceled && let Some(body) = &mut body {
+                    game.native_serverbound_packet_body(player, &view, body, &mut canceled);
                 }
             });
-            if !canceled && listened {
+            if !canceled && let (Some((packet, original)), Some(body)) = (edit, body) {
                 match rewritten(&packet, &original, &body) {
                     None => {}
                     Some(Ok(new)) => replacement = Some(new),

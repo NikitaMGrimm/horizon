@@ -986,6 +986,11 @@ pub(super) fn emit<'a>(
                 format!("{cancel}; {stack_after}")
             }
         };
+        let packet_filter = if name == "serverbound_packet_body" {
+            format!("if !{mod_entry}.wants_packet_body({event}.packet.id.path()) {{ continue; }} ")
+        } else {
+            String::new()
+        };
         let (lookup, calls) = match &scoped {
             None if matches!(name, "blocks" | "items") => (
                 String::new(),
@@ -1034,7 +1039,7 @@ pub(super) fn emit<'a>(
             None if mod_cancel => (
                 String::new(),
                 format!(
-                    "{{ let mut {entered} = super::runtime::ListenerScope::new(); for ({receives}, {mod_entry}) in super::listening(HookId::{hook_id}) {{ if {event}.cancelled && !{receives} {{ continue; }} let {mod_item} = {entered}.enter({mod_entry}, \"{name}\"); {cancel_step} }} }} *{o} = {event}.cancelled;",
+                    "{{ let mut {entered} = super::runtime::ListenerScope::new(); for ({receives}, {mod_entry}) in super::listening(HookId::{hook_id}) {{ {packet_filter}if {event}.cancelled && !{receives} {{ continue; }} let {mod_item} = {entered}.enter({mod_entry}, \"{name}\"); {cancel_step} }} }} *{o} = {event}.cancelled;",
                     o = cancel_out.unwrap()
                 ),
             ),

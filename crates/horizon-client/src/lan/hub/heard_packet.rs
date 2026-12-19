@@ -1,6 +1,6 @@
 //! A play packet the mods may veto (`serverbound_packet`): held by the hub, ruled on by the game.
 //!
-//! With a listener ([`Hub::packets_listened`]) the hub does not handle a packet the moment it reads
+//! With a matching packet or body listener the hub does not handle a packet the moment it reads
 //! it from a player's input queue. It keeps the packet and its input credit in one slot, tells the
 //! game ([`HostEvent::PacketHeard`]) and pauses the turn the way a raw payload does, so the player's
 //! later packets stay in order behind it. The game fires the hook with nothing of the hub borrowed
@@ -12,6 +12,17 @@ use crate::{lan::NetEvent, net::ingress::ReceiveLease};
 use horizon_protocol::packets::play::Serverbound as S;
 
 type Credit = Option<ReceiveLease<NetEvent>>;
+
+fn body_listened(packet: &S) -> bool {
+    if !mod_api::__private::listened(mod_api::HookId::ServerboundPacketBody) {
+        return false;
+    }
+    let path = horizon_protocol::ids::play::serverbound::NAMES
+        .get(packet.id() as usize)
+        .copied()
+        .unwrap_or("unknown");
+    mod_api::__private::packet_body_listened(path)
+}
 
 /// The packet the game is ruling on, and whose it is.
 pub(super) struct HeardPacket {
@@ -32,7 +43,10 @@ impl Hub {
         credits: &mut Vec<ReceiveLease<NetEvent>>,
         events: &mut Vec<HostEvent>,
     ) -> Option<(S, Credit)> {
-        if !self.packets_listened || self.heard_pass.take() == Some(conn) {
+        if self.heard_pass.take() == Some(conn) {
+            return Some((packet, credit));
+        }
+        if !self.packets_listened && !body_listened(&packet) {
             return Some((packet, credit));
         }
         self.heard = Some(HeardPacket {

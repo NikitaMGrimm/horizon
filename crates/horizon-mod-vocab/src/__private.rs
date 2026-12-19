@@ -116,6 +116,12 @@ pub fn listened(hook: HookId) -> bool {
     crate::listened(hook)
 }
 
+/// Whether the hub needs to hold this packet for a body listener.
+pub fn packet_body_listened(path: &str) -> bool {
+    crate::runtime::listening(HookId::ServerboundPacketBody)
+        .any(|(_, entry)| entry.wants_packet_body(path))
+}
+
 /// The ids of the installed mods that subscribe to `hook`, in dispatch order: what the game names
 /// when what they wrote together is refused.
 pub fn listening_mods(hook: HookId) -> Vec<&'static str> {

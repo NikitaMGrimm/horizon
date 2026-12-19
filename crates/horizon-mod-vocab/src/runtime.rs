@@ -7,6 +7,7 @@ use crate::*;
 pub struct ModEntry {
     pub(crate) id: &'static str,
     pub(crate) hooks: Box<dyn Hooks>,
+    packet_bodies: &'static [&'static str],
     /// Whether the game loaded it as a wasm module: what its registrations are checked against,
     /// whatever the module says of itself.
     pub(crate) wasm: bool,
@@ -18,9 +19,17 @@ impl ModEntry {
         assert!(!id.is_empty(), "native mod id must not be empty");
         Self {
             id,
+            #[cfg(not(target_arch = "wasm32"))]
+            packet_bodies: hooks.serverbound_packet_body_filter(),
+            #[cfg(target_arch = "wasm32")]
+            packet_bodies: &[],
             hooks,
             wasm: false,
         }
+    }
+
+    pub(crate) fn wants_packet_body(&self, path: &str) -> bool {
+        self.packet_bodies.is_empty() || self.packet_bodies.contains(&path)
     }
 
     /// Bind a loaded wasm module's hook proxy to its bundle id.

@@ -20,6 +20,46 @@ fn heard(events: &[HostEvent]) -> Vec<u32> {
         .collect()
 }
 
+struct SignInput;
+
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for SignInput {
+    fn serverbound_packet_body_filter(&self) -> &'static [&'static str] {
+        &["sign_update"]
+    }
+
+    fn serverbound_packet_body(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        _: &mut mod_api::ServerboundPacketBodyEvent<'_>,
+    ) -> mod_api::Flow {
+        mod_api::Flow::Cancel
+    }
+}
+
+#[test]
+fn a_sign_only_listener_sees_the_edit_without_holding_movement() {
+    let mods = vec![mod_api::ModEntry::new("sign_input", Box::new(SignInput))].into();
+    mod_platform::testing::with_mods(mods, || {
+        let update = S::SignUpdate(play::SignUpdate {
+            pos: [1, 67, 1],
+            lines: ["30".into(), "".into(), "".into(), "".into()],
+            front: true,
+        });
+        let mut hub = standing(false, vec![walking(0.25), update, turned(30.0), tick_end()]);
+        let conn = hub.guests[0].conn;
+        assert_eq!(heard(&drain(&mut hub)), [conn]);
+        assert_eq!(hub.guests[0].position[0], 0.25);
+        assert!(matches!(
+            hub.heard_packet(conn),
+            Some((_, S::SignUpdate(_)))
+        ));
+        hub.rule_packet(conn, false);
+        assert!(heard(&drain(&mut hub)).is_empty());
+        assert!(hub.guests[0].inbox.is_empty());
+    });
+}
+
 #[test]
 fn a_packet_waits_for_the_ruling_and_the_next_is_asked_only_after_it() {
     let mut hub = listening(vec![walking(1.0), tick_end()]);
