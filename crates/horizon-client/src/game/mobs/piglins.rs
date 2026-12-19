@@ -754,6 +754,13 @@ mod tests {
             // player 13, its nearest.
             let host = game.lan.as_mut().unwrap();
             host.mob_players.insert(9002, 13);
+            let previous = game.guest_identity(13).unwrap().0;
+            game.mobs
+                .iter_mut()
+                .find(|m| m.id == 9002)
+                .unwrap()
+                .ai
+                .guest_identity = Some((13, previous));
             game.handle_mob_events(vec![MobEvent::SetTarget {
                 mob: 9002,
                 target: Who::Player,
@@ -775,6 +782,23 @@ mod tests {
             }])
             .unwrap();
             assert_eq!(game.lan.as_ref().unwrap().mob_players.get(&9002), Some(&12));
+
+            // Reconnect before the recipient borrows the attacker's view.
+            game.guest_disconnected(12);
+            let host = game.lan.as_mut().unwrap();
+            let index = host.hub.guests.iter().position(|g| g.conn == 12).unwrap();
+            let old = host.hub.guests.remove(index);
+            let mut returning = guest(14);
+            returning.uuid = old.uuid;
+            returning.loaded = true;
+            returning.position = old.position;
+            host.hub.guests.push(returning);
+            let views = game.lan_guest_views();
+            let alerted = game.mobs.iter().find(|m| m.id == 9002).unwrap();
+            assert_eq!(
+                crate::game::lan_mobs::player_for(alerted, None, &views, Some(12)).0,
+                Some(14)
+            );
         });
     }
 
