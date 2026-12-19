@@ -1404,10 +1404,11 @@ pub fn main() -> horizon_client::Result<()> {
                     let old = world.block(x, y, z);
                     let new = state(registry, block);
                     world.set(x, y, z, new)?;
-                    writes.push(((x, y, z), old.0, new.0));
+                    writes.push(((x, y, z), old.0, new.0, world.game_time));
                 }
             }
             // The oracle places blocks before ServerLevel.tickTime.
+            world.game_time += 1;
             if !writes.is_empty() {
                 let w = mob_world!(&snapshot);
                 let changes = horizon_client::mobs::collision_changes(&w, &writes);
@@ -1415,7 +1416,6 @@ pub fn main() -> horizon_client::Result<()> {
                     horizon_client::mobs::blocks_changed(mob, &w, &changes);
                 }
             }
-            world.game_time += 1;
             if s.daycycle {
                 world.day_time = s.time + i64::from(t);
             }

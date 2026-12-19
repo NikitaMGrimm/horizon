@@ -556,13 +556,17 @@ impl Mob {
     /// `PathNavigation.recomputePath`: only the cooldown or inability to
     /// update the path defers the search to a navigation tick.
     pub fn recompute_path(&mut self, w: &MobWorld) {
-        if w.game_time - self.ai.nav.time_last_recompute <= 20 || !self.can_update_path() {
+        self.recompute_path_at(w, w.game_time);
+    }
+    // A write can precede the clock advance that starts this creature pass.
+    pub(super) fn recompute_path_at(&mut self, w: &MobWorld, time: i64) {
+        if time - self.ai.nav.time_last_recompute <= 20 || !self.can_update_path() {
             self.ai.nav.delayed_recompute = true;
         } else if let Some(t) = self.ai.nav.target_pos {
             self.ai.nav.path = None;
             let reach = self.ai.nav.reach_range;
             self.ai.nav.path = self.create_path_to(w, t, reach);
-            self.ai.nav.time_last_recompute = w.game_time;
+            self.ai.nav.time_last_recompute = time;
             self.ai.nav.delayed_recompute = false;
         }
     }

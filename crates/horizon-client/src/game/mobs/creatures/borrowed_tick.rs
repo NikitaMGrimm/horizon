@@ -94,7 +94,7 @@ pub(super) struct BorrowedMobTick<'a> {
     pub(super) guest_events: &'a mut Vec<(u32, u32, MobEvent)>,
     pub(super) player_credit:
         &'a mut std::collections::HashMap<u32, super::super::combat::PlayerCredit>,
-    pub(super) path_writes: &'a mut Vec<((i32, i32, i32), u32, u32)>,
+    pub(super) path_writes: &'a mut Vec<((i32, i32, i32), u32, u32, i64)>,
     pub(super) gone: &'a mut Vec<(u32, Vec3, f64, f64, Option<Mob>)>,
     pub(super) lent: horizon_client::health::LentLevel,
     pub(super) laps: &'a mut horizon_client::spans::Laps,
