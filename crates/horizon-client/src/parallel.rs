@@ -385,24 +385,27 @@ fn release_helpers() {
     }
 }
 
-/// How many tick phases have parts in the pool now, queued or running. A frame shares the
-/// helpers only while none has ([`run_parts_on`]), so its parts never queue behind a phase's;
-/// the lock orders a phase's start against a frame queueing its parts.
-static PHASES: Mutex<usize> = Mutex::new(0);
+/// A tick phase owns the helpers until all its parts finish. Frames hold the same
+/// gate only while queueing parts, so a phase cannot jump ahead of them.
+static HELPERS: Mutex<()> = Mutex::new(());
 
-/// A tick phase's `work` on this thread and `lanes - 1` helpers, each taking the phase's parts
-/// until none is left: counted in [`PHASES`] from before its parts are queued until all have run.
-fn share_out(lanes: usize, work: &(dyn Fn() + Sync)) {
-    /// Takes the phase off [`PHASES`] however it ends, a part's panic included.
-    struct Phase;
-    impl Drop for Phase {
-        fn drop(&mut self) {
-            *PHASES.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        }
+/// Never wait for another phase. Its caller may be waiting on this thread.
+fn claim_helpers(gate: &Mutex<()>) -> Option<std::sync::MutexGuard<'_, ()>> {
+    match gate.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(err)) => Some(err.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
     }
+}
+
+/// Each lane drains the same queue. A concurrent region can finish its own work
+/// without waiting for empty helper jobs behind another region's tick.
+fn share_out(lanes: usize, gate: &Mutex<()>, work: &(dyn Fn() + Sync)) {
+    let Some(_phase) = claim_helpers(gate) else {
+        work();
+        return;
+    };
     let pool = pool();
-    *PHASES.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-    let _phase = Phase;
     pool.in_place_scope(|s| {
         for _ in 1..lanes {
             s.spawn(|_| work());
@@ -539,21 +542,19 @@ fn follow_priority() {
 pub fn frame_pool(parts: usize, run: &(dyn Fn(usize) + Sync)) {
     let lanes = frame_lanes();
     let pool = if lanes > 1 { try_pool() } else { None };
-    run_parts_on(parts, lanes, pool, &PHASES, run);
+    run_parts_on(parts, lanes, pool, &HELPERS, run);
 }
 
 /// [`frame_pool`] on `lanes` threads of `pool`, this one among them; in order on this one alone
-/// when that is all there is, without a pool, or while `phases` counts a tick phase in it.
+/// when that is all there is, without a pool, or while a tick phase owns the helpers.
 ///
 /// A frame waits until every helper it woke has started, even one that finds no part left:
-/// `phases` is held while its parts are queued, so a phase that starts meanwhile queues behind
-/// them (each helper finishes the frame's part it holds first), and the frame never queues
-/// behind a phase.
+/// `gate` is held while its parts are queued, so a phase that starts meanwhile runs locally.
 fn run_parts_on(
     parts: usize,
     lanes: usize,
     pool: Option<&rayon::ThreadPool>,
-    phases: &Mutex<usize>,
+    gate: &Mutex<()>,
     run: &(dyn Fn(usize) + Sync),
 ) {
     let next = AtomicUsize::new(0);
@@ -571,12 +572,10 @@ fn run_parts_on(
         work();
         return;
     };
-    let queueing = phases.lock().unwrap_or_else(PoisonError::into_inner);
-    if *queueing > 0 {
-        drop(queueing);
+    let Some(queueing) = claim_helpers(gate) else {
         work();
         return;
-    }
+    };
     let mut queueing = Some(queueing);
     pool.in_place_scope(|s| {
         for _ in 1..lanes {
@@ -630,6 +629,16 @@ pub fn par_chunks_mut_on<T: Send>(
     lanes: usize,
     f: impl Fn(&mut [T]) + Send + Sync,
 ) {
+    chunks_on(items, chunk, lanes, &HELPERS, f);
+}
+
+fn chunks_on<T: Send>(
+    items: &mut [T],
+    chunk: usize,
+    lanes: usize,
+    gate: &Mutex<()>,
+    f: impl Fn(&mut [T]) + Send + Sync,
+) {
     let chunk = chunk.max(1);
     let count = items.len().div_ceil(chunk);
     if lanes <= 1 || count < 2 {
@@ -649,7 +658,7 @@ pub fn par_chunks_mut_on<T: Send>(
             f(slice);
         }
     };
-    share_out(lanes.min(count), &work);
+    share_out(lanes.min(count), gate, &work);
 }
 
 /// [`par_map`] on `lanes` threads (a test's count, or a caller that caps them).
@@ -685,7 +694,7 @@ pub fn par_map_on<T: Sync, R: Send>(
             *slots[k].lock().unwrap_or_else(PoisonError::into_inner) = done;
         }
     };
-    share_out(lanes, &work);
+    share_out(lanes, &HELPERS, &work);
     let mut out = Vec::with_capacity(items.len());
     for slot in slots {
         out.extend(slot.into_inner().unwrap_or_else(PoisonError::into_inner));
@@ -875,7 +884,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let runs: Vec<AtomicUsize> = (0..64).map(|_| AtomicUsize::new(0)).collect();
         let mut items: Vec<usize> = (0..64).collect();
-        par_chunks_mut_on(&mut items, 4, 4, |chunk| {
+        chunks_on(&mut items, 4, 4, &Mutex::new(()), |chunk| {
             for &i in chunk.iter() {
                 runs[i].fetch_add(1, Ordering::SeqCst);
             }
@@ -894,6 +903,21 @@ mod tests {
         assert!(runs.iter().all(|r| r.load(Ordering::SeqCst) == 1));
     }
 
+    #[test]
+    fn a_second_phase_finishes_its_chunks_while_the_first_holds_the_helpers() {
+        let gate = Mutex::new(());
+        let caller = std::thread::current().id();
+        let mut items = [0; 16];
+        let _busy = gate.lock().unwrap();
+        chunks_on(&mut items, 2, 4, &gate, |chunk| {
+            assert_eq!(std::thread::current().id(), caller);
+            for item in chunk {
+                *item += 1;
+            }
+        });
+        assert_eq!(items, [1; 16]);
+    }
+
     /// A frame's parts each run once, on more than one thread while there are lanes for them (one
     /// part waits, bounded, until another has started), and in order on the caller with one lane.
     #[test]
@@ -902,8 +926,8 @@ mod tests {
         let runs: Vec<AtomicUsize> = (0..64).map(|_| AtomicUsize::new(0)).collect();
         let (active, overlapped) = (AtomicUsize::new(0), AtomicBool::new(false));
         let deadline = Instant::now() + Duration::from_secs(10);
-        // Its own count of phases: the other tests' phases in the pool would keep it serial.
-        let no_phase = Mutex::new(0);
+        // Its own gate: the other tests' phases in the pool would keep it serial.
+        let no_phase = Mutex::new(());
         run_parts_on(64, 4, Some(pool()), &no_phase, &|k: usize| {
             runs[k].fetch_add(1, Ordering::SeqCst);
             if active.fetch_add(1, Ordering::SeqCst) >= 1 {
@@ -933,7 +957,7 @@ mod tests {
     #[test]
     fn a_frame_without_helpers_runs_its_parts_here() {
         let (order, here) = (Mutex::new(Vec::new()), std::thread::current().id());
-        run_parts_on(6, 4, None, &Mutex::new(0), &|k: usize| {
+        run_parts_on(6, 4, None, &Mutex::new(()), &|k: usize| {
             assert_eq!(std::thread::current().id(), here);
             order.lock().unwrap().push(k);
         });
@@ -945,7 +969,9 @@ mod tests {
     #[test]
     fn a_frame_never_queues_behind_a_phase() {
         let (order, here) = (Mutex::new(Vec::new()), std::thread::current().id());
-        run_parts_on(6, 4, Some(pool()), &Mutex::new(1), &|k: usize| {
+        let gate = Mutex::new(());
+        let _phase = gate.lock().unwrap();
+        run_parts_on(6, 4, Some(pool()), &gate, &|k: usize| {
             assert_eq!(std::thread::current().id(), here);
             order.lock().unwrap().push(k);
         });
