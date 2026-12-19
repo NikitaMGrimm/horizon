@@ -6222,7 +6222,7 @@ impl Hub {
                 self.guests[i].vehicle_good,
                 |to| self.moved_far(i, to),
             );
-            if acted {
+            if acted || matches!(&packet, S::PickItemFromBlock(_) | S::PickItemFromEntity(_)) {
                 let guest = &self.guests[i];
                 if guest.restart_grace.is_some()
                     && guest.client_loaded()
@@ -6231,11 +6231,11 @@ impl Hub {
                 {
                     guest.restart_action(std::time::Instant::now());
                 }
-                {
-                    let value = self.ticks;
-                    self.guests
-                        .update(i, |guest| guest.last_action_tick = value);
-                }
+            }
+            if acted {
+                let value = self.ticks;
+                self.guests
+                    .update(i, |guest| guest.last_action_tick = value);
             }
             match packet {
                 // hasClientLoaded: these handlers ignore the player's actions until

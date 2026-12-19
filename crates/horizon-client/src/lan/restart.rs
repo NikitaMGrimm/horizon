@@ -53,13 +53,15 @@ impl Guest {
             && now < grace.idle_until
         {
             // A second packet, another region or another login cannot restart this clock.
-            grace.acted.get_or_init(|| now + Duration::from_secs(1));
+            grace
+                .acted
+                .get_or_init(|| (now + Duration::from_secs(1)).min(grace.idle_until));
         }
     }
 }
 
 impl Restart {
-    fn load(&mut self, world: &Path, now: Instant) -> io::Result<()> {
+    fn load(&mut self, world: &Path) -> io::Result<()> {
         self.marker = world.join("horizon-restart-players");
         let file = match std::fs::File::open(&self.marker) {
             Ok(file) => file,
@@ -79,18 +81,16 @@ impl Restart {
                 .lines()
                 .filter_map(|s| Some((s.parse().ok()?, None)))
                 .collect();
-            self.accept_until = Some(now + RETURN_WINDOW);
         }
         Ok(())
     }
 
     pub(super) fn grant(&mut self, uuid: u128, now: Instant) -> Option<Arc<Grace>> {
-        if now >= self.accept_until? {
-            self.returning.clear();
-            self.accept_until = None;
+        let slot = self.returning.get_mut(&uuid)?;
+        if slot.is_none() && now >= self.accept_until? {
             return None;
         }
-        let grant = self.returning.get_mut(&uuid)?.get_or_insert_with(|| {
+        let grant = slot.get_or_insert_with(|| {
             Arc::new(Grace {
                 idle_until: now + IDLE,
                 acted: OnceLock::new(),
@@ -102,25 +102,36 @@ impl Restart {
 
 impl Hub {
     pub fn load_restart_players(&self, world: &Path) -> io::Result<()> {
-        self.lan
-            .shared
-            .restart
-            .lock()
-            .unwrap()
-            .load(world, Instant::now())
+        self.lan.shared.restart.lock().unwrap().load(world)
+    }
+
+    pub fn start_restart_window(&self) {
+        self.lan.shared.restart.lock().unwrap().accept_until = Some(Instant::now() + RETURN_WINDOW);
+    }
+
+    pub fn cancel_restart(&self) {
+        self.lan.shared.restart.lock().unwrap().countdown = None;
     }
 
     pub fn schedule_restart(&self, reason: &str) -> Text {
         let mut state = self.lan.shared.restart.lock().unwrap();
         if state.countdown.is_some() {
-            return Text::translate("horizon.commands.restart.pending", &[]);
+            return Text::translate_with_fallback(
+                "horizon.commands.restart.pending",
+                &lang::get("horizon.commands.restart.pending"),
+                &[],
+            );
         }
         state.countdown = Some(Countdown {
             deadline: Instant::now() + Duration::from_secs(60),
             next: 0,
             reason: reason.split_whitespace().collect::<Vec<_>>().join(" "),
         });
-        Text::translate("horizon.commands.restart.scheduled", &[])
+        Text::translate_with_fallback(
+            "horizon.commands.restart.scheduled",
+            &lang::get("horizon.commands.restart.scheduled"),
+            &[],
+        )
     }
 
     /// The dedicated tick loop is the sole consumer, including while paused or empty.
@@ -129,11 +140,7 @@ impl Hub {
         let Some(countdown) = &mut state.countdown else {
             return Ok(false);
         };
-        if countdown.next == 0 {
-            countdown.deadline = now + Duration::from_secs(60);
-        }
         if now >= countdown.deadline {
-            state.countdown = None;
             let path = state.marker.clone();
             drop(state);
             let mut players = String::new();
@@ -141,7 +148,9 @@ impl Hub {
                 use std::fmt::Write;
                 writeln!(players, "{}", entry.uuid).unwrap();
             }
-            horizon_server_files::private_file::write_private(&path, players)?;
+            let result = horizon_server_files::private_file::write_private(&path, players);
+            self.cancel_restart();
+            result?;
             return Ok(true);
         }
         // Skip stale warnings after a stalled tick instead of playing several at once.
@@ -157,12 +166,13 @@ impl Hub {
         if let Some(seconds) = notice {
             let reason = std::mem::take(&mut countdown.reason);
             drop(state);
-            self.restart_notice(seconds, &reason);
+            let remaining = left.as_secs() + u64::from(left.subsec_nanos() != 0);
+            self.restart_notice(remaining, &reason, seconds >= 10);
         }
         Ok(false)
     }
 
-    fn restart_notice(&self, seconds: u64, reason: &str) {
+    fn restart_notice(&self, seconds: u64, reason: &str, chat: bool) {
         let line = match seconds {
             60 if !reason.is_empty() => lang::tr("horizon.commands.restart.reason", &[&reason]),
             60 => lang::get("horizon.commands.restart.scheduled"),
@@ -172,7 +182,7 @@ impl Hub {
         log::info!("{line}");
         let text = Text::colored(line, if seconds <= 10 { 0xff5555 } else { 0xffcc55 }).bold();
         let content = component_nbt(&text.component());
-        if seconds >= 10 {
+        if chat {
             self.system_message(content.clone());
             self.broadcast_tab(&C::SetActionBarText(play::Text { text: content }));
             return;
@@ -215,8 +225,8 @@ mod tests {
         hub.publish_roster();
         hub.guests.remove(0);
         hub.load_restart_players(world.path()).unwrap();
-        let start = Instant::now();
         let _ = hub.schedule_restart("to fix mob targeting");
+        let start = Instant::now();
         for second in 0..60 {
             if second == 42 {
                 let _ = hub.schedule_restart("");
@@ -233,7 +243,12 @@ mod tests {
                 match C::decode(id, reader.rest()).unwrap() {
                     C::SystemChat(_) => {
                         let reason = b"to fix mob targeting";
-                        assert_eq!(body.windows(reason.len()).any(|s| s == reason), second == 0);
+                        assert_eq!(
+                            body.windows(reason.len()).any(|s| s == reason),
+                            second == 0,
+                            "{:?}",
+                            String::from_utf8_lossy(&body)
+                        );
                         notices.push("chat");
                     }
                     C::SetActionBarText(_) => notices.push("bar"),
@@ -252,12 +267,46 @@ mod tests {
         assert!(hub.restart_due(end).unwrap());
         assert!(!hub.restart_due(end).unwrap());
         let mut next = Restart::default();
-        next.load(world.path(), end).unwrap();
+        next.load(world.path()).unwrap();
+        next.accept_until = Some(end + RETURN_WINDOW);
         assert!(next.grant(1, end).is_some());
         assert!(next.grant(2, end).is_none());
         let mut later = Restart::default();
-        later.load(world.path(), end).unwrap();
+        later.load(world.path()).unwrap();
+        later.accept_until = Some(end + RETURN_WINDOW);
         assert!(later.grant(1, end).is_none());
+    }
+
+    #[test]
+    fn delayed_poll_keeps_the_deadline_and_skips_stale_warnings() {
+        lang::scoped(lang::Language::load(&[], "en_us"), || {
+            let world = tempfile::tempdir().unwrap();
+            let (hub, rx) = hub_with_a_guest();
+            hub.load_restart_players(world.path()).unwrap();
+            let _ = hub.schedule_restart("");
+            let start = Instant::now();
+            assert!(!hub.restart_due(start + Duration::from_secs(52)).unwrap());
+            let expected = b"Restart in 8 seconds";
+            assert!(rx.try_iter().any(|out| matches!(out, Out::Packet(body) if body.windows(expected.len()).any(|s| s == expected))));
+            assert!(hub.restart_due(start + Duration::from_secs(60)).unwrap());
+        });
+    }
+
+    #[test]
+    fn late_return_keeps_the_same_deadline_after_admissions_close() {
+        let (mut hub, _rx) = hub_with_a_guest();
+        let end = Instant::now() + RETURN_WINDOW;
+        let mut state = Restart {
+            returning: HashMap::from([(1, None)]),
+            accept_until: Some(end),
+            ..Default::default()
+        };
+        let joined = end - Duration::from_secs(1);
+        hub.guests
+            .update(0, |g| g.restart_grace = state.grant(g.uuid, joined));
+        assert!(state.grant(1, end).is_some());
+        hub.guests[0].restart_action(joined + Duration::from_millis(14500));
+        assert!(state.grant(1, joined + Duration::from_secs(15)).is_none());
     }
 
     #[test]

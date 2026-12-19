@@ -100,7 +100,13 @@ impl Game<'_> {
             return true;
         }
         let mut asked = std::mem::take(&mut state.lists.lock().unwrap().stop);
+        let waiting = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.transfers.as_ref())
+            .is_some_and(|t| t.stop_wait.is_some());
         if !asked
+            && !waiting
             && horizon_threads::stop_requests() == 0
             && let Some(host) = &self.lan
         {
@@ -122,11 +128,9 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return stop;
         };
-        let waiting = host
-            .hub
-            .transfers
-            .as_ref()
-            .is_some_and(|t| t.stop_wait.is_some());
+        if stop {
+            host.hub.cancel_restart();
+        }
         if !stop && !waiting {
             return false;
         }
