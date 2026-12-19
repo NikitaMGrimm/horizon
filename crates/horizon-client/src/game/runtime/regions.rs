@@ -4677,6 +4677,39 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn performance_capture_keeps_the_far_players_chunks_and_cow_after_a_split() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|home, spare, shared, spares| {
+                spares.give(spare);
+                let mut worker = home.region_topology().born.pop().unwrap().game;
+                let mut report = Report::default();
+                worker.fill_region_report(&mut report);
+                let mut slot = Slot::new(worker, 8);
+                slot.take_in(report);
+                home.regions.resident.insert(
+                    Dim::Overworld,
+                    ResidentSet {
+                        shared,
+                        games: vec![slot],
+                        lent: Arc::default(),
+                    },
+                );
+
+                let counts = home.perf_world_counts();
+                assert_eq!((counts.players, counts.chunks, counts.entities), (2, 18, 2));
+                let levels = home.level_counts();
+                let level = levels
+                    .iter()
+                    .find(|l| l.dimension == Dim::Overworld.id())
+                    .unwrap();
+                assert_eq!(level.chunks, 18);
+                assert_eq!(level.entities.iter().map(|(_, n)| n).sum::<u32>(), 2);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn a_region_whose_players_walked_apart_splits_itself_and_each_part_keeps_its_state() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, shared, spares| {

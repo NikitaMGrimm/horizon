@@ -283,13 +283,7 @@ impl Game<'_> {
             mods: self.perf_mods(),
             game_rules: Some(server_perf::game_rules(&self.ui.rules)),
             horizon_options: Some(horizon),
-            players: self.lan.as_ref().map_or(0, |h| {
-                h.hub
-                    .guests
-                    .iter()
-                    .filter(|g| g.participates_online())
-                    .count() as u32
-            }),
+            players: self.perf_players(),
             ..Start::default()
         };
         CaptureOptions {
@@ -321,21 +315,29 @@ impl Game<'_> {
         self.active_perf_view().total()
     }
 
-    /// Health samples count every typed family using lengths only.
+    fn perf_players(&self) -> u32 {
+        let home = self.lan.as_ref().map_or(0, |h| {
+            h.hub
+                .guests
+                .iter()
+                .filter(|g| g.participates_online())
+                .count()
+        });
+        (home + self.away_status_players().count()) as u32
+    }
+
+    /// The main thread owns only part of each level while regions are resident.
     pub(in crate::game) fn perf_world_counts(&self) -> WorldCounts {
-        let (mut chunks, mut entities) = (self.world.chunks.len(), self.perf_entity_count());
-        for (_, world, view) in self.levels.parked_perf_views() {
-            chunks += world.chunks.len();
-            entities += view.total();
+        let (mut chunks, mut entities) = self.resident_totals(self.dim);
+        chunks += self.world.chunks.len();
+        entities += self.perf_entity_count();
+        for (dim, world, view) in self.levels.parked_perf_views() {
+            let (away_chunks, away_entities) = self.resident_totals(dim);
+            chunks += world.chunks.len() + away_chunks;
+            entities += view.total() + away_entities;
         }
         WorldCounts {
-            players: self.lan.as_ref().map_or(0, |h| {
-                h.hub
-                    .guests
-                    .iter()
-                    .filter(|g| g.participates_online())
-                    .count() as u32
-            }),
+            players: self.perf_players(),
             chunks: chunks as u32,
             entities: entities as u32,
         }
@@ -350,10 +352,19 @@ impl Game<'_> {
             for entity in world.block_entities.values() {
                 *block_entities.entry(entity.id().to_owned()).or_default() += 1;
             }
+            let (away_chunks, away_entities) = self.resident_totals(dim);
+            let mut entities = view.registry_counts();
+            // The region census reports a total, not a per-type inventory.
+            if away_entities > 0 {
+                entities.push((
+                    "horizon:unclassified_region_entities".into(),
+                    away_entities as u32,
+                ));
+            }
             LevelCounts {
                 dimension: dim.id().to_owned(),
-                chunks: world.chunks.len() as u32,
-                entities: view.registry_counts(),
+                chunks: (world.chunks.len() + away_chunks) as u32,
+                entities,
                 block_entities: block_entities.into_iter().collect(),
             }
         };
