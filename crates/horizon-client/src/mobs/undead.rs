@@ -499,6 +499,23 @@ fn drowned_close_to_next_pos(m: &Mob) -> bool {
     })
 }
 /// Zombie drowning conversion (Zombie.DrowningTracker) and husk -> zombie.
+/// An alert can set a target before a target goal owns it. A disconnected
+/// player or a removed mob must not refresh anger forever. Run before target
+/// selection so an expired memory cannot restart pursuit after a chunk pause.
+pub(super) fn validate_piglin_anger(m: &mut Mob, w: &super::MobWorld) {
+    if let Some(Who::Mob(id)) = m.ai.target
+        && w.target_info(Who::Mob(id)).is_none_or(|t| !t.alive)
+    {
+        m.set_ai_target(w, None);
+    }
+    if m.ai.target.is_none()
+        && m.extra.anger == 0
+        && (m.extra.angry_at.is_some() || m.extra.angry_at_ref.is_some())
+    {
+        super::neutral_anger::stop(m);
+    }
+}
+
 /// `ZombifiedPiglin.customServerAiStep`: faster and loud while angry,
 /// forgetting the player when the anger runs out, rallying the others.
 fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
@@ -524,10 +541,7 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
         }
         if m.extra.anger == 0 && m.ai.target.is_none() {
             m.set_ai_target(cx.w, None);
-            m.extra.angry_at = None;
-            m.extra.angry_at_ref = None;
-            m.extra.anger_end = -1;
-            m.extra.anger_time = None;
+            super::neutral_anger::stop(m);
             m.extra.flag2 = false;
         }
     } else if has_speed {
@@ -1204,6 +1218,17 @@ impl Default for AttackTurtleEgg {
         }
     }
 }
+// SMP: keep the egg goal out of combat even between melee path attempts.
+// Drowned may have a target on dry land they cannot pursue during the day.
+fn pursuing_target(m: &Mob, w: &super::MobWorld) -> bool {
+    // Losing sight ends the target goal before persistent anger expires.
+    // Keep the egg from drawing the mob away while it can reacquire.
+    if m.species() == Species::ZombifiedPiglin && m.extra.anger > 0 {
+        return true;
+    }
+    m.ai.target.is_some() && (m.species() != Species::Drowned || drowned_ok_target(m, w))
+}
+
 /// RemoveBlockGoal.isValidTarget: the block with two air blocks above, in a loaded chunk,
 /// that the mob `mob` may destroy (`canEntityDestroy`, no `LivingDestroyBlockEvent` here).
 fn turtle_egg_target(w: &super::MobWorld, mob: u32, p: [i32; 3]) -> bool {
@@ -1223,7 +1248,7 @@ impl Goal for AttackTurtleEgg {
     }
     /// RemoveBlockGoal.canUse
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !cx.w.can_grief(m.id) {
+        if pursuing_target(m, cx.w) || !cx.w.can_grief(m.id) {
             return false;
         }
         if self.base.next_start > 0 {
@@ -1248,6 +1273,9 @@ impl Goal for AttackTurtleEgg {
         false
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if pursuing_target(m, cx.w) {
+            return false;
+        }
         let id = m.id;
         self.base
             .can_continue(cx.w, |w, p| turtle_egg_target(w, id, p))
@@ -1256,10 +1284,20 @@ impl Goal for AttackTurtleEgg {
         self.base.start(m, cx.w);
         self.since_reached = 0;
     }
-    fn stop(&mut self, m: &mut Mob, _cx: &mut Cx) {
+    fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
+        if pursuing_target(m, cx.w) {
+            // Navigation outlives the goal, including while airborne after a hit.
+            m.nav_stop();
+        }
         m.fall_distance = 1.0;
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        // An alert can arrive between full selector turns. Even on a
+        // running-only tick it must interrupt the path and the stomp.
+        if pursuing_target(m, cx.w) {
+            m.nav_stop();
+            return;
+        }
         self.base.tick_within(m, cx.w, 1.14);
         let at = [
             m.position.x.floor() as i32,
@@ -1672,6 +1710,182 @@ mod turtle_egg_tests {
     use super::*;
     use crate::mobs::world::with_built_test_world;
     use std::sync::Arc;
+
+    fn egg_platform(
+        world: &mut crate::world::World,
+        registry: &horizon_world::registry::BlockRegistry,
+    ) {
+        world
+            .chunks
+            .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
+        let floor = registry
+            .default_state("minecraft:blue_stained_glass")
+            .unwrap();
+        for z in 0..16 {
+            for y in 64..68 {
+                world.set(11, y, z, floor).unwrap();
+            }
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                world.set(x, 63, z, floor).unwrap();
+            }
+        }
+        world
+            .set(
+                8,
+                64,
+                13,
+                registry.default_state("minecraft:turtle_egg").unwrap(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_alert_interrupts_the_egg_path_and_expires_without_a_player() {
+        let ran = with_built_test_world(&[], egg_platform, |w, types| {
+            let mut w = w.clone();
+            w.daylight = false;
+            let kind = Arc::new(types.types["minecraft:zombified_piglin"].clone());
+            let mut mob = Mob::new(2, kind, Vec3::new(8.5, 64.0, 5.5), 0.0);
+            mob.on_ground = true;
+            let mut test_level = crate::health::TestLevel::new(0);
+            let level = &mut test_level.level();
+            let mut events = Vec::new();
+            for _ in 0..4 {
+                w.game_time += 1;
+                mob.tick(&w, level, &mut events);
+            }
+            assert!(!mob.ai.nav.is_done());
+            // The alert arrives before a running-only selector turn.
+            w.player = Some(crate::mobs::world::test_player(Vec3::new(13.5, 64.0, 2.5)));
+            mob.set_target(Some(Who::Player));
+            w.game_time += 1;
+            mob.tick(&w, level, &mut events);
+            assert!(mob.ai.nav.is_done());
+            assert!(mob.extra.anger > 0);
+            // Disconnect before the nearest-player goal ever acquires the attacker.
+            w.player = None;
+            w.game_time += 1;
+            mob.tick(&w, level, &mut events);
+            assert_eq!(mob.ai.target, None);
+            assert!(mob.extra.anger > 0);
+            // The area stops ticking until after the anger deadline.
+            w.game_time += 800;
+            mob.tick(&w, level, &mut events);
+            assert_eq!(mob.extra.angry_at, None);
+            assert_eq!(mob.extra.anger, 0);
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn angry_piglins_ignore_eggs_between_pursuits() {
+        let ran = with_built_test_world(&[], egg_platform, |w, types| {
+            let kind = Arc::new(types.types["minecraft:zombified_piglin"].clone());
+            for id in 1..=4 {
+                let mut w = w.clone();
+                w.daylight = false;
+                let mut mob = Mob::new(id, kind.clone(), Vec3::new(8.5, 64.0, 5.5), 0.0);
+                mob.on_ground = true;
+                let mut test_level = crate::health::TestLevel::new(0);
+                let level = &mut test_level.level();
+                let mut events = Vec::new();
+                let visible = Vec3::new(8.5, 64.0, 2.5);
+                let hidden = Vec3::new(13.5, 64.0, 2.5);
+                w.player = Some(crate::mobs::world::test_player(visible));
+                // Alternate a direct hit and a nearby piglin's alert.
+                if id <= 2 {
+                    mob.age = 10;
+                    assert!(mob.hurt(level, 2.0, Some([visible.x, visible.y, visible.z])));
+                } else {
+                    mob.set_target(Some(Who::Player));
+                }
+                for tick in 1..=1400 {
+                    w.game_time += 1;
+                    if tick == 801 {
+                        w.player = Some(crate::mobs::world::test_player(hidden));
+                    } else if tick == 1151 {
+                        w.player = Some(crate::mobs::world::test_player(visible));
+                    }
+                    mob.tick(&w, level, &mut events);
+                    if tick == 1150 {
+                        assert_eq!(mob.ai.target, None);
+                        assert!(mob.extra.anger > 0);
+                    }
+                    if (100..=800).contains(&tick) || tick >= 1250 {
+                        assert_eq!(mob.ai.target, Some(Who::Player), "id {id} tick {tick}");
+                    }
+                    assert!(
+                        !mob.ai.goals.is_running("AttackTurtleEgg"),
+                        "id {id} tick {tick}, anger {}",
+                        mob.extra.anger
+                    );
+                }
+                w.player = None;
+                for _ in 0..1000 {
+                    w.game_time += 1;
+                    mob.tick(&w, level, &mut events);
+                    if mob.ai.goals.is_running("AttackTurtleEgg") {
+                        break;
+                    }
+                }
+                assert_eq!(mob.extra.anger, 0);
+                assert!(mob.ai.goals.is_running("AttackTurtleEgg"));
+            }
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provoked_undead_abandon_the_egg_path() {
+        let ran = with_built_test_world(&[], egg_platform, |w, types| {
+            for species in [
+                "minecraft:zombified_piglin",
+                "minecraft:zombie",
+                "minecraft:husk",
+                "minecraft:zombie_villager",
+                "minecraft:drowned",
+            ] {
+                let mut w = w.clone();
+                w.daylight = false;
+                let player = Vec3::new(8.5, 64.0, 2.5);
+                let kind = Arc::new(types.types[species].clone());
+                let mut mob = Mob::new(1, kind, Vec3::new(8.5, 64.0, 5.5), 0.0);
+                mob.on_ground = true;
+                let mut test_level = crate::health::TestLevel::new(0);
+                let level = &mut test_level.level();
+                let mut events = Vec::new();
+                for _ in 0..4 {
+                    w.game_time += 1;
+                    mob.tick(&w, level, &mut events);
+                }
+                assert!(mob.ai.goals.is_running("AttackTurtleEgg"), "{species}");
+                w.player = Some(crate::mobs::world::test_player(player));
+                assert!(mob.hurt(level, 2.0, Some([player.x, player.y, player.z])));
+                for _ in 0..2 {
+                    w.game_time += 1;
+                    mob.tick(&w, level, &mut events);
+                }
+                assert_eq!(mob.ai.target, Some(Who::Player), "{species}");
+                assert!(!mob.ai.goals.is_running("AttackTurtleEgg"), "{species}");
+                let after_hit = mob.position.z;
+                for _ in 0..30 {
+                    w.game_time += 1;
+                    mob.tick(&w, level, &mut events);
+                    assert!(!mob.ai.goals.is_running("AttackTurtleEgg"));
+                }
+                assert!(
+                    mob.position.z < after_hit,
+                    "{species} must pursue the attacker"
+                );
+            }
+        });
+        assert!(ran, "vanilla data is missing");
+    }
 
     /// The pitch of the `entity.turtle.egg_break` sound the goal plays on the
     /// tick it breaks the egg, and the level random's next draw afterwards,

@@ -1581,7 +1581,6 @@ mod tests {
                     let b = super::st(&mut m);
                     b.angry_at = None;
                     b.anger_end = w.game_time + 400;
-                    m.ai.goals.add(1, super::BecomeAngryTarget::new());
                     let mut random = crate::health::TestLevel::new(1);
                     let mut events = Vec::new();
                     let mut cx = Cx {
@@ -1589,13 +1588,17 @@ mod tests {
                         level: &mut random.level(),
                         events: &mut events,
                     };
-                    let mut goals = std::mem::take(&mut m.ai.goals);
+                    // Run the registered target selector before the attack
+                    // goal. A successful sting immediately clears the target.
+                    let mut targets = std::mem::take(&mut m.ai.targets);
                     for _ in 0..200 {
-                        goals.tick(&mut m, &mut cx);
+                        targets.tick(&mut m, &mut cx);
                     }
-                    let targeted = m.ai.target == Some(Who::Player);
-                    m.ai.goals = goals;
-                    assert_eq!(targeted, rule, "universal_anger {rule}");
+                    assert_eq!(m.ai.target, rule.then_some(Who::Player));
+                    let mut goals = std::mem::take(&mut m.ai.goals);
+                    goals.tick(&mut m, &mut cx);
+                    assert_eq!(super::has_stung(&m), rule);
+                    assert_eq!(m.ai.target, None);
                 }
             }),
             "vanilla data is missing"

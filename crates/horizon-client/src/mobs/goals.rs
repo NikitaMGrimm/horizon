@@ -1530,13 +1530,18 @@ impl Goal for MeleeAttack {
         if cx.w.game_time - self.last_check < 20 {
             return false;
         }
-        self.last_check = cx.w.game_time;
         let Some(t) = m.target_info(cx.w) else {
             return false;
         };
         if !t.alive {
             return false;
         }
+        // SMP: throttle actual path attempts, including failed searches. Idle
+        // checks and knockback that prevents navigation must not delay pursuit.
+        if !m.can_update_path() && !m.within_melee_range(cx.w, &t) {
+            return false;
+        }
+        self.last_check = cx.w.game_time;
         let path = m.create_path_to_entity(cx.w, [t.position.x, t.position.y, t.position.z], 0);
         let ok = path.is_some() || m.within_melee_range(cx.w, &t);
         m.ai.pending_path = path;
@@ -4559,6 +4564,44 @@ mod melee_continue_tests {
             events: &mut events,
         };
         goals.tick(m, &mut cx);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn only_a_real_path_attempt_delays_the_next_melee_check() {
+        let ran = with_test_world(&[], |w, types| {
+            let mut world = w.clone();
+            let kind = Arc::new(types.types["minecraft:iron_golem"].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+            let mut goals = GoalSelector::default();
+            goals.add(1, MeleeAttack::new(1.0, true));
+            tick(&mut goals, &mut m, &world);
+
+            world.game_time += 2;
+            m.ai.target = Some(Who::Player);
+            world.player = Some(test_player(Vec3::new(8.5, 64.0, 0.5)));
+            // Same target in an unloaded chunk. Only the grounded mob can try.
+            m.on_ground = false;
+            let mut grounded = m.clone();
+            grounded.on_ground = true;
+            let mut grounded_goals = goals.clone();
+            tick(&mut grounded_goals, &mut grounded, &world);
+            tick(&mut goals, &mut m, &world);
+            assert!(!goals.is_running("MeleeAttack"));
+            assert!(!grounded_goals.is_running("MeleeAttack"));
+
+            world.game_time += 2;
+            m.on_ground = true;
+            world.player = Some(test_player(Vec3::new(1.5, 64.0, 0.5)));
+            tick(&mut goals, &mut m, &world);
+            assert!(goals.is_running("MeleeAttack"));
+            tick(&mut grounded_goals, &mut grounded, &world);
+            assert!(!grounded_goals.is_running("MeleeAttack"));
+            world.game_time += 18;
+            tick(&mut grounded_goals, &mut grounded, &world);
+            assert!(grounded_goals.is_running("MeleeAttack"));
+        });
+        assert!(ran, "vanilla data is missing");
     }
 
     /// `MeleeAttackGoal.canContinueToUse`'s follow branch refuses a target

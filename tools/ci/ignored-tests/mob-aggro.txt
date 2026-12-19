@@ -1,0 +1,5 @@
+horizon-client-lib mobs::undead::turtle_egg_tests::provoked_undead_abandon_the_egg_path lib daily resources
+horizon-client-lib mobs::goals::melee_continue_tests::only_a_real_path_attempt_delays_the_next_melee_check lib daily resources
+horizon-client-lib mobs::nav::recompute_tests::a_block_update_cannot_revive_a_stopped_path lib daily resources
+horizon-client-lib mobs::undead::turtle_egg_tests::angry_piglins_ignore_eggs_between_pursuits lib daily resources
+horizon-client-lib mobs::undead::turtle_egg_tests::an_alert_interrupts_the_egg_path_and_expires_without_a_player lib daily resources
