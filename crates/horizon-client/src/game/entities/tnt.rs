@@ -2,7 +2,7 @@
 //! power 4, `TntRenderer` swell and white flash, and `TntBlock.useItemOn`
 //! (flint and steel / fire charge).
 use super::{Game, ray_box};
-use horizon_client::lan::playerdata::uuid_ints;
+use horizon_client::lan::playerdata::{ints_uuid, uuid_ints};
 use horizon_client::{Result, items::ItemStack, mobs::Who, text::Text};
 use horizon_core::{
     geometry::{Aabb, Vec3},
@@ -270,6 +270,10 @@ impl Game<'_> {
         let used_portal = t.used_portal;
         let silent = self.entity_silent(id);
         let (owner, guest) = self.tnt_owner(id, owner, guest);
+        let tnt_owner = match owner {
+            Some(Who::Player) => self.tnt_owner_uuid(owner, guest).map(ints_uuid),
+            _ => None,
+        };
         let in_water = self.bounds_in_water(bounds);
         self.tnts.remove(i);
         // PrimedTnt.tick: with `tnt_explodes` off it goes away without exploding.
@@ -295,7 +299,8 @@ impl Game<'_> {
                 super::explosion::ExplosionSource::default()
                     .with_silence(silent)
                     .with_portal_proof(used_portal)
-                    .with_entity(id, "minecraft:tnt"),
+                    .with_entity(id, "minecraft:tnt")
+                    .with_tnt_owner(tnt_owner),
             )
         });
         self.combat.blast_owner = None;
