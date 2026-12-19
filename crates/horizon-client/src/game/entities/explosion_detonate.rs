@@ -208,6 +208,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn only_player_primed_tnt_reports_a_player_uuid() {
+        use horizon_client::arrows::{ArrowEvent, BlockReaction};
         use horizon_client::mobs::Who;
         use horizon_core::position::BlockPos;
 
@@ -231,6 +232,33 @@ mod tests {
         mod_platform::testing::with_mods(mods.into(), || {
             with_game(|game| {
                 game.level.player_uuid = Some([1, 2, 3, -1]);
+                game.lan_acting = Some(7);
+                game.lan_acting_uuid = Some(123);
+                game.arrow_event(
+                    Vec3::ZERO,
+                    ArrowEvent::Block {
+                        pos: BlockPos::new(0, 1, 0),
+                        reaction: BlockReaction::PrimeTnt,
+                        owner: Some(Who::Mob(900)),
+                        guest: Some(7),
+                    },
+                );
+                game.lan_acting = None;
+                game.lan_acting_uuid = None;
+                game.options.dedicated = Some(Vec::new());
+                let source = game.entity(game.tnts[0].id).unwrap();
+                let level = game.level("minecraft:overworld").unwrap();
+                game.level_explosion_destroy_blocks(
+                    level,
+                    &[],
+                    Some(source),
+                    [0.0, 1.0, 0.0],
+                    1.0,
+                    false,
+                    mod_api::ExplosionInteraction::Block,
+                )
+                .unwrap();
+                game.explode_primed_tnt(0).unwrap();
                 for owner in [Some(Who::Player), None, Some(Who::Mob(900))] {
                     game.add_primed_tnt(BlockPos::new(0, 1, 0), 0.0, 1, owner, None);
                     game.explode_primed_tnt(0).unwrap();
@@ -241,6 +269,8 @@ mod tests {
         assert_eq!(
             *owners.lock().unwrap(),
             [
+                Some(123),
+                Some(123),
                 Some(0x00000001_00000002_00000003_ffffffff),
                 None,
                 None,
