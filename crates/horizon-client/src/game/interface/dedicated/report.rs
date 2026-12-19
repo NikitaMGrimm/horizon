@@ -315,7 +315,7 @@ impl Game<'_> {
         self.active_perf_view().total()
     }
 
-    fn perf_players(&self) -> u32 {
+    pub(in crate::game) fn perf_players(&self) -> u32 {
         let home = self.lan.as_ref().map_or(0, |h| {
             h.hub
                 .guests
