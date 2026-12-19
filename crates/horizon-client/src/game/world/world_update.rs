@@ -564,12 +564,8 @@ impl Game<'_> {
             .add(super::region_profile::Step::StreamEntities, timing);
         self.native_full_chunk_snapshots(&modified);
         let saved: Result<()> = if modified.is_empty() {
-            if census.is_some()
-                && keys
-                    .iter()
-                    .any(|&key| self.save.has_pending_region_write(key))
-            {
-                self.save.flush()
+            if census.is_some() {
+                self.save.flush_columns(keys)
             } else {
                 Ok(())
             }
@@ -584,7 +580,7 @@ impl Game<'_> {
                     Some(poi_claims),
                 )?;
                 if census.is_some() {
-                    self.save.flush()?;
+                    self.save.flush_columns(keys)?;
                 }
                 Ok(())
             })

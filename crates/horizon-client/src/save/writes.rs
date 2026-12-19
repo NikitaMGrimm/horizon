@@ -30,6 +30,11 @@ pub(super) struct Writer {
     thread: std::thread::JoinHandle<()>,
 }
 
+struct Rejection {
+    sequence: u64,
+    error: String,
+}
+
 /// Writes still queued or running, with a condition to wait for none.
 pub(super) struct Outstanding {
     count: Mutex<usize>,
@@ -37,7 +42,7 @@ pub(super) struct Outstanding {
     pub(super) error: Mutex<Option<String>>,
     /// Per-record errors belong to the snapshot still in `pending`, not
     /// to the writer. A successful replacement clears only its own error.
-    rejected: Mutex<HashMap<(Folder, i32, i32), String>>,
+    rejected: Mutex<HashMap<(Folder, i32, i32), Rejection>>,
     done: Condvar,
     /// What the folder's writes make stale: the portal blocks a search read from saved chunks.
     portals: saved_portals::SavedPortals,
@@ -500,7 +505,13 @@ impl SaveDir {
                             let key = (folder, k.0, k.1);
                             if pending.get(&key).is_some_and(|p| p.0 == *seq) {
                                 if let Some(error) = outcome.records.remove(k) {
-                                    rejected.insert(key, error);
+                                    rejected.insert(
+                                        key,
+                                        Rejection {
+                                            sequence: *seq,
+                                            error,
+                                        },
+                                    );
                                 } else {
                                     pending.remove(&key);
                                     rejected.remove(&key);
@@ -552,7 +563,7 @@ impl SaveDir {
         if rejected.is_empty() {
             return Ok(());
         }
-        let mut errors: Vec<_> = rejected.values().map(String::as_str).collect();
+        let mut errors: Vec<_> = rejected.values().map(|r| r.error.as_str()).collect();
         errors.sort_unstable();
         Err(format!("unsaved {}", errors.join("; ")).into())
     }
@@ -561,6 +572,48 @@ impl SaveDir {
     pub fn flush_durable(&self) -> Result<()> {
         self.flush()?;
         self.ensure_durable()
+    }
+
+    /// Wait for the terrain, entities, POI and completion callbacks covered by a
+    /// provenance census. A replacement keeps its column pending. As with `flush`,
+    /// the caller handles individual rejections through `failed_chunk_writes`.
+    pub fn flush_columns(&self, mut columns: &[(i32, i32)]) -> Result<()> {
+        let mut count = self
+            .outstanding
+            .count
+            .lock()
+            .map_err(|_| "writer poisoned")?;
+        while !columns.is_empty() {
+            {
+                let pending = self.pending.lock().map_err(|_| "pending writes poisoned")?;
+                let rejected = self.outstanding.rejected.lock().unwrap();
+                while let Some(&(x, z)) = columns.first() {
+                    let writing = [Folder::Region, Folder::Entities, Folder::Poi]
+                        .into_iter()
+                        .any(|folder| {
+                            let key = (folder, x, z);
+                            pending.get(&key).is_some_and(|(seq, _)| {
+                                rejected.get(&key).is_none_or(|r| r.sequence != *seq)
+                            })
+                        });
+                    if writing {
+                        break;
+                    }
+                    columns = &columns[1..];
+                }
+            }
+            if columns.is_empty() {
+                break;
+            }
+            self.write_result()?;
+            count = self
+                .outstanding
+                .done
+                .wait(count)
+                .map_err(|_| "writer poisoned")?;
+        }
+        drop(count);
+        self.write_result()
     }
 
     /// Wait for the writer to drain and sync. Record encoding failures are

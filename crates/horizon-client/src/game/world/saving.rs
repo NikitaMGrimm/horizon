@@ -847,7 +847,11 @@ impl Game<'_> {
             if !self.region_write_allowed() {
                 return Err(super::region_saves::RegionAbandoned.into());
             }
-            let result = self.save.flush();
+            let result = if durable {
+                self.save.flush()
+            } else {
+                self.save.flush_columns(&keys)
+            };
             let failed = self.restore_failed_chunks();
             result?;
             if let Some(mut census) = census {
