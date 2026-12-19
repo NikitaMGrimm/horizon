@@ -742,8 +742,27 @@ mod tests {
     fn a_menus_items_are_replaced_in_one_packet_without_reopening() {
         with_game(|game| {
             let rx = watched_guest(game);
-            let window = open(game, 1, "shop", MenuReplace::CloseFirst);
-            let stone = ItemStack::new("minecraft:stone", 3);
+            let mut icon = ItemStack::new("minecraft:stone", 1).try_into_api().unwrap();
+            icon.set_count(100).unwrap();
+            let host: &mut dyn ServerHost = game;
+            let window = host
+                .open_menu(
+                    123,
+                    1,
+                    mod_api::Text::literal("shop"),
+                    vec![Some(icon)],
+                    MenuReplace::CloseFirst,
+                )
+                .unwrap()
+                .unwrap();
+            let packets = sent(&rx);
+            assert!(packets.iter().any(|packet| matches!(
+                packet,
+                C::ContainerSetContent(content)
+                    if content.container == window
+                        && content.items[0].as_ref().is_some_and(|item| item.count == 100)
+            )));
+            let stone = ItemStack::new("minecraft:stone", 9999);
             let cursor = ItemStack::new("minecraft:dirt", 2);
             game.lan
                 .as_mut()
@@ -774,7 +793,7 @@ mod tests {
             };
             assert_eq!(content.container, window);
             assert_eq!(content.items.len(), 9 + 36, "the menu, then the inventory");
-            assert_eq!(content.items[1].as_ref().map(|item| item.count), Some(3));
+            assert_eq!(content.items[1].as_ref().map(|item| item.count), Some(9999));
             assert!(
                 content.items[0].is_none(),
                 "padded and empty slots are empty"
@@ -815,11 +834,11 @@ mod tests {
                 Err(MenuItemsRefusal::NoPlayer)
             );
             let mut too_many = api(ItemStack::new("minecraft:stone", 1));
-            too_many.set_count(65).unwrap();
+            too_many.set_count(10000).unwrap();
             assert_eq!(
                 host.menu_set_items(123, window, vec![Some(too_many)]),
                 Err(MenuItemsRefusal::Stack(StackWriteError::CountExceeded {
-                    maximum: 64
+                    maximum: 9999
                 }))
             );
             assert!(sent(&rx).is_empty(), "nothing was sent");

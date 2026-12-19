@@ -19,6 +19,27 @@ pub(in crate::game) mod block_edit;
 #[path = "api_values/block_state.rs"]
 pub(in crate::game) mod block_state;
 
+/// Native chest buttons are display-only. Keep normal stack validation except for
+/// the count drawn on the icon.
+pub(crate) fn menu_icons(
+    icons: &[Option<ApiStack>],
+    items: &Items,
+) -> Result<Vec<Option<EngineStack>>, StackWriteError> {
+    const MAX_DISPLAY_COUNT: u32 = 9999;
+    icons
+        .iter()
+        .map(|slot| {
+            let Some(icon) = slot else { return Ok(None) };
+            if icon.count() > MAX_DISPLAY_COUNT {
+                return Err(StackWriteError::CountExceeded {
+                    maximum: MAX_DISPLAY_COUNT,
+                });
+            }
+            icon.try_into_engine_preserving_count(items).map(Some)
+        })
+        .collect()
+}
+
 pub(crate) fn block_jump_factor(
     context: &horizon_world::native_load_context::LoopContext,
     state: horizon_world::registry::BlockStateId,

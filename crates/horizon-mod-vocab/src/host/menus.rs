@@ -15,7 +15,8 @@ pub trait MenusServerHost {
     /// `MenuReplace::InPlace` changes the title and rows without the client
     /// centring the mouse again. Packets for the old window are ignored. The
     /// items of an open menu change through its slots (`menu`), not by
-    /// opening it again.
+    /// opening it again. Display-only icons support counts through 9999, including
+    /// counts above the item limit. Inventory writes enforce normal limits.
     #[access(WorldOnly)]
     fn open_menu(
         &mut self,

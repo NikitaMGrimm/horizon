@@ -140,6 +140,8 @@ pub(super) fn boundary_arguments(
             // Only a write imposes resident maxima: a stack vanilla stores (damage above its
             // maximum, say) still answers a read.
             format!("crate::game::api_values::stack_value({name})")
+        } else if matches!(method, "open_menu" | "menu_set_items") && name == "items" {
+            format!("crate::game::api_values::menu_icons(&{name}, self.items())")
         } else if method == "item_to_json" && option_read_only_stack(&arg.ty) {
             format!("{name}.map(crate::game::api_values::stack_value).transpose()")
         } else {
