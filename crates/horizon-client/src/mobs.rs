@@ -4058,6 +4058,10 @@ pub struct MobWorld<'a> {
     /// The level's world border, whose walls stop a mob's moves
     /// (`Entity.collectColliders`); None: nothing stops them there.
     pub border: Option<&'a horizon_core::geometry::border::BorderGeometry>,
+    /// Only opted-in dedicated server tickets can replace a monster's hard despawn distance.
+    pub compact_tickets: Option<
+        &'a crate::fast_hash::FxHashMap<(i32, i32), crate::mod_chunk_tickets::CompactForced>,
+    >,
     pub section_writer: Option<living::section_writes::Observer>,
 }
 /// `MobEffectInstance.tickServer` for a content mod's effect: its

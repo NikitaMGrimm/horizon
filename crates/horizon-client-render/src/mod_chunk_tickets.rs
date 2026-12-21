@@ -18,6 +18,8 @@ pub struct CompactForced {
     pub compact_1x1: bool,
     /// Whether any [`TicketFootprint::Compact3x3`] mod ticket holds this chunk.
     pub compact_3x3: bool,
+    /// One and the same ticket requested both Compact3x3 and natural spawning.
+    pub spawn_monsters: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,6 +27,7 @@ struct ChunkCounts {
     vanilla: u32,
     compact_1x1: u32,
     compact_3x3: u32,
+    spawning_3x3: u32,
     natural_spawning: u32,
 }
 
@@ -38,6 +41,7 @@ impl ChunkCounts {
             also_vanilla: self.vanilla > 0,
             compact_1x1: self.compact_1x1 > 0,
             compact_3x3: self.compact_3x3 > 0,
+            spawn_monsters: self.spawning_3x3 > 0,
         })
     }
 }
@@ -133,7 +137,10 @@ impl ModTickets {
         match footprint {
             TicketFootprint::Vanilla => counts.vanilla += 1,
             TicketFootprint::Compact1x1 => counts.compact_1x1 += 1,
-            TicketFootprint::Compact3x3 => counts.compact_3x3 += 1,
+            TicketFootprint::Compact3x3 => {
+                counts.compact_3x3 += 1;
+                counts.spawning_3x3 += u32::from(spawning);
+            }
         }
         counts.natural_spawning += u32::from(spawning);
     }
@@ -142,7 +149,10 @@ impl ModTickets {
             match footprint {
                 TicketFootprint::Vanilla => counts.vanilla -= 1,
                 TicketFootprint::Compact1x1 => counts.compact_1x1 -= 1,
-                TicketFootprint::Compact3x3 => counts.compact_3x3 -= 1,
+                TicketFootprint::Compact3x3 => {
+                    counts.compact_3x3 -= 1;
+                    counts.spawning_3x3 -= u32::from(spawning);
+                }
             }
             counts.natural_spawning -= u32::from(spawning);
             if counts.total() == 0 {
@@ -164,6 +174,13 @@ impl ModTickets {
         self.per_chunk
             .get(&chunk)
             .is_some_and(|counts| counts.natural_spawning > 0)
+    }
+    /// Compact monster tickets have a separate budget. They must not also
+    /// opt the center into the ordinary pass just outside player range.
+    pub fn forces_ordinary_spawning(&self, chunk: (i32, i32)) -> bool {
+        self.per_chunk
+            .get(&chunk)
+            .is_some_and(|counts| counts.natural_spawning > counts.spawning_3x3)
     }
     /// The chunks any mod holds.
     pub fn chunks(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
@@ -387,6 +404,39 @@ mod tests {
     }
 
     #[test]
+    fn only_a_spawning_compact_ticket_enables_remote_monsters() {
+        let mut tickets = ModTickets::default();
+        let chunk = (4, 5);
+        let plain = TransientTicket {
+            controller: 1,
+            operation: 1,
+            chunk,
+            natural_spawning: false,
+        };
+        let spawning = TransientTicket {
+            operation: 2,
+            natural_spawning: true,
+            ..plain
+        };
+        let vanilla = TransientTicket {
+            controller: 2,
+            ..spawning
+        };
+        assert!(tickets.insert_transient_with_footprint(plain, TicketFootprint::Compact3x3));
+        assert!(tickets.insert_transient_with_footprint(vanilla, TicketFootprint::Vanilla));
+        assert!(!tickets.compact_at(chunk).unwrap().spawn_monsters);
+        assert!(tickets.insert_transient_with_footprint(spawning, TicketFootprint::Compact3x3));
+        assert!(tickets.compact_at(chunk).unwrap().spawn_monsters);
+        assert!(tickets.forces_ordinary_spawning(chunk));
+        assert!(tickets.remove_transient(&vanilla));
+        assert!(!tickets.forces_ordinary_spawning(chunk));
+        assert!(tickets.forces_natural_spawning(chunk));
+        assert!(tickets.remove_transient(&spawning));
+        assert!(!tickets.compact_at(chunk).unwrap().spawn_monsters);
+        assert!(!tickets.forces_natural_spawning(chunk));
+    }
+
+    #[test]
     fn compact_and_vanilla_footprints_track_independently_on_the_same_chunk() {
         let mut tickets = ModTickets::default();
         let c1 = ticket(0, TicketOwner::Block([1, 64, 1]), (4, 5));
@@ -405,6 +455,7 @@ mod tests {
                 also_vanilla: false,
                 compact_1x1: true,
                 compact_3x3: false,
+                spawn_monsters: false,
             })
         );
 
@@ -415,6 +466,7 @@ mod tests {
                 also_vanilla: false,
                 compact_1x1: true,
                 compact_3x3: true,
+                spawn_monsters: false,
             })
         );
 
@@ -425,6 +477,7 @@ mod tests {
                 also_vanilla: true,
                 compact_1x1: true,
                 compact_3x3: true,
+                spawn_monsters: false,
             })
         );
 
@@ -435,6 +488,7 @@ mod tests {
                 also_vanilla: true,
                 compact_1x1: false,
                 compact_3x3: true,
+                spawn_monsters: false,
             })
         );
 

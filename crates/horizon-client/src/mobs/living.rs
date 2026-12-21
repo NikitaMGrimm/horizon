@@ -3123,6 +3123,7 @@ mod tests {
                 asks_baby_spawn: false,
                 asks_is_ladder: false,
                 border: None,
+                compact_tickets: None,
                 section_writer: None,
             };
             let kind = std::sync::Arc::new(types.types["minecraft:pig"].clone());
@@ -3266,6 +3267,7 @@ mod tests {
                 asks_baby_spawn: false,
                 asks_is_ladder: false,
                 border: None,
+                compact_tickets: None,
                 section_writer: None,
             };
             let kind = std::sync::Arc::new(types.types["minecraft:pig"].clone());
@@ -3410,6 +3412,7 @@ mod tests {
             asks_baby_spawn: false,
             asks_is_ladder: false,
             border: None,
+            compact_tickets: None,
             section_writer: None,
         };
         let kind = std::sync::Arc::new(types.types["minecraft:horse"].clone());
@@ -3559,6 +3562,7 @@ mod tests {
                 lid_openers: &lid_openers,
                 mod_effects: None,
                 border: None,
+                compact_tickets: None,
                 section_writer: None,
             };
             let top = below.bounds().max_position().y;

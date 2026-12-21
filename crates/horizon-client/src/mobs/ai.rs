@@ -3931,9 +3931,30 @@ pub fn requires_custom_persistence(m: &Mob) -> bool {
 }
 /// Mob.checkDespawn, before the tick. Returns false when the mob is discarded.
 fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
-    check_despawn_at(m, w.difficulty.effective == 0.0, w.nearest_player)
+    let mut distance = w.nearest_player.map(|p| m.distance_sqr(p));
+    if let Some(tickets) = w.compact_tickets
+        && m.kind.category == "monster"
+    {
+        let x = m.position.x.floor() as i32 >> 4;
+        let z = m.position.z.floor() as i32 >> 4;
+        let edge = f64::from(super::spawn_tuning::despawn_hard_distance(false)).powi(2);
+        if distance.is_none_or(|d| d > edge)
+            && (x - 1..=x + 1).any(|cx| {
+                (z - 1..=z + 1).any(|cz| tickets.get(&(cx, cz)).is_some_and(|t| t.spawn_monsters))
+            })
+        {
+            // Keep the idle roll and peaceful check. AI still sees the real nearest player.
+            distance = Some(edge);
+        }
+    }
+    check_despawn_distance(m, w.difficulty.effective == 0.0, distance)
 }
+#[cfg(test)]
 pub(super) fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Option<Vec3>) -> bool {
+    check_despawn_distance(m, peaceful, nearest_player.map(|p| m.distance_sqr(p)))
+}
+
+fn check_despawn_distance(m: &mut Mob, peaceful: bool, distance: Option<f64>) -> bool {
     // A mannequin is a LivingEntity, which never despawns.
     if m.species() == Species::Mannequin {
         return true;
@@ -3948,10 +3969,9 @@ pub(super) fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Opti
     if peaceful && !m.kind.allowed_in_peaceful() {
         return false;
     }
-    let Some(p) = nearest_player else {
+    let Some(d) = distance else {
         return true;
     };
-    let d = m.distance_sqr(p);
     let persistent = m.persistent || requires_custom_persistence(m);
     // removeWhenFarAway: animals, villagers, golems, patrols and raiders,
     // zombie villagers being cured and ridden mobs stay, bar the two felines.
