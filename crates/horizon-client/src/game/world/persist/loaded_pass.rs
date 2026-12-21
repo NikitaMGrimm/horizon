@@ -176,6 +176,13 @@ impl Game<'_> {
         if transferred.is_none() && uuid.is_some_and(|u| self.restored_vehicle(u).is_some()) {
             return;
         }
+        // A replayed disk record must not become a second resident. At save time
+        // UUID repair would give the extra copy a new identity and keep both.
+        // Live portal transfers carry their own ownership and passenger state.
+        if from_disk && !moved && transferred.is_none() && self.uuid_admission_refused(uuid) {
+            log::warn!("ignoring a repeated saved {kind} in chunk {key:?} with a live UUID");
+            return;
+        }
         if (matches!(
             kind.as_str(),
             "minecraft:experience_orb"

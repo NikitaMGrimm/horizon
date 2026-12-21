@@ -141,3 +141,54 @@ fn neutral_mob_load_notifies_target_even_without_saved_anger() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn replayed_disk_entities_do_not_create_extra_items_at_save() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        let key = (0, 0);
+        let record = |kind: &str, n: i32| {
+            Tag::compound([
+                ("id", Tag::String(kind.into())),
+                ("UUID", Tag::IntArray(vec![345, 3, 1, n])),
+                ("block_pos", Tag::IntArray(vec![5, 65, 5])),
+                ("Facing", Tag::Byte(3)),
+                (
+                    "Pos",
+                    Tag::List(
+                        [5.5f64, 65.5, 5.03125]
+                            .into_iter()
+                            .map(|x| Tag::Double(x.to_bits()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "Item",
+                    Tag::compound([
+                        ("id", Tag::String("minecraft:diamond".into())),
+                        ("count", Tag::Int(1)),
+                    ]),
+                ),
+            ])
+        };
+        let batch = vec![
+            record("minecraft:item_frame", 1),
+            record("minecraft:item", 2),
+            record("minecraft:armor_stand", 3),
+            record("minecraft:item", 4),
+        ];
+        for _ in 0..2 {
+            game.world.queue_entity_nbt(key, batch.clone());
+            game.spawn_loaded_entities();
+            game.unique_entity_uuids();
+            assert_eq!(
+                (
+                    game.item_frames.len(),
+                    game.dropped.len(),
+                    game.armor_stands.len()
+                ),
+                (1, 2, 1)
+            );
+        }
+    });
+}
