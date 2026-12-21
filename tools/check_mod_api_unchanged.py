@@ -614,10 +614,13 @@ def guest_wire_without_handlers(guest, base, taken):
         return "".join(kept)
 
     def names_added_provider(text):
-        # The provider-generic form of an added trait, as the generator spaces it.
+        # The provider-generic forms of an added trait, as the generator spaces them: a block's, an
+        # item's, and an entity's, whose context follows the handler.
         compact = text.replace(" ", "")
-        return any(f"crate::BlockCapabilityProvider<dyncrate::{trait}>" in compact
-                   for trait in added)
+        return any(form.format(trait) in compact for trait in added
+                   for form in ("crate::BlockCapabilityProvider<dyncrate::{}>",
+                                "crate::ItemCapabilityProvider<dyncrate::{}>",
+                                "crate::EntityCapabilityProvider<dyncrate::{},"))
 
     arms = [arm for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0))
             if ((handler := GUEST_HANDLER_ARM.match(arm[0])) and handler[1] in added)
@@ -871,11 +874,6 @@ def made_ambiguous(base_text, head_text):
     base, head = kinds(base_text), kinds(head_text)
     return sorted(path for path, by_kind in base.items()
                   if len(by_kind) == 1 and "" in next(iter(by_kind.values())) and len(head.get(path, ())) > 1)
-
-
-def short(value):
-    text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
-    return text if len(text) <= 80 else text[:77] + "..."
 
 
 LISTING = re.compile(r"(\S+)(?:\s+kind=(\S+))?(?:\s+cfg=(.*?))?\s+(#\d+)")

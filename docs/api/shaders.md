@@ -53,7 +53,7 @@ shared = ["common.wgsl"]   # optional: WGSL put before every stage's file, in or
 
 [sky]                      # each stage is optional, but a pack has at least one
 file = "sky.wgsl"
-clouds = true              # optional: false when the pack draws its own clouds
+clouds = true              # optional: false, an option id (on while non-zero), or { option = "clouds", values = [1] }
 sun = true                 # optional: false when the pack draws its own sun
 moon = true                # optional: false when the pack draws its own moon
 stars = true               # optional: false when the pack draws its own stars
@@ -157,6 +157,8 @@ gpu_ms = 1.5               # optional: the GPU time the pack aims to add (0 to 1
 
 [reflection]               # optional, needs [material]: when the water mirror (`reflection`) is drawn
 option = "reflections"     # optional: drawn while this option is not 0 (else whenever the material reads it)
+scale = 0.5                # optional: 1 or 0.5 (0.5 when absent): share of the world's size (half capped at 1920; full capped at device limit)
+scale_option = "hi_mirror" # optional: a bool (false = 0.5, true = 1) or choice of scales (1 or 0.5) that replaces `scale`
 
 [displacement]             # optional, needs [material]: relief as geometry near the camera
 distance = 12.0            # optional: how far, in blocks (4 to 32); eases out over the last quarter
@@ -333,6 +335,18 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-19: API 0.2 (addition): `[sky] clouds` now also accepts an option id (`clouds = "<option>"`,
+  keeping Minecraft's clouds while the option is non-zero) or a table (`clouds = { option = "<option>", values = [1] }`,
+  keeping them when an `int` or `choice` option matches one of the listed values) (#25321). Boolean `true` and
+  `false` keep their existing behavior, and an option referenced only by `[sky] clouds` needs no `override`.
+- 2026-12-19: API 0.2 (change, experimental; an older 0.2 build refuses a pack past 16 `[[resource]]` entries, 4
+  `[[before_world]]` entries or 32 MiB of buffers): a pack may declare 32 `[[resource]]` entries (was 16), still from
+  binding 96 of group 3, two bindings each, now up to 159; 8 `[[before_world]]` entries (was 4), as many as compute
+  `[[post]]` entries; and keep 256 MiB of buffers together (was 32 MiB), room for a ray-traced pack's caustics,
+  generated noise and the tables each effect with history keeps, without merging unrelated jobs into one pass
+  (#25315). Every pack that passed still passes, unchanged; fixed-size textures stay at 32 MiB and the frame's compute
+  invocations at their cap. The device still bounds each pass: the game refuses at load a buffer past the device's
+  largest storage binding, resources that don't fit in video memory, or a pass binding more than the device takes.
 - 2026-12-16: API 0.2 (fix): block entities kept on the GPU (chests, signs, banners, shulker boxes and the
   other cached ones) cast into a pack's `shadow_map` like the rest of the entities, in view or not (#24899, step 5 of #14583).
   No WGSL name changes.
@@ -378,6 +392,11 @@ An overlay showing what each pass draws (F3 already shows what each costs).
   `[vertex]` nor `[displacement]` keeps its terrain's shadow map between frames while the light, the scene and the
   camera hold still, and draws only entities again. Its `frame.light_direction` and `shadow_view_proj` then move in
   steps of 0.25° of the sky's angle. With the option off (the default), or for other packs, nothing changes (#21374).
+- 2026-12-19: API 0.2 (addition, experimental): `[reflection] scale`, 1 or 0.5 (0.5 when absent), and
+  `scale_option` (a bool where false is 0.5 and true is 1, or a choice whose values are all 1 or 0.5,
+  needing no WGSL `override`): at 0.5 the water mirror stays at half resolution with its longer side at most
+  1920; at 1 it renders at the world's full size up to the device's `max_texture_dimension_2d`. A pack without
+  the keys is unchanged.
 - 2026-12-10: API 0.2 (addition, experimental): `[sky] scale`, 1, 0.5 or 0.25 (1 when absent): the pack's sky stage
   is drawn at that share of the world's size and stretched over the world, at the frame's own format, so a float
   frame keeps its values; Minecraft's sun, moon and stars stay sharp over it (#21385). A pack without the key is

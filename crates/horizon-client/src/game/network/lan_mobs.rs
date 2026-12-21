@@ -289,7 +289,6 @@ pub(super) fn acts_on_player(e: &MobEvent) -> bool {
 /// helps whoever owns it (`OwnerHurtByTargetGoal`, `OwnerHurtTargetGoal`), and
 /// the window's own player is a guest of its server thread.
 fn guest_view(mut v: PlayerView, uuid: u128, moved: [f64; 3], hidden: bool) -> PlayerView {
-    v.hero = false;
     v.velocity = Vec3::new(moved[0], moved[1], moved[2]);
     v.uuid = horizon_client::lan::playerdata::uuid_ints(uuid);
     v.allies = Default::default();
@@ -423,7 +422,7 @@ impl Game<'_> {
             m.flying = g.abilities.flying;
             m.flying_speed = g.abilities.flying_speed;
             m.fall_flying = g.fall_flying;
-            m.client_loaded = g.client_loaded();
+            m.client_loaded = g.client_loaded() && !g.restart_protected();
             m.collision_exclusions.clone_from(&g.collision_exclusions);
         }
         let (position_yaw, selected) = ((g.yaw, g.pitch), g.selected);
@@ -792,8 +791,9 @@ impl Game<'_> {
 impl Game<'_> {
     /// Hurt a guest: `f` runs as them, and the knockback it gave reaches
     /// their client. A hurt marks the velocity (Entity.markHurt), which goes
-    /// out once the guest's server copy has travelled (`guest_server_tick`);
-    /// a push with no hurt goes out at once.
+    /// out in the guest's tick with the velocity the hit gave it, before
+    /// that travel decays it (`guest_server_tick`); a push with no hurt
+    /// goes out at once.
     pub(super) fn guest_hit_by<R>(
         &mut self,
         conn: u32,

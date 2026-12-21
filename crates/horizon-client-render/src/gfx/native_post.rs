@@ -424,12 +424,19 @@ pub struct NativeFrame {
     /// Whether the pack's material reads `reflection` (`NativePack::new`): else no mirror
     /// is drawn and `has_reflection` stays 0.
     pub reflects: bool,
+    /// Whether the water mirror draws at full world resolution (`[reflection] scale = 1`).
+    pub reflection_full: bool,
+    /// The device's `max_texture_dimension_2d`, for clamping `frame.reflection_resolution`.
+    max_texture_dimension_2d: u32,
     /// Whether the pack's material reads `opaque_depth` or `opaque_color`
     /// (`NativePack::new`): else they stay 1×1 and unwritten, and the world pass doesn't break
     /// before translucent terrain to copy them.
     pub reads_opaque: bool,
     /// Last frame's view-projection, camera, time and jitter (`write`).
     last: Option<LastFrame>,
+    /// Recent seconds between frames under the wall clock (`eased_frame_gap`), 0 before the
+    /// second frame and after a reset.
+    frame_gap: f32,
     /// The eased eye light (block, sky) and being in water and lava (`write`); NaN until the
     /// first frame sets them.
     eye: [f32; 4],
@@ -520,19 +527,29 @@ fn frame_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The size of the water mirror for a world of `size`: half of it, its longer side at most
+/// The size of the water mirror for a world of `size`: half of it with its longer side at most
 /// `MIRROR_MAX` (a supersampled world's mirror would cost as much as the world itself, and the
-/// waves blur it anyway).
-pub fn reflection_size(size: [u32; 2]) -> [u32; 2] {
-    let half = size.map(|s| s.div_ceil(2).max(1));
-    let long = half[0].max(half[1]);
-    if long <= MIRROR_MAX {
-        return half;
+/// waves blur it anyway), or the world's full size when `full` is true (`[reflection] scale = 1`),
+/// in both cases capped at `max_side` (the device's `max_texture_dimension_2d`).
+pub fn reflection_size(size: [u32; 2], full: bool, max_side: u32) -> [u32; 2] {
+    let target = if full {
+        size.map(|s| s.max(1))
+    } else {
+        size.map(|s| s.div_ceil(2).max(1))
+    };
+    let cap = if full {
+        max_side.max(1)
+    } else {
+        MIRROR_MAX.min(max_side.max(1))
+    };
+    let long = target[0].max(target[1]);
+    if long <= cap {
+        return target;
     }
-    half.map(|s| ((u64::from(s) * u64::from(MIRROR_MAX)).div_ceil(u64::from(long)) as u32).max(1))
+    target.map(|s| ((u64::from(s) * u64::from(cap)).div_ceil(u64::from(long)) as u32).max(1))
 }
 
-/// The longest side of the water mirror, in pixels: half of a 4K world at 100%.
+/// The longest side of the half-resolution water mirror, in pixels: half of a 4K world at 100%.
 const MIRROR_MAX: u32 = 1920;
 
 #[cfg(test)]
@@ -541,18 +558,53 @@ mod reflection_size_tests {
 
     #[test]
     fn the_mirror_is_half_the_world_up_to_1920_on_its_long_side() {
-        assert_eq!(reflection_size([3840, 2160]), [1920, 1080]);
-        assert_eq!(reflection_size([1921, 1081]), [961, 541]);
+        assert_eq!(reflection_size([3840, 2160], false, 8192), [1920, 1080]);
+        assert_eq!(reflection_size([1921, 1081], false, 8192), [961, 541]);
         // a world at 200% of a 4K window: the mirror stays at half of 4K
-        assert_eq!(reflection_size([7680, 4320]), [1920, 1080]);
+        assert_eq!(reflection_size([7680, 4320], false, 8192), [1920, 1080]);
         // a tall window caps its height
-        assert_eq!(reflection_size([2000, 8000]), [480, 1920]);
-        assert_eq!(reflection_size([0, 0]), [1, 1]);
+        assert_eq!(reflection_size([2000, 8000], false, 8192), [480, 1920]);
+        assert_eq!(reflection_size([0, 0], false, 8192), [1, 1]);
+        // a device limit below MIRROR_MAX still clamps safely
+        assert_eq!(reflection_size([3840, 2160], false, 1024), [1024, 576]);
+    }
+
+    #[test]
+    fn full_scale_mirror_keeps_world_size_up_to_device_limit() {
+        assert_eq!(reflection_size([1920, 1080], true, 8192), [1920, 1080]);
+        assert_eq!(reflection_size([2560, 1440], true, 8192), [2560, 1440]);
+        assert_eq!(reflection_size([3840, 2160], true, 8192), [3840, 2160]);
+        assert_eq!(reflection_size([10000, 5000], true, 8192), [8192, 4096]);
+        assert_eq!(reflection_size([5000, 10000], true, 8192), [4096, 8192]);
+        assert_eq!(reflection_size([0, 0], true, 8192), [1, 1]);
+        assert_eq!(reflection_size([3840, 2160], true, 0), [1, 1]);
     }
 }
 
-/// Seconds between frames past which the last one is forgotten (`NativeFrame::write`).
+/// Seconds between frames past which the last one is forgotten (`NativeFrame::write`), on a
+/// renderer drawing at least 8 frames a second.
 const MAX_FRAME_GAP: f32 = 0.5;
+
+/// A slower renderer forgets the last frame only after this many of its recent frame times:
+/// on a software renderer at 1 fps every frame comes over half a second after the last.
+const PAUSE_FRAMES: f32 = 4.0;
+
+/// How far one frame moves the recent frame time toward its own gap.
+const FRAME_GAP_EASE: f32 = 0.5;
+
+/// Seconds after which a frame no longer follows the last one, for a recent frame time of
+/// `recent` seconds: at least half a second and at least four recent frame times.
+fn pause_gap(recent: f32) -> f32 {
+    MAX_FRAME_GAP.max(PAUSE_FRAMES * recent)
+}
+
+/// The recent frame time `recent` eased toward a frame's `gap`. A gap counts as at most twice
+/// the pause gap: a pause hides the next one only for a few frames, and a renderer that turned
+/// slow is followed after its first slow frame.
+fn eased_frame_gap(recent: f32, gap: f32) -> f32 {
+    let sample = gap.min(2.0 * pause_gap(recent));
+    recent + (sample - recent) * FRAME_GAP_EASE
+}
 
 /// `value` moved toward `target` over `dt` seconds by a half-life in seconds; a NaN `value`
 /// (the first frame) starts at `target`.
@@ -712,12 +764,15 @@ impl NativeFrame {
             shadow_keepable: false,
             moon_period: None,
             reflects: false,
+            reflection_full: false,
+            max_texture_dimension_2d: device.limits().max_texture_dimension_2d,
             reads_opaque: false,
             linear,
             decoder: Decoder::new(device, linear),
             mirror_decoder: None,
             mirror: None,
             last: None,
+            frame_gap: 0.0,
             eye: [f32::NAN; 4],
             ray_distance: None,
             full_lightmap: [0.0; 3],
@@ -1151,15 +1206,24 @@ impl NativeFrame {
         if !self.reflects {
             inputs.has_reflection = 0;
         }
+        inputs.reflection_resolution =
+            reflection_size(size, self.reflection_full, self.max_texture_dimension_2d)
+                .map(|s| s as f32);
         let view_proj = (Mat4::from_cols_array_2d(&inputs.projection)
             * Mat4::from_cols_array_2d(&inputs.view))
         .to_cols_array_2d();
         inputs.previous_view_projection = view_proj;
         let (last, mut paused) = (self.last, false);
         // `write` skips title frames, so a gap means a pause or another world: the frame
-        // before says nothing about this one, and the eased values start over.
-        // A scripted clock's frames follow each other however long one takes to draw.
-        match carried(self.last, now, timing.is_some()) {
+        // before says nothing about this one, and the eased values start over. A gap is
+        // measured against the recent frame time, so a slow renderer's frames still follow
+        // each other. A scripted clock's frames follow each other however long one takes to
+        // draw.
+        let gap_limit = pause_gap(self.frame_gap);
+        if let (Some((_, _, time, _)), None) = (last, timing) {
+            self.frame_gap = eased_frame_gap(self.frame_gap, (now - time).as_secs_f32());
+        }
+        match carried(self.last, now, timing.is_some(), gap_limit) {
             Some((previous, camera, time, jitter)) => {
                 inputs.previous_view_projection = previous;
                 inputs.previous_jitter = jitter;
@@ -1209,6 +1273,7 @@ impl NativeFrame {
             epochs.note(horizon_shader_api::kept::REASON_RESET);
         }
         self.last = None;
+        self.frame_gap = 0.0;
         self.frames = 0;
         self.wetness = (0.0, None);
         self.start = std::time::Instant::now();
@@ -1219,10 +1284,15 @@ impl NativeFrame {
 type LastFrame = ([[f32; 4]; 4], glam::DVec3, std::time::Instant, [f32; 2]);
 
 /// `last` where it carries over into a frame drawn at `now`: always under a scripted clock,
-/// else when it was drawn less than `MAX_FRAME_GAP` before. Without it the frame's
-/// `previous_view_projection` is its own and `previous_jitter` zero, as after a reset.
-fn carried(last: Option<LastFrame>, now: std::time::Instant, scripted: bool) -> Option<LastFrame> {
-    last.filter(|&(_, _, time, _)| scripted || (now - time).as_secs_f32() < MAX_FRAME_GAP)
+/// else when it was drawn less than `gap_limit` seconds before (`pause_gap`). Without it the
+/// frame's `previous_view_projection` is its own and `previous_jitter` zero, as after a reset.
+fn carried(
+    last: Option<LastFrame>,
+    now: std::time::Instant,
+    scripted: bool,
+    gap_limit: f32,
+) -> Option<LastFrame> {
+    last.filter(|&(_, _, time, _)| scripted || (now - time).as_secs_f32() < gap_limit)
 }
 
 /// The option values of `constants` that `module` declares as overrides (wgpu refuses others).
@@ -2100,7 +2170,7 @@ pub fn frame_inputs(
         in_lava: f32::from(u8::from(pack.eye_in as u32 == 2)),
         water_plane: frame.water_plane.unwrap_or(0.0),
         has_reflection: u32::from(frame.water_plane.is_some()),
-        reflection_resolution: reflection_size(size).map(|s| s as f32),
+        reflection_resolution: reflection_size(size, false, MIRROR_MAX).map(|s| s as f32),
         mods: pack.mod_params,
         light_direction: match shadow {
             Some(s) => super::pack_uniforms::moon_light(frame, s, moon),
@@ -2886,11 +2956,65 @@ file = "selection.wgsl"
                 jitter,
             ))
         };
-        let previous = |last, scripted| carried(last, now, scripted).map_or([0.0; 2], |l| l.3);
+        let previous =
+            |last, scripted| carried(last, now, scripted, MAX_FRAME_GAP).map_or([0.0; 2], |l| l.3);
         assert_eq!(previous(drawn(0.016), false), jitter);
         assert_eq!(previous(drawn(2.0), false), [0.0; 2]);
         assert_eq!(previous(drawn(2.0), true), jitter);
         assert_eq!(previous(None, false), [0.0; 2]);
+        let slow = carried(drawn(1.0), now, false, pause_gap(1.0)).map_or([0.0; 2], |l| l.3);
+        assert_eq!(slow, jitter, "a 1 fps renderer's last frame carries over");
+    }
+
+    /// #25313: a frame counts as a pause after half a second at 8 fps or faster, and after
+    /// four recent frame times on a slower renderer, which learns its pace within a frame or
+    /// two and doesn't count its own frames as pauses.
+    #[test]
+    fn a_slow_renderer_s_frames_are_not_pauses() {
+        assert_eq!(pause_gap(0.0), MAX_FRAME_GAP);
+        assert_eq!(pause_gap(1.0 / 60.0), MAX_FRAME_GAP);
+        assert_eq!(pause_gap(1.0), 4.0);
+
+        let frames = |start: f32, gaps: &[f32]| {
+            let mut recent = start;
+            gaps.iter()
+                .map(|&gap| {
+                    let paused = gap >= pause_gap(recent);
+                    recent = eased_frame_gap(recent, gap);
+                    paused
+                })
+                .collect::<Vec<_>>()
+        };
+        // A software renderer at about 1 fps: only the very first gap, before it has a pace,
+        // counts as a pause.
+        assert_eq!(
+            frames(0.0, &[1.0; 6]),
+            [true, false, false, false, false, false]
+        );
+        // Hovering around 2 fps, as in the report.
+        assert!(
+            frames(0.0, &[0.45, 0.55, 0.5, 0.6, 0.48, 0.52])
+                .iter()
+                .all(|p| !p)
+        );
+        // A renderer that drops from 60 fps to 1 fps pauses once, then keeps its frames.
+        let mut gaps: Vec<f32> = vec![1.0 / 60.0; 30];
+        gaps.extend([1.0; 5]);
+        let dropped = frames(0.0, &gaps);
+        assert_eq!(dropped.iter().filter(|&&p| p).count(), 1);
+        assert!(dropped[30], "the first slow frame");
+        // At 60 fps a 10 s stop is a pause, as is a second one shortly after.
+        let mut gaps: Vec<f32> = vec![1.0 / 60.0; 30];
+        gaps.push(10.0);
+        gaps.extend([1.0 / 60.0; 10]);
+        gaps.push(10.0);
+        let stops = frames(0.0, &gaps);
+        assert!(stops[30] && stops[41]);
+        assert_eq!(stops.iter().filter(|&&p| p).count(), 2);
+        // At 1 fps a 10 s stop is still a pause.
+        let mut gaps: Vec<f32> = vec![1.0; 10];
+        gaps.push(10.0);
+        assert!(frames(1.0, &gaps)[10]);
     }
 
     /// A scripted clock comes before STILL's ticks, eased values and wetness move by its

@@ -3,6 +3,8 @@
 //! tick and turns what the guests do into gameplay. A world that is not open
 //! costs one `Option` check per tick.
 mod control;
+#[cfg(test)]
+mod entity_event_tests;
 mod event_timings;
 #[cfg(test)]
 mod game_rule_sync_tests;
@@ -76,9 +78,9 @@ pub(super) struct LanHost {
     /// The mods heard that everyone still here leaves with the server.
     pub players_told_left: bool,
     pub settings: LanSettings,
-    pub play: HashMap<u32, super::lan_actions::GuestPlay>,
+    pub play: horizon_client::fast_hash::FxHashMap<u32, super::lan_actions::GuestPlay>,
     /// Each guest's menu owners, outside `play` (`as_guest` lifts that).
-    pub menus: HashMap<u32, super::lan_menus::GuestMenus>,
+    pub menus: horizon_client::fast_hash::FxHashMap<u32, super::lan_menus::GuestMenus>,
     /// Blocks broken this tick (their sound is a level event for the guests).
     pub broken: Vec<[f64; 3]>,
     /// Hurt time, death and swing time (while swinging) of the mobs guests
@@ -126,6 +128,9 @@ pub(super) struct LanHost {
     /// The entity id counter when this tick's states were taken for guests
     /// (`lan_note_joined`), None when no guest tracked them.
     pub(super) states_next_entity: Option<u32>,
+    /// The counter before that (`lan_note_joined`'s first-update states of
+    /// the entities that joined this tick).
+    pub(super) states_prev_next_entity: Option<u32>,
     /// Last tick's states of the idle mobs and items (game/network/lan_idle.rs).
     pub(super) idle_states: super::lan_idle::IdleStates,
     /// Pearls from the players' files waiting for their chunks
@@ -141,8 +146,8 @@ impl LanHost {
             hub: self.hub.region_shell(),
             players_told_left: false,
             settings: self.settings,
-            play: HashMap::new(),
-            menus: HashMap::new(),
+            play: Default::default(),
+            menus: Default::default(),
             broken: Vec::new(),
             mob_state: HashMap::new(),
             poses: HashMap::new(),
@@ -160,6 +165,7 @@ impl LanHost {
             sleep_ignored: Default::default(),
             states: Default::default(),
             states_next_entity: None,
+            states_prev_next_entity: None,
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         }
@@ -302,6 +308,16 @@ impl LanHost {
         self.quiet.extend(r.quiet.drain(..));
         self.ender_pearls.append(&mut r.ender_pearls);
     }
+}
+
+pub(super) fn write_arrival_progress(
+    tree: &horizon_client::advancements::Tree,
+    guest: &horizon_client::lan::guest::Guest,
+    statistics: Option<&super::stats::Stats>,
+    write: impl Fn(&str, &serde_json::Value) -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    use horizon_gameplay::lan::arrival_writes::Progress;
+    Progress::capture(tree, guest, statistics).write(write)
 }
 
 impl Game<'_> {
@@ -1635,8 +1651,8 @@ impl Game<'_> {
             braked: std::time::Instant::now(),
             hub,
             settings: LanSettings { port, ..settings },
-            play: HashMap::new(),
-            menus: HashMap::new(),
+            play: Default::default(),
+            menus: Default::default(),
             broken: Vec::new(),
             mob_state: HashMap::new(),
             poses: HashMap::new(),
@@ -1653,6 +1669,7 @@ impl Game<'_> {
             sleep_ignored: Default::default(),
             states: Default::default(),
             states_next_entity: None,
+            states_prev_next_entity: None,
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         });
@@ -2161,16 +2178,12 @@ impl Game<'_> {
             let path = super::stats::player_json(&self.world_root, dir, uuid);
             super::stats::write_player_json(&path, json)
         };
-        write(
-            "advancements",
-            &guest
-                .advancements
-                .to_json(&self.adv.tree, horizon_world::DATA_VERSION),
-        )?;
-        if let Some(play) = host.play.get(&guest.conn) {
-            write("stats", &play.stats.to_json())?;
-        }
-        Ok(())
+        write_arrival_progress(
+            &self.adv.tree,
+            guest,
+            host.play.get(&guest.conn).map(|play| &play.stats),
+            write,
+        )
     }
     /// `PlayerAdvancements.load` and `ServerStatsCounter.parseLocal` of a
     /// network player who joined; every statistic goes out on the first
@@ -3194,9 +3207,24 @@ impl Game<'_> {
         if self.lan.is_none() {
             return;
         }
+        // Falling blocks and primed TNT joined this tick tick after this
+        // tick's tracking pass (the late ordered pass, already run by
+        // now): stash their after-first-tick states for the next pass's
+        // first update, as vanilla's sendEntityChanges runs after them.
+        // Taken here, with the host still in the game, unlike
+        // `lan_pair_joined`'s lifted build.
+        if let Some(prev) = self.lan.as_ref().and_then(|h| h.states_prev_next_entity) {
+            let mut first = States::default();
+            self.lan_entities(&mut first, false, prev, None);
+            self.lan_hook_states(&mut first);
+            self.lan_entity_uuids(&mut first);
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.note_first_states(first.as_slice());
+            }
+        }
         self.lan_flush_tracking();
         if let Some(host) = self.lan.as_mut() {
-            host.states_next_entity = None;
+            host.states_prev_next_entity = host.states_next_entity.take();
         }
         self.flush_attachment_sync();
     }
@@ -3227,6 +3255,7 @@ impl Game<'_> {
                 self.lan_entity_uuids(&mut states);
                 host.hub.note_joined(states.as_slice());
             }
+
             host.states_next_entity = Some(self.next_entity);
         }
     }
@@ -3356,12 +3385,14 @@ impl Game<'_> {
                     return;
                 };
                 host.idle_states = idle_states;
-                host.states_next_entity = Some(self.next_entity);
+                if let Some(old) = host.states_next_entity.replace(self.next_entity) {
+                    host.states_prev_next_entity = Some(old);
+                }
             } else {
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
-                host.states_next_entity = None;
+                host.states_prev_next_entity = host.states_next_entity.take();
                 states.clear();
                 // Nobody can receive past movement. A returning viewer pairs
                 // from the cart's current position/rotation, as AddEntity does.
@@ -3394,18 +3425,20 @@ impl Game<'_> {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            // Break events precede equipment updates; events of removed entities
-            // precede their discard, as in Level.broadcastEntityEvent.
-            let (gone, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.lan_entity_events)
-                .into_iter()
-                .partition(|(id, event)| {
-                    horizon_client::mobs::item_break::equipment_break_slot(*event).is_some()
-                        || !entities.iter().any(|e| e.id == *id)
-                });
-            self.lan_entity_events = later;
-            for (id, event) in gone {
-                host.hub.entity_event(id, event);
-            }
+            // ChunkMap.TrackedEntity sends to its current viewers. Drain before
+            // tick_level changes those pairs, including before equipment clears
+            // and removals. Only an entity still awaiting AddEntity has to wait.
+            self.lan_entity_events.retain(|queued| {
+                let (id, event) = queued.packet;
+                if !host.hub.tracks(id)
+                    && horizon_client::mobs::item_break::equipment_break_slot(event).is_none()
+                {
+                    return true;
+                }
+                host.hub
+                    .queued_entity_event(id, event, queued.viewers.as_ref());
+                false
+            });
             host.hub.far_level(&self.save);
             // What the guests' moves collide with (a paused tick drains here).
             let mut colliders = std::mem::take(&mut host.hub.entity_colliders);
@@ -4062,10 +4095,24 @@ impl Game<'_> {
             self.lan_block_events.push((pos, b0, b1, state));
         }
     }
+    #[cfg(test)]
+    pub(super) fn queued_entity_packets(&self) -> Vec<(i32, i8)> {
+        self.lan_entity_events
+            .iter()
+            .map(|event| event.packet)
+            .collect()
+    }
+
     /// `Level.broadcastEntityEvent` for the guests.
     pub(super) fn lan_entity_event(&mut self, id: i32, event: i8, at: [f64; 3]) {
         if self.audio.capture.is_some() {
-            self.lan_entity_events.push((id, event));
+            let viewers = self.lan.as_ref().and_then(|host| {
+                host.hub.entity_event_viewers(id, || self.known_mob_uuid(id as u32))
+            });
+            self.lan_entity_events.push(super::QueuedEntityEvent {
+                packet: (id, event),
+                viewers,
+            });
         }
         // Event 16: zombie villagers play their cure sound on each client.
         if event == 16 && self.options.execution_role.is_client() {
@@ -4305,8 +4352,10 @@ impl Game<'_> {
         for (pos, b0, b1, state) in std::mem::take(&mut self.lan_block_events) {
             host.hub.block_event(&self.world, pos, b0, b1, state);
         }
-        for (id, event) in std::mem::take(&mut self.lan_entity_events) {
-            host.hub.entity_event(id, event);
+        for queued in self.lan_entity_events.drain(..) {
+            let (id, event) = queued.packet;
+            host.hub
+                .queued_entity_event(id, event, queued.viewers.as_ref());
         }
         for (level, kind, pos, data) in std::mem::take(&mut self.lan_global_events) {
             host.hub.global_level_event(level, kind, pos, data);
@@ -4809,6 +4858,7 @@ mod tests {
             sleep_ignored: Default::default(),
             states: Default::default(),
             states_next_entity: None,
+            states_prev_next_entity: None,
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         });
@@ -7920,6 +7970,7 @@ mod merchant_packet_tests {
                 sleep_ignored: Default::default(),
                 states: Default::default(),
                 states_next_entity: None,
+                states_prev_next_entity: None,
                 idle_states: Default::default(),
                 ender_pearls: Vec::new(),
             });

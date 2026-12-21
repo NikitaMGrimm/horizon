@@ -11,6 +11,9 @@ use crate::join_seq::JoinList;
 use horizon_core::geometry::{Aabb, Vec3, trig};
 use horizon_core::nbt::{Compound, Tag};
 
+pub(super) mod query;
+pub use query::RidingQuery;
+
 /// The goal flags a controlling passenger takes from its vehicle.
 const CONTROLLED: u8 = MOVE | JUMP | LOOK;
 /// `Entity.removePassenger`: a passenger that got off cannot board for 60 ticks.
@@ -691,6 +694,7 @@ fn ranged(s: Species) -> bool {
             | Species::Stray
             | Species::Bogged
             | Species::Parched
+            | Species::Frostbite
             | Species::Pillager
             | Species::Witch
             | Species::Piglin
@@ -781,6 +785,7 @@ pub fn takes_vehicle_body(vehicle: &Mob, rider: &Mob, controlling: bool) -> bool
             | Species::Parched
             | Species::WitherSkeleton
             | Species::Drowned
+            | Species::Frostbite
     );
     // Bat, Ghast and Phantom are the Mobs that are not PathfinderMobs (the
     // ender dragon is no `Mob` here).
@@ -1284,10 +1289,10 @@ mod tests {
         // Facing west (yaw 90), behind is to the east.
         let [x, _, z] = rotated(behind, 90.0);
         assert!((x - 0.0625).abs() < 1e-9 && z.abs() < 1e-9);
-        // 26.3 Vec3.yRot at a non-cardinal yaw.
+        // 26.4 Vec3.yRot at a non-cardinal yaw.
         assert_eq!(
             seat(behind, 0.0, Vec3::ZERO, 37.42),
-            Vec3::new(0.037977829575538635, 2.2625, -0.04963439330458641)
+            Vec3::new(0.037977829575538635, 2.2625, -0.049638036638498306)
         );
     }
     fn of(id: u32, species: Species) -> Mob {

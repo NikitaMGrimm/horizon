@@ -403,7 +403,7 @@ fn kept() -> String {
                 both | Horizon restarted the pack's history (a screenshot sequence's first shot).\n\
                 both | Another world or dimension, or its meshes were rebuilt (a render setting).\n\
                 both | The camera moved further than `[kept] reach` since last frame.\n\
-                view | Over half a second since last frame, as `delta_time` 0.\n\
+                view | A gap since last frame of at least half a second and at least four recent frame times, as `delta_time` 0: a renderer slower than 8 fps keeps its own frames' real `delta_time`.\n\
                 view | The render size or the window's changed.\n\
                 view | The output turned HDR or SDR.\n\
                 its `resets` | The player changed an option marked `resets`.";
@@ -768,8 +768,9 @@ pub fn markdown() -> String {
          installs one, the registry's CI): each stage is parsed and validated by naga, checked against its signature and\n\
          the rules above, and translated for Vulkan (SPIR-V), Metal and DirectX 12 (HLSL) with its options at their\n\
          defaults, minimums and maximums. Every option must be an `override` of its type in some stage unless it is read by\n\
-         `[shadow]`'s `resolution_option`, `distance_option` or `entities_option`, `[sky]`'s `moon_period_option` or\n\
-         `sun_path_rotation_option`, or the `option` of a `[[post]]`, `[[before_world]]` or `[[resource]]` entry.\n\
+         `[shadow]`'s `resolution_option`, `distance_option` or `entities_option`, `[reflection]`'s `scale_option`,\n\
+         `[sky]`'s `moon_period_option` or `sun_path_rotation_option`, or the `option` of a `[[post]]`, `[[before_world]]`\n\
+         or `[[resource]]` entry.\n\
          An `override` without a matching option needs a default.\n\n\
          ## Tables and constants\n\n\
          On Vulkan, a read of a module-level `const` array with an index known only at run time first stores the whole array\n\

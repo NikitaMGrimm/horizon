@@ -194,7 +194,10 @@ impl Game<'_> {
         self.with_level(|b, level, ticks| {
             // LilyPadBlock.entityInside: a boat inside a lily pad breaks it.
             scratch.boat_cells.clear();
-            for bounds in level.boat_trigger_boxes() {
+            for (at, bounds) in level.boat_trigger_boxes_with_positions() {
+                if !entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
+                    continue;
+                }
                 let (lo, hi) = (bounds.min_position(), bounds.max_position());
                 for x in (lo.x + 1e-7).floor_i32()..=(hi.x - 1e-7).floor_i32() {
                     for y in (lo.y + 1e-7).floor_i32()..=(hi.y - 1e-7).floor_i32() {
@@ -402,6 +405,29 @@ impl Game<'_> {
                 }
                 horizon_client::spans::time("random_ticks", || {
                     for (x, z) in scratch.ticking.drain(..) {
+                        // A chunk read with no randomly ticking section, with no block
+                        // changed and no chunk loaded or unloaded since: only the
+                        // precipitation draws of `tickChunk` are left.
+                        let stamp = (
+                            level.world.revision,
+                            level.world.chunks.membership_revision(),
+                        );
+                        let pos = horizon_core::position::ChunkPos::new(x, z);
+                        let mut precipitated = false;
+                        if level.random_tick_sections.known_empty((x, z), stamp) {
+                            b.tick_chunk_precipitation(level, ticks, pos);
+                            // Precipitation may have changed a block (water to ice):
+                            // vanilla reads the sections after it, so then run the
+                            // section phase as well, without drawing precipitation again.
+                            if (
+                                level.world.revision,
+                                level.world.chunks.membership_revision(),
+                            ) == stamp
+                            {
+                                continue;
+                            }
+                            precipitated = true;
+                        }
                         // The chunk's cached sections, out of the map for this
                         // tick: asking it for the next section (below) is then
                         // no map lookup, and no chunk fetch while no block has
@@ -412,15 +438,16 @@ impl Game<'_> {
                         // that section's until a block changes; the mask itself is
                         // retained by tick_chunk_random_masked between callback asks.
                         let mut last: Option<(u64, i32, Option<i32>)> = None;
-                        let pos = horizon_core::position::ChunkPos::new(x, z);
-                        b.tick_chunk_random_masked(level, ticks, pos, |level, from| {
+                        if !precipitated {
+                            b.tick_chunk_precipitation(level, ticks, pos);
+                        }
+                        b.tick_chunk_sections_masked(level, ticks, pos, |level, from| {
                             let revision = level.world.revision;
                             if let Some((r, f, next_y)) = last
                                 && r == revision
                             {
                                 if f <= from && next_y.is_none_or(|y| from <= y) {
-                                    return next_y
-                                        .map(|y| (y, RandomTickMaskUpdate::Keep));
+                                    return next_y.map(|y| (y, RandomTickMaskUpdate::Keep));
                                 }
                                 // The next section up in a chunk no block has
                                 // changed in since it was read: the cursor's
@@ -447,7 +474,17 @@ impl Game<'_> {
                             last = Some((revision, from, next_y));
                             next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
                         });
-                        level.random_tick_sections.put_back((x, z), cursor);
+                        if (
+                            level.world.revision,
+                            level.world.chunks.membership_revision(),
+                        ) == stamp
+                        {
+                            level
+                                .random_tick_sections
+                                .put_back_at((x, z), cursor, stamp);
+                        } else {
+                            level.random_tick_sections.put_back((x, z), cursor);
+                        }
                     }
                 });
             });
@@ -648,6 +685,25 @@ impl Game<'_> {
         for fluids in [false, true] {
             let mut laps = horizon_client::spans::laps();
             let name = if fluids { "tb_fluids" } else { "tb_scheduled" };
+            // An empty collection would build three level views (begin, step,
+            // finish), each listing the players. Keep the normal path if
+            // flushing pending work could run callbacks. Recheck fluids
+            // after block ticks, which may have scheduled them for this tick.
+            let queue = if fluids {
+                &self.block_ticks.fluids
+            } else {
+                &self.block_ticks.blocks
+            };
+            if queue.can_skip_tick(self.world.game_time)
+                && self.level_events.is_empty()
+                && self.spill.is_empty()
+                && self.creatures.lan_particles.is_empty()
+                && self.creatures.lan_sounds.is_empty()
+            {
+                self.skip_level_call();
+                laps.lap(name);
+                continue;
+            }
             if !self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, fluids)) {
                 laps.lap(name);
                 continue;
@@ -821,3 +877,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/entity_inside_tests.rs"]
+mod entity_inside_tests;

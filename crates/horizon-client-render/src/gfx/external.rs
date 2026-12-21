@@ -188,6 +188,9 @@ pub struct Capabilities {
     pub entity_shadow: bool,
     /// It reads the water mirror, which needs the frame's `water_plane`.
     pub reflection: bool,
+    /// It draws the water mirror at full world resolution (`[reflection] scale = 1`); else half
+    /// resolution, its longer side at most 1920.
+    pub reflection_full: bool,
     /// It takes the near solid quads of the visibility walk's sections for a displaced grid.
     pub displacement: bool,
     /// Its terrain draws with layers of its own.
@@ -643,7 +646,7 @@ pub(super) fn shadow_box(view: &ShadowView) -> Frustum {
         planes[4] = Vec4::W;
         planes[5] = Vec4::W;
     }
-    Frustum { planes, warp: None }
+    Frustum::new(planes)
 }
 
 /// Where a section comes in the shadow pass's draw order, nearest the light first: a key that
