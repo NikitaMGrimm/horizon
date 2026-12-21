@@ -1382,6 +1382,7 @@ dependencies = [
  "rand_core 0.6.4",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -2641,6 +2642,7 @@ dependencies = [
  "horizon-client-core",
  "horizon-client-input",
  "horizon-command",
+ "horizon-controllers",
  "horizon-core",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -2700,6 +2702,10 @@ dependencies = [
  "horizon-world",
  "serde_json",
 ]
+
+[[package]]
+name = "horizon-controllers"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-core"
@@ -3383,8 +3389,11 @@ name = "horizon-protocol"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "curve25519-dalek",
  "flate2",
  "getrandom 0.3.4",
+ "hkdf",
+ "hmac 0.12.1",
  "horizon-core",
  "horizon-mod-runtime",
  "horizon-threads",
@@ -3515,6 +3524,7 @@ dependencies = [
  "horizon-core",
  "naga",
  "png",
+ "spirv",
  "zip",
 ]
 

@@ -604,6 +604,14 @@ impl GameLevel<'_> {
     fn boat_trigger_boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
         self.entities().boats.iter().map(boats::Boat::bounds)
     }
+    /// Boat positions gate entity ticking; their bounds determine lily pad collisions.
+    fn boat_trigger_boxes_with_positions(&self) -> impl Iterator<Item = (Vec3, Aabb)> + '_ {
+        self.entities()
+            .boats
+            .iter()
+            .zip(self.boat_trigger_boxes())
+            .map(|(boat, bounds)| (boat.position, bounds))
+    }
     /// How many entities in `area` press plates and tripwires, or with
     /// `LIVING` only the living ones; a constant so a list of other kinds
     /// compiles to no loop at all.
@@ -1197,6 +1205,8 @@ struct Game<'a> {
     streaming: Streaming,
     lod: Option<horizon_client::lod::Lod>,
     lod_source_attempted: bool,
+    lod_cache_invalidated: bool,
+    lod_cache_validated: bool,
     /// Whether the next far terrain created should arm its world-entry
     /// first-load hold (`Lod::arm_first_load`).
     lod_first_load: bool,
@@ -2898,7 +2908,7 @@ impl Game<'_> {
     fn closest_space_nudge(&self) -> [Option<f64>; 2] {
         match self.player.as_ref() {
             Some(p) if !p.spectator && self.riding.is_none() => {
-                closest_space_nudge(p, &self.world, self.res.facts(), self.res.collision())
+                closest_space_nudge(p, &self.world, self.mob_suffocation())
             }
             _ => [None; 2],
         }
@@ -3149,17 +3159,20 @@ impl Game<'_> {
     /// `Block.getDrops` for a block a player breaks: the block's loot table
     /// with the player as `this`, drawing from its server random sequence
     /// (`LootContext.Builder.create`), else the level random. The roll's
-    /// origin is the block's centre and `block_entity` the entity it had.
+    /// origin is the block's centre and `block_entity` the entity it had, with `implicit` the
+    /// components a mod block entity added (`mod_entity_components`) before it was removed.
     fn block_loot_at(
         &mut self,
         pos: [i32; 3],
         state: BlockStateId,
         held: Option<&ItemStack>,
         block_entity: Option<horizon_core::nbt::Tag>,
+        implicit: Option<horizon_core::nbt::Compound>,
     ) -> Vec<ItemStack> {
         let dynamic = self.pending.dynamic(pos, &self.items().component_defaults);
-        let place =
+        let mut place =
             self.loot_place_with_block(pos.map(|v| f64::from(v) + 0.5), block_entity, Some(state));
+        api_values::add_implicit_components(&mut place.block_entity_components, implicit);
         let (_, entity) = self.native_clicker();
         let mut drops = horizon_world::loot::with_native_loot_place(place, || {
             let roll = horizon_client::items::BlockLootRoll {
@@ -3486,7 +3499,12 @@ impl Game<'_> {
                 .test_timelines
                 .get(&self.dim)
                 .map(|(_, env)| env)
-                .or_else(|| self.world_tables.as_ref()?.bound.environment(type_id)),
+                .or_else(|| {
+                    self.world_tables
+                        .as_ref()?
+                        .bound
+                        .environment(self.dim.id(), type_id)
+                }),
         }
         .unwrap_or_else(|| match self.dim {
             Dim::Overworld => self.res.environment(),
@@ -4857,6 +4875,10 @@ impl Game<'_> {
         } else {
             self.loot_block_entity(pos, &facts.name)
         };
+        // `BlockEntity.collectImplicitComponents`, asked while the block entity still stands.
+        let implicit = loot_entity
+            .as_ref()
+            .and_then(|_| self.mod_entity_components(pos));
         let live = self.live_block_entity(key, &facts.name);
         if let Some((entity, _)) = &live {
             self.pending
@@ -4887,7 +4909,7 @@ impl Game<'_> {
                 if let Some(p) = self.player.as_mut() {
                     p.cause_food_exhaustion(0.005);
                 }
-                let stacks = self.block_loot_at(pos, state, held.as_ref(), loot_entity);
+                let stacks = self.block_loot_at(pos, state, held.as_ref(), loot_entity, implicit);
                 let silk = held
                     .as_ref()
                     .is_some_and(|h| h.enchantment_level("minecraft:silk_touch") > 0);
@@ -6861,7 +6883,6 @@ impl Game<'_> {
                     && f.fluid_level == 8
                     && !f.fluid_falling
                     && !f.waterlogged
-                    && f.render_shape != horizon_client::blocks::RenderShape::Model
                 {
                     if !first {
                         return Some(Hit {
@@ -8778,12 +8799,11 @@ impl Game<'_> {
                 self.left = false;
                 self.right = false;
             }
-            let frame = self
-                .pack_reload
-                .as_mut()
-                .unwrap()
-                .overlay
-                .frame(Instant::now(), progress);
+            let frame = self.pack_reload.as_mut().unwrap().overlay.frame(
+                Instant::now(),
+                progress,
+                self.frame_ticks,
+            );
             (!canceled).then(|| {
                 let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
                 let (style, logo) = Self::native_loading_overlay_brand(
@@ -8940,8 +8960,9 @@ impl Game<'_> {
             .unwrap_or(0);
         let environment = self.view_environment();
         // EnvironmentAttributeProbe: the spatially interpolated biome colours,
-        // Gaussian-weighted over the noise biomes around the camera (plains
-        // where no chunk is loaded, as ClientLevel.getUncachedNoiseBiome).
+        // Gaussian-weighted over the biomes around the camera at each quart cell's
+        // block 4q + 2 (26.4's SpatialAttributeInterpolator; the cell's own biome
+        // where the column holds one per quart cell), plains where no chunk is loaded.
         let biomes = world_biomes!(self);
         let weights = {
             let chunks = &self.world.chunks;
@@ -8949,7 +8970,7 @@ impl Game<'_> {
             horizon_client::biome::gaussian_weights(camera.to_array(), |qx, qy, qz| {
                 chunks
                     .get(&(qx >> 2, qz >> 2))
-                    .map_or(plains, |c| c.biome(qx * 4, qy * 4, qz * 4))
+                    .map_or(plains, |c| c.biome(qx * 4 + 2, qy * 4 + 2, qz * 4 + 2))
             })
         };
         // visual/water_fog_color: no dimension sets it, its default is #050533.
@@ -10041,6 +10062,12 @@ impl Game<'_> {
                 | WindowEvent::MouseWheel { .. }
                 | WindowEvent::CursorMoved { .. }
         ) {
+            self.last_input = Instant::now();
+        }
+        // Android's touch screen: winit reports it as `Touch`, not as a mouse. A scripted run
+        // locks a person's input out (`window_handler::locks_out`), which does not name touch, so
+        // a touch there does not lift the AFK cap either.
+        if matches!(event, WindowEvent::Touch(_)) && !self.scripted_run() {
             self.last_input = Instant::now();
         }
         if !self.pad_synthetic_input() && window_handler::should_reassert_pointer_capture(&event) {
@@ -11673,13 +11700,18 @@ fn load_clouds(root: &horizon_assets::resource_source::ResourceSource) -> (u32, 
         })
         .unwrap_or((1, 1, vec![false]))
 }
-/// misc/forcefield.png for the world border wall (square, power of two).
+/// misc/forcefield.png for the world border wall (square, power of two, capped before decode and
+/// mip-chain generation).
 fn load_forcefield(root: &horizon_assets::resource_source::ResourceSource) -> (u32, u32, Vec<u8>) {
+    const MAX_FORCEFIELD_SIDE: u32 = 4096;
+    let allowed = |w: u32, h: u32| w == h && w.is_power_of_two() && w <= MAX_FORCEFIELD_SIDE;
     root.read("assets/minecraft/textures/misc/forcefield.png")
-        .map_err(Into::into)
-        .and_then(|bytes| horizon_client::hud::decode_bytes(&bytes))
         .ok()
-        .filter(|(w, h, _)| w == h && w.is_power_of_two())
+        .filter(|bytes| {
+            horizon_client::hud::png_bytes_size(bytes).is_some_and(|(w, h)| allowed(w, h))
+        })
+        .and_then(|bytes| horizon_client::hud::decode_bytes(&bytes).ok())
+        .filter(|(w, h, _)| allowed(*w, *h))
         .unwrap_or((1, 1, vec![0; 4]))
 }
 impl<'a> Game<'a> {
@@ -11798,6 +11830,8 @@ impl<'a> Game<'a> {
             streaming,
             lod: None,
             lod_source_attempted: false,
+            lod_cache_invalidated: false,
+            lod_cache_validated: false,
             lod_first_load: false,
             far_beacons: HashMap::new(),
             lod_observe: Default::default(),

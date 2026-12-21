@@ -4306,7 +4306,12 @@ impl Renderer {
         // vanilla's `GlintSampler`: enchanted_glint_item as its own texture,
         // repeated per pixel (`clamp: false`), linear without mipmaps
         // (`blur: true`).
-        let (glint_pixels, glint_width, glint_height) = glint;
+        let (glint_pixels, glint_width, glint_height) =
+            if texture_within_limit("Enchanted glint", glint.1, glint.2, limit) {
+                glint
+            } else {
+                (FALLBACK_TEXEL, 1, 1)
+            };
         let glint_texture = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -4338,7 +4343,12 @@ impl Renderer {
         });
         // ARMOR_ENTITY_GLINT_TEXTURING's sampler is vanilla's GlintSampler: the
         // same repeat and linear filtering as the item glint.
-        let (glint_armor_pixels, glint_armor_width, glint_armor_height) = glint_armor;
+        let (glint_armor_pixels, glint_armor_width, glint_armor_height) =
+            if texture_within_limit("Enchanted armor glint", glint_armor.1, glint_armor.2, limit) {
+                glint_armor
+            } else {
+                (FALLBACK_TEXEL, 1, 1)
+            };
         let glint_armor_texture = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -4972,8 +4982,13 @@ impl Renderer {
         drop(entity_step);
         // WorldBorderRenderer: misc/forcefield.png as a MipmappedTexture
         // (repeat, linear minification with mipmaps, nearest magnification).
-        let forcefield_size = forcefield.1;
         let (forcefield_mips, forcefield_levels) = prepared.forcefield;
+        let (forcefield_size, forcefield_levels, forcefield_data): (u32, u32, &[u8]) =
+            if texture_within_limit("Forcefield", forcefield.1, forcefield.1, limit) {
+                (forcefield.1, forcefield_levels, &forcefield_mips)
+            } else {
+                (1, 1, FALLBACK_TEXEL)
+            };
         let forcefield_texture = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -4992,7 +5007,7 @@ impl Renderer {
                 texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &forcefield_mips,
+            forcefield_data,
         );
         let forcefield_view = forcefield_texture.create_view(&Default::default());
         let forcefield_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -5581,6 +5596,7 @@ impl Renderer {
         );
         let views = world_views::Kept::new(flipped, translucent_flipped, entity_pipeline_with);
         bound.kept = true;
+        let submit_thread = submit::wanted_for(adapter.get_info().backend);
         Ok(Self {
             world_warp: None,
             msaa,
@@ -5610,7 +5626,7 @@ impl Renderer {
             looks_layout: None,
             device,
             reuse,
-            queue: submit::Queue::new(queue, submit::wanted()),
+            queue: submit::Queue::new(queue, submit_thread),
             deferred: None,
             device_lost,
             config,
@@ -9144,6 +9160,7 @@ impl Renderer {
                 }
             });
         horizon_shaders::GameInputs {
+            split_terrain_parts: tiled_solid_gpu(&self.info),
             terrain_geometry,
             entity_geometry: Some(pack_entities::geometry_inputs()),
             sky: Some(pack_sky::inputs()),
@@ -9353,7 +9370,7 @@ impl Renderer {
     ) -> JoinedFrusta {
         let views = ViewSet::single(self.screen_view(fov_degrees, yaw, pitch, depth_far));
         let planes = frustum(views.cull().view_proj(bob));
-        let camera_view = Frustum { planes, warp: None }.warped(self.world_warp);
+        let camera_view = Frustum::new(planes).warped(self.world_warp);
         self.ask_world_views(camera, depth_far, camera_view)
     }
     /// This frame's world warp (`Frame::world_warp`), set before the culls made outside its
@@ -10640,11 +10657,7 @@ impl Renderer {
             );
         // Frustum culling and camera-relative origins.
         let cull_proj = views.cull().view_proj(pose);
-        let view = Frustum {
-            planes: frustum(cull_proj),
-            warp: None,
-        }
-        .warped(frame.world_warp);
+        let view = Frustum::new(frustum(cull_proj)).warped(frame.world_warp);
         let camera = frame.camera;
         let camera_section = camera_section(camera, self.layout.min_y());
         // The water mirror draws the same lists: they take in what its camera sees too
@@ -10652,12 +10665,11 @@ impl Renderer {
         let mirror_plane = frame
             .water_plane
             .filter(|_| !frame.title && self.wants_water_plane());
-        let mirror = mirror_plane.map(|plane| Frustum {
-            planes: frustum(view::mirror_view_projection(
+        let mirror = mirror_plane.map(|plane| {
+            Frustum::new(frustum(view::mirror_view_projection(
                 cull_proj,
                 plane - frame.camera.y as f32,
-            )),
-            warp: None,
+            )))
         });
         // Solid quads facing away from the eye are left out: the bob moves
         // the eye off `camera`, so it is found from the projection. With the mirror, those
@@ -10883,10 +10895,7 @@ impl Renderer {
                 // Within the unculled distance every section, then those in the light's box.
                 if let Some(d) = v.unculled {
                     let all = ShadowCull {
-                        light: Frustum {
-                            planes: [glam::Vec4::W; 6],
-                            warp: None,
-                        },
+                        light: Frustum::new([glam::Vec4::W; 6]),
                         casters: None,
                         reach: v.distance,
                     };
@@ -11149,7 +11158,10 @@ impl Renderer {
         };
         let mesh_frame = surface_setup::mesh_shader::mesh_frame_allowed(
             &surface_setup::mesh_shader::MeshGateInputs {
-                has_mesh_terrain: self.mesh_terrain.is_some(),
+                has_mesh_terrain: self
+                    .mesh_terrain
+                    .as_ref()
+                    .is_some_and(|terrain| terrain.store.pages_fit_dispatch()),
                 mesh_oom_backing_off,
                 has_flat: self.flat.is_some(),
                 visbuf_pages_fit: self.visbuf.is_none()
@@ -13081,7 +13093,7 @@ impl Renderer {
                 &mut encoder,
                 flat,
                 camera,
-                view.planes.map(|p| p.to_array()),
+                view.planes().map(|p| p.to_array()),
                 jittered.to_cols_array_2d(),
                 [eye_xyz[0], eye_xyz[1], eye_xyz[2], low_y],
                 [depth_size.width as f32, depth_size.height as f32],
@@ -16656,7 +16668,7 @@ pub use view_frustum::Frustum;
 
 #[cfg(feature = "test-support")]
 pub fn test_frustum(planes: [Vec4; 6]) -> JoinedFrusta {
-    JoinedFrusta::new(Frustum { planes, warp: None }, [])
+    JoinedFrusta::new(Frustum::new(planes), [])
 }
 /// Vanilla's `Projection`: reversed depth (near maps to 1, far to 0, tests
 /// are GREATER_THAN_OR_EQUAL), which keeps far faces a hair apart, like
@@ -16783,6 +16795,20 @@ fn resize_needs_reconfigure(
     current != next || surface_unconfigured || !has_target
 }
 
+/// 1x1 transparent RGBA8 texel used when an optional texture exceeds the device limit.
+const FALLBACK_TEXEL: &[u8] = &[0; 4];
+
+fn texture_within_limit(label: &str, width: u32, height: u32, limit: u32) -> bool {
+    if width > 0 && height > 0 && width <= limit && height <= limit {
+        true
+    } else {
+        log::warn!(
+            "Horizon: {label} texture {width}x{height} exceeds device limit {limit}px or is empty; using 1x1 fallback"
+        );
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -16794,6 +16820,16 @@ mod tests {
         assert!(!want_packed_layout(true, true, false, true));
         assert!(!want_packed_layout(false, false, false, true));
         assert!(!want_packed_layout(true, false, false, false));
+    }
+
+    #[test]
+    fn texture_limit_rejects_empty_and_oversized_textures() {
+        assert!(!texture_within_limit("test", 0, 16, 8192));
+        assert!(!texture_within_limit("test", 16, 0, 8192));
+        assert!(texture_within_limit("test", 16, 16, 8192));
+        assert!(texture_within_limit("test", 8192, 8192, 8192));
+        assert!(!texture_within_limit("test", 8193, 16, 8192));
+        assert!(!texture_within_limit("test", 16, 8193, 8192));
     }
     /// #16769: a graphics driver that never answers the device search must end the
     /// start with a message, not hold it on the boot screen forever.
@@ -16925,10 +16961,7 @@ mod tests {
                     * crate::camera::view_matrix(yaw, pitch);
                 let matrix = world_projection(70.0, 16.0 / 9.0, 512.0) * pose;
                 let guarded = taa_frustum(matrix, size);
-                let ordinary = Frustum {
-                    planes: frustum(matrix),
-                    warp: None,
-                };
+                let ordinary = Frustum::new(frustum(matrix));
                 for x in [-1.0, 1.0] {
                     for y in [-1.0, 1.0] {
                         let jitter = Mat4::from_translation(Vec3::new(
@@ -16972,10 +17005,7 @@ mod tests {
             let pose = Mat4::from_translation(Vec3::new(0.03, -0.02, 0.01))
                 * crate::camera::view_matrix(yaw, pitch);
             let matrix = world_projection(70.0, 16.0 / 9.0, 512.0) * pose;
-            let view = Frustum {
-                planes: frustum(matrix),
-                warp: None,
-            };
+            let view = Frustum::new(frustum(matrix));
             for size in [[1, 1], [320, 180], [1280, 720], [3840, 2160]] {
                 for (x, y) in [(-1.0, 1.0), (1.0, -1.0)] {
                     let jitter = Mat4::from_translation(Vec3::new(
@@ -19694,10 +19724,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
         let camera = world_projection(70.0, 16.0 / 9.0, 192.0)
             * Mat4::look_to_rh(Vec3::ZERO, forward, Vec3::Y);
         let cull = ShadowCull {
-            light: Frustum {
-                planes: [Vec4::W; 6],
-                warp: None,
-            },
+            light: Frustum::new([Vec4::W; 6]),
             casters: Some(shadow_casters(camera, light)),
             reach: None,
         };
@@ -19742,10 +19769,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
             let camera =
                 world_projection(77.0, 16.0 / 9.0, 1024.0) * crate::camera::view_matrix(yaw, 0.0);
             let cull = ShadowCull {
-                light: Frustum {
-                    planes: [Vec4::W; 6],
-                    warp: None,
-                },
+                light: Frustum::new([Vec4::W; 6]),
                 casters: Some(shadow_casters(camera, Vec3::Y)),
                 reach: None,
             };
@@ -19778,10 +19802,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
                 sections.insert_with_bounds((x, y, z), (), None);
             }
             let cull = ShadowCull {
-                light: Frustum {
-                    planes: [Vec4::W; 6],
-                    warp: None,
-                },
+                light: Frustum::new([Vec4::W; 6]),
                 casters: None,
                 reach: Some(reach),
             };
@@ -19808,10 +19829,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
         let camera = DVec3::new(8.0, 6.0, 8.0);
         let up = world_projection(70.0, 16.0 / 9.0, 192.0)
             * Mat4::look_to_rh(Vec3::ZERO, Vec3::Y, Vec3::Z);
-        let view = Frustum {
-            planes: frustum(up),
-            warp: None,
-        };
+        let view = Frustum::new(frustum(up));
         // The section east of the camera's, y 0..16, with ground only in its lowest 2 blocks.
         let mut sections = resident::Resident::<()>::default();
         let key = (1, -crate::chunk::MIN_Y / 16, 0);
@@ -19821,10 +19839,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
             cull(&mut out);
             out.iter().map(|v| v.key).collect::<Vec<_>>()
         };
-        let all = Frustum {
-            planes: [Vec4::W; 6],
-            warp: None,
-        };
+        let all = Frustum::new([Vec4::W; 6]);
         let shadow = ShadowCull {
             light: all,
             casters: Some(shadow_casters(up, Vec3::Y)),
@@ -19897,10 +19912,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
             let camera = world_projection(fov * 1.1, 16.0 / 9.0, 1024.0)
                 * crate::camera::view_matrix(yaw, pitch);
             let cull = ShadowCull {
-                light: Frustum {
-                    planes: [Vec4::W; 6],
-                    warp: None,
-                },
+                light: Frustum::new([Vec4::W; 6]),
                 casters: Some(shadow_casters(camera, Vec3::Y)),
                 reach: None,
             };

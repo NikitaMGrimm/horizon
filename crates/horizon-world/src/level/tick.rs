@@ -345,7 +345,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let state = self.state(tick.pos);
         horizon_threads::work::set_chunk(tick.pos.x >> 4, tick.pos.z >> 4);
         horizon_threads::work::set_block(self.b.block(state).0);
-        if TickTypeId(self.b.fluid(state).kind().tick_id()) == tick.kind {
+        if TickTypeId(self.b.fluid(state).kind().tick_type_id()) == tick.kind {
             let deferred = super::change_cause::scope(
                 || super::change_cause::ChangeCause::Fluid,
                 || self.fluid_tick(tick.pos),
@@ -951,6 +951,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let age = b.table.int(state, b.props.age);
         if age < 3 {
             self.set_block(pos, b.table.set_int(state, b.props.age, age + 1), 2);
+            // `CrackingIceBlock.slightlyMelt` (26.4): the frosted block's
+            // cracking sound and particle are null/no-op, but the block
+            // change is heard.
+            self.game_event_state(pos, "minecraft:block_change", state);
             false
         } else {
             self.ice_melt(pos, state);
@@ -1227,14 +1231,33 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         let mut offset = self.mushroom_offset(pos);
         for _ in 0..4 {
-            if self.is_empty_block(offset) && self.can_survive(state, offset) {
+            if self.mushroom_can_spread_to(offset) {
                 pos = offset;
             }
             offset = self.mushroom_offset(pos);
         }
-        if self.is_empty_block(offset) && self.can_survive(state, offset) {
+        if self.mushroom_can_spread_to(offset) {
             self.set_block(offset, state, 2);
         }
+    }
+    /// `MushroomBlock.canSpreadTo` (26.4): empty, and either a light-overriding
+    /// ground or light below 13 on a center-supporting ground. Survival itself
+    /// (`canSurvive`) no longer asks about light.
+    fn mushroom_can_spread_to(&self, pos: BlockPos) -> bool {
+        if !self.is_empty_block(pos) {
+            return false;
+        }
+        let below = below(pos);
+        if self.b.in_set(
+            self.state(below),
+            &self.b.tags.overrides_mushroom_light_requirement,
+        ) {
+            return true;
+        }
+        if self.raw_brightness(pos, 0) >= 13 {
+            return false;
+        }
+        self.signals().can_support_center(below, Direction::Up)
     }
     fn mushroom_offset(&mut self, pos: BlockPos) -> BlockPos {
         let x = self.rand_int(3) - 1;
@@ -1868,6 +1891,31 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let block = b.table.block_by_name(&name)?;
         Some(b.table.with_properties_of(block, state))
     }
+    /// Whether the block of `state` weathers (`instanceof WeatheringCopper`): a weathering copper
+    /// class, or a block of the world's `neoforge:oxidizables` map, so a mod's own chain
+    /// (Create's shingles and tiles) is cleaned as vanilla's copper is.
+    fn weathers(&self, state: BlockStateId, pos: BlockPos) -> bool {
+        let b = self.b;
+        if b.data(state)
+            .implements(super::classes::Interface::WeatheringCopper)
+        {
+            return true;
+        }
+        // A block the map alone names is replaced by its earlier stage, which drops the block
+        // entity: leave a stateful one as it is rather than discard its data.
+        if b.has_flag(state, super::data::state_flags::BLOCK_ENTITY)
+            || self.level.has_mod_block_entity(pos)
+            || self.level.has_native_block_entity(state)
+        {
+            return false;
+        }
+        b.read_block_maps(|maps| {
+            let name = &*b.table.info(b.block(state)).name;
+            (maps.previous_oxidation(name).is_some() || maps.next_oxidation(name).is_some())
+                .then_some(())
+        })
+        .is_some()
+    }
     /// `LightningBolt.clearCopperOnLightningStrike`: the struck copper goes
     /// back to unoxidized, then 3 to 5 random walks of up to 8 steps each
     /// scrape one step of oxidation off the weathering copper they land on.
@@ -1875,9 +1923,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn lightning_clear_copper(&mut self, struck: BlockPos) {
         let b = self.b;
         let state = self.state(struck);
-        let weathering = b
-            .data(state)
-            .implements(super::classes::Interface::WeatheringCopper);
+        let weathering = self.weathers(state, struck);
         let waxed = b.table.name(state).starts_with("minecraft:waxed_");
         if !(weathering || waxed) {
             return;
@@ -1897,9 +1943,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     let z = at.z - 1 + self.rand_int(3);
                     let candidate = BlockPos::new(x, y, z);
                     let state = self.state(candidate);
-                    if b.data(state)
-                        .implements(super::classes::Interface::WeatheringCopper)
-                    {
+                    if self.weathers(state, candidate) {
                         if let Some(previous) = self.copper_stepped(state, false) {
                             self.set_block_and_update(candidate, previous);
                         }
