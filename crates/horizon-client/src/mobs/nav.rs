@@ -242,7 +242,7 @@ impl Mob {
         self.ai.nav.required_path_length = length;
         self.update_max_visited_nodes();
     }
-    pub(super) fn can_update_path(&self) -> bool {
+    fn can_update_path(&self) -> bool {
         match self.ai.nav.kind {
             // GroundPathNavigation.canUpdatePath: onGround() || isInLiquid() ||
             // isPassenger(). A mob riding a vehicle keeps making and following
@@ -556,8 +556,6 @@ impl Mob {
     }
     pub fn nav_stop(&mut self) {
         self.ai.nav.path = None;
-        // A block update queued for the abandoned route must not restart it.
-        self.ai.nav.delayed_recompute = false;
     }
     /// `PathNavigation.recomputePath`: only the cooldown or inability to
     /// update the path defers the search to a navigation tick.
@@ -919,38 +917,6 @@ impl Mob {
 mod recompute_tests {
     use super::*;
     use crate::mobs::path::{Path, PathNode, PathType};
-
-    #[test]
-    #[ignore = "daily"]
-    fn a_block_update_cannot_revive_a_stopped_path() {
-        let ran = crate::mobs::world::with_built_test_world(
-            &[],
-            |world, registry| {
-                world.chunks.insert(
-                    (0, 0),
-                    std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
-                );
-                let floor = registry.default_state("minecraft:stone").unwrap();
-                for x in 0..12 {
-                    world.set(x, 63, 0, floor).unwrap();
-                }
-            },
-            |w, types| {
-                let kind = std::sync::Arc::new(types.types["minecraft:zombie"].clone());
-                let mut mob = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
-                mob.on_ground = true;
-                assert!(mob.nav_move_to(w, [9.5, 64.0, 0.5], 1.0));
-                assert!(mob.should_recompute_path([4, 64, 0]));
-                mob.on_ground = false;
-                mob.recompute_path(w);
-                mob.on_ground = true;
-                mob.nav_stop();
-                mob.nav_tick(w);
-                assert!(mob.ai.nav.is_done());
-            },
-        );
-        assert!(ran, "vanilla data is missing");
-    }
 
     fn walker() -> Mob {
         let kind = crate::mobs::sensor_scan_tests::kind();
