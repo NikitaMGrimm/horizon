@@ -515,6 +515,8 @@ pub struct Guest {
     pub changes: std::sync::Mutex<Vec<(Change, Option<Worn>)>>,
     /// The pings sent to it that its client has not answered (`player_pong` hears only those).
     pub pings: std::sync::Mutex<super::ping_ledger::PingLedger>,
+    /// A Login or Respawn went out since the anticheat's `packets` last looked: the client's player is new.
+    pub new_player: std::sync::atomic::AtomicBool,
     /// It accepted a move since the last entity range checks
     /// (ServerChunkCache.move), which then check all of its pairs again.
     pub moved: bool,
@@ -558,12 +560,22 @@ pub struct Guest {
     /// column cannot starve the columns behind it.
     pub far_retry_deferred: bool,
     /// PlayerChunkSender: batches sent but not yet acknowledged, how many
-    /// may be (1 until the client's first acknowledgement, then 10), the
+    /// may be (1 until the client's first acknowledgement, then up to 10), the
     /// rate the client asks for and the chunks the next batch may hold.
     pub unacknowledged: u32,
     pub max_unacknowledged: u32,
     pub chunks_per_tick: f32,
     pub batch_quota: f32,
+    /// Batches still unacknowledged from before the last view jump: their
+    /// acknowledgements grow neither the rate nor the window.
+    pub stale_batches: u32,
+    /// Whether at least one chunk batch has been sent to this guest since login.
+    pub first_batch_sent: bool,
+    /// Observed baseline unanswered-ping floor for this connection (distinguishes
+    /// naturally high RTT from queue buildup caused by chunk bursts).
+    pub chunk_baseline_pings: Option<u64>,
+    /// Hub tick when `chunk_baseline_pings` last relaxed upward.
+    pub chunk_baseline_tick: u64,
     /// A mod's boxes of its level in which the level's blocks don't stop it (arismoko/horizon#3717): its moves
     /// are checked through them, and its body takes them at each turn. Not saved.
     pub collision_exclusions: horizon_world::collision_exclusions::CollisionExclusions,
@@ -1149,6 +1161,7 @@ impl Guest {
             heard_use: None,
             changes: Default::default(),
             pings: Default::default(),
+            new_player: Default::default(),
             moved: false,
             tab_hidden: Default::default(),
             loaded: false,
@@ -1170,6 +1183,10 @@ impl Guest {
             max_unacknowledged: 1,
             chunks_per_tick: 9.0,
             batch_quota: 0.0,
+            stale_batches: 0,
+            first_batch_sent: false,
+            chunk_baseline_pings: None,
+            chunk_baseline_tick: 0,
             collision_exclusions: Default::default(),
             tracker: Tracker::default(),
             motion: None,
@@ -1325,6 +1342,8 @@ impl Guest {
             play::Clientbound::Respawn(_) | play::Clientbound::Login(_)
         ) {
             self.sender.level_changing();
+            self.new_player
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if let play::Clientbound::Ping(p) = packet {
             self.pings
@@ -1348,6 +1367,15 @@ impl Guest {
         crate::raw_payloads::negotiated(
             self.sender.payload_transport(),
             head_rotation_sync::CHANNEL,
+        )
+    }
+    /// Whether the guest's play epoch has `horizon:mod_particle_data` negotiated: it reads a
+    /// mod particle's four numbers (`ParticleData::ModData`). An older Horizon build never
+    /// offers it and is sent the name-only entry instead.
+    pub fn negotiated_mod_particle_data(&self) -> bool {
+        crate::raw_payloads::negotiated(
+            self.sender.payload_transport(),
+            horizon_protocol::mod_particle_data::CHANNEL,
         )
     }
     /// Whether the guest's play epoch has both `horizon:general_entity` and

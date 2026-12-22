@@ -855,7 +855,7 @@ struct WorldTables {
     reload_sources: Option<Arc<horizon_client::crafting::ResolvedSources>>,
     /// The values of the data map types native mods registered (`native_data_map_types`).
     data_maps: native_data_maps::DataMaps,
-    /// The entity type, biome, structure and damage type tags (`TagLoader.loadTagsForExistingRegistries`).
+    /// The entity type, biome, structure, damage type and villager type tags (`TagLoader.loadTagsForExistingRegistries`).
     pack_tags: HashMap<&'static str, HashMap<String, HashSet<String>>>,
     painting_variants: paintings::PaintingVariants,
     /// The mob variant registries with the packs' entries over the game's own
@@ -874,11 +874,13 @@ use condition_reload_state::PreparedWorldReload;
 
 impl WorldTables {
     /// The registries [`WorldTables::pack_tags`] holds.
-    const PACK_TAG_REGISTRIES: [&'static str; 4] = [
+    const PACK_TAG_REGISTRIES: [&'static str; 5] = [
         "entity_type",
         "worldgen/biome",
         "worldgen/structure",
         "damage_type",
+        // What a `minecraft:villager/variant` predicate's holder set names.
+        "villager_type",
     ];
 }
 
@@ -1204,6 +1206,7 @@ struct Game<'a> {
     world_biomes_base: Option<Arc<Biomes>>,
     streaming: Streaming,
     lod: Option<horizon_client::lod::Lod>,
+    lod_request: Option<integrated::LodRequest>,
     lod_source_attempted: bool,
     lod_cache_invalidated: bool,
     lod_cache_validated: bool,
@@ -1728,6 +1731,7 @@ struct Game<'a> {
     equipment_modifiers_applied: bool,
     experience: Experience,
     orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
+    orb_grid: item_entities::OrbGrid,
     xp_delay: u32,
     ordered: ordered_tick::OrderedTicks,
     level_up_sound: horizon_client::entities::LevelUpSound,
@@ -2063,7 +2067,7 @@ struct Game<'a> {
     trial_spawner_tick_positions: Vec<horizon_client::block_entities::Pos>,
     /// The `[[native.loop]]` slots' state, per published loop (`published_loops.rs`).
     loop_states: published_loops::LoopStates,
-    creative_screen: Creative,
+    creative_screen: resource_loader::GameCreative,
     creative_features: Arc<[String]>,
     /// `CreativeModeInventoryScreen.ignoreTextInput`: the chat key opened the
     /// search tab, so the letter it carries is not typed into the box.
@@ -2302,6 +2306,8 @@ struct Game<'a> {
     saved_for_exit: bool,
     /// A mod's read-only screen hook can queue the primary client's quit.
     client_quit: std::cell::Cell<ClientQuit>,
+    /// Where a mod's screen hook moves the pointer next (`set_pointer`), in GUI pixels.
+    pointer_request: std::cell::Cell<Option<(f32, f32)>>,
     pending_save: Option<saving::ClosingSave>,
     /// File paths dropped onto the window during the current event-loop pass,
     /// flushed once in `idle` (`about_to_wait`) to `screen_files_dropped`.
@@ -3811,13 +3817,37 @@ impl Game<'_> {
         // must not take the headless fixtures' tick-everywhere case below.
         let any_player = !players.is_empty();
         let sources = (!self.options.execution_role.is_client() || any_player).then(|| {
+            let mut forced = Vec::with_capacity(self.streaming.forced.len());
+            let mut compact = Vec::with_capacity(self.streaming.compact_forced.len());
+            for &c in &self.streaming.forced {
+                if let Some(&cf) = self.streaming.compact_forced.get(&c) {
+                    if cf.also_vanilla {
+                        forced.push(c);
+                    }
+                    if cf.compact_1x1 {
+                        compact.push(horizon_client::ticket_levels::CompactTicket {
+                            center: c,
+                            radius: 0,
+                        });
+                    }
+                    if cf.compact_3x3 {
+                        compact.push(horizon_client::ticket_levels::CompactTicket {
+                            center: c,
+                            radius: 1,
+                        });
+                    }
+                } else {
+                    forced.push(c);
+                }
+            }
             horizon_client::ticket_levels::Sources {
                 players: players
                     .into_iter()
                     .filter(|&(_, spectator)| game_mode::loads_chunks(rule, spectator))
                     .map(|(chunk, _)| chunk)
                     .collect(),
-                forced: self.streaming.forced.iter().copied().collect(),
+                forced,
+                compact,
                 // Filled from the `PORTAL` tickets by `update`.
                 portal: Vec::new(),
                 // EnderDragonFight.tick: while a player watches the fight, the arena holds a
@@ -3930,6 +3960,18 @@ impl Game<'_> {
         self.lan_record_events(&events);
         dispense_fixture::record_events(&events);
         for event in events {
+            // Only the client plays an event: the integrated server's `Game` raises the same ones and
+            // sends them on, so a mod would hear each twice in single player.
+            if let LevelEvent::LevelEvent { id, pos, data, .. } = &event
+                && self.options.execution_role.is_client()
+                && mod_api::__private::listened(mod_api::HookId::ClientLevelEvent)
+            {
+                self.native_client_level_event(mod_api::__private::ClientLevelEventCall {
+                    event: *id,
+                    pos: *pos,
+                    data: *data,
+                });
+            }
             // `ServerLevel.levelEvent` only sends the event: each client plays
             // its sound from `LevelEventHandler.levelEvent`, and every event
             // reached the guests above (`lan_record_events`). What the handler
@@ -5706,8 +5748,16 @@ impl Game<'_> {
                             view.as_ref(),
                             reach,
                         ))
+                    && self.block_entity_section_reached(reach, block)
             })
             .map(|(block, _)| block)
+    }
+    /// Sections the cave-culling graph cannot reach from the camera draw no terrain, so a
+    /// block entity in them is not seen either (unless it draws off screen or culling is off).
+    fn block_entity_section_reached(&self, reach: &[u8], block: &([i32; 3], u32)) -> bool {
+        block_entity_off_screen(reach, block.1)
+            || self.occlusion.bypasses(self.entity_culling_mode())
+            || !self.terrain_sections_occlude(entity_culling::block_entity_cull_bounds(block.0))
     }
     /// `LevelRenderer`: entities, then block entities and destruction overlays.
     fn entity_geometry(
@@ -6052,7 +6102,9 @@ impl Game<'_> {
                     );
                     renderer.render_with_gpu_cache_options(
                         &scene,
-                        visible.into_iter(),
+                        visible
+                            .into_iter()
+                            .filter(|block| self.block_entity_section_reached(&reach, block)),
                         candidates.into_iter(),
                         block_entity_cache,
                         r.block_entity_revision(),
@@ -6527,6 +6579,7 @@ impl Game<'_> {
             self.read_raids();
         }
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: false });
+        self.announce_loot_tables_all_loaded(false);
         self.resolve_enchantment_answers();
         self.resolve_enchant_particles();
         self.announce_data_maps_updated(mod_api::DataMapsUpdateCause::ServerReload);
@@ -6733,6 +6786,7 @@ impl Game<'_> {
             self.world_icon = None;
             return self.leave_server(None);
         }
+        self.close_udp_sockets();
         // The save screen has finished every write before releasing storage.
         self.ui.dispatcher = Default::default();
         self.server_loot.set(None);
@@ -6801,6 +6855,7 @@ impl Game<'_> {
         self.last_hurt_by_player.clear();
         self.dropped.clear();
         self.orbs.clear();
+        self.orb_grid.invalidate();
         self.creatures.projectiles.clear();
         self.falling.clear();
         self.transient_blocks.clear();
@@ -7766,24 +7821,6 @@ impl Game<'_> {
         log::info!("Horizon: graphics device recovered; rebuilding world meshes");
         Ok(())
     }
-    /// A translated message for the player the game acts for: `overlay` is
-    /// `sendOverlayMessage` (the action bar), else `sendSystemMessage` (chat).
-    /// A guest gets a packet, so its own client translates it.
-    fn tell_sleeper(&mut self, key: &str, fallback: &str, overlay: bool) {
-        if self.lan_acting.is_some() {
-            self.guest_packets
-                .push(horizon_protocol::packets::play::Clientbound::SystemChat(
-                    horizon_protocol::packets::play::SystemChat {
-                        content: horizon_protocol::text::translatable(key, &[]),
-                        overlay,
-                    },
-                ));
-        } else if overlay {
-            self.message = Some((self.translate_with_fallback(key, fallback), Instant::now()));
-        } else {
-            self.system_message(horizon_client::text::Text::translate(key, &[]));
-        }
-    }
     /// ServerPlayer.startSleepInBed: in reach, not obstructed, night or thunder,
     /// and (outside creative) no monsters within 8 blocks of the head; the bed
     /// becomes the respawn point either way.
@@ -8055,90 +8092,6 @@ impl Game<'_> {
                 self.previous_position = at;
                 self.snap_player_model_rotation();
             }
-        }
-    }
-    fn tick_sleep(&mut self) {
-        self.sleep_timer = tick_sleep_timer(self.sleep_timer, self.sleeping.is_some());
-        if let Some(head) = self.sleeping {
-            // LivingEntity.tick's checkBedExists: a sleeper whose bed is
-            // gone gets up.
-            let bed = self.world.block(head[0], head[1], head[2]);
-            let bed_gone = !self.res.facts().get(bed).name.ends_with("_bed");
-            // Vanilla has no Shift wake-up: the chat screen's capitals must
-            // not get the sleeper up.
-            let wake_immediately = bed_gone
-                || self
-                    .player
-                    .as_ref()
-                    .is_none_or(|p| p.health.dead_or_dying());
-            // `Player.tick` (server side): a bed still standing whose bed
-            // rule no longer lets the sleeper sleep stops the sleep without
-            // the immediate fade, ahead of the living-entity continuation
-            // check. A missing bed stays the immediate wake above.
-            let bed_rule_refuses = !bed_gone && !self.bed_can_sleep_now(head);
-            if wake_immediately
-                || bed_rule_refuses
-                || (self.screen != Screen::Chat && self.keys.held(Mapping::Sneak))
-            {
-                self.wake_up(wake_immediately, true);
-                return;
-            }
-            // setPosToBed: the bed's top (`getSleepHeight`) and 0.125 above
-            // it. A sleeper whose bed no longer gives a shape to lie on stays
-            // where it is: vanilla only ever places a sleeper when it starts.
-            let at = self.sleeping_position(head);
-            if let (Some(p), Some(at)) = (self.player.as_mut(), at) {
-                p.position = at;
-                p.velocity = Vec3::ZERO;
-                p.pitch = 0.0;
-            }
-            // LivingEntity.tick: a sleeper's xRot is 0.
-            self.pitch = 0.0;
-            self.snap_player_model_rotation();
-        }
-        // ServerLevel.tick: once enough of the players have slept 100 ticks,
-        // skip to morning if `advance_time` is on, wake everyone, and
-        // resetWeatherCycle if `advance_weather` is on and it is raining.
-        if self.enough_slept() {
-            if self
-                .ui
-                .rules
-                .bool_at(horizon_client::gamerules::vanilla::ADVANCE_TIME)
-            {
-                // SleepFinishedTimeEvent on the level's own clock (game/world/wake_time.rs): None
-                // when a mod canceled, so `native_time_skip` is not asked, or no time fits.
-                if let Some((clock, t, target)) = self.sleep_finished_move() {
-                    let mut cancel = false;
-                    self.native_time_skip(self.dim.id(), t, target, "sleep", &mut cancel);
-                    if !cancel {
-                        self.set_command_clock_time(&clock, target);
-                    }
-                }
-            }
-            // Level.isRaining: the rain level is above 0.2.
-            if self
-                .ui
-                .rules
-                .bool_at(horizon_client::gamerules::vanilla::ADVANCE_WEATHER)
-                && self.weather_levels(1.0).0 > 0.2
-            {
-                self.world.weather.raining = false;
-                self.world.weather.thundering = false;
-                self.world.weather.rain_time = 0;
-                self.world.weather.thunder_time = 0;
-            }
-            if self.sleeping.is_some() {
-                self.wake_up(false, false);
-            }
-            self.wake_guests();
-            // The resident regions wake their players on their next tick.
-            if let Some(h) = self.lan.as_mut() {
-                let dim = self.dim.id();
-                h.hub.request_wake(dim);
-                h.hub.set_away_sleep(dim, (0, 0, 0));
-            }
-            // SleepStatus.removeAllSleepers: waking everyone is not announced.
-            self.sleep_seen.1 = 0;
         }
     }
     /// Copy the live player and world state into the `Level` that gets saved.
@@ -10049,8 +10002,11 @@ impl Game<'_> {
         if !self.pad_synthetic_input() && window_handler::should_reassert_pointer_capture(&event) {
             self.reassert_pointer_capture();
         }
-        // The real mouse takes the pointer back from the keyboard's focus.
-        self.key_focus_mouse(event_loop, &event);
+        // The real mouse takes the pointer back from the keyboard's focus. A pointer event that
+        // moved nothing isn't the mouse, and goes no further.
+        if self.key_focus_mouse(event_loop, &event) {
+            return;
+        }
         // The screen's narration hears of the input before the screen takes
         // it; the pointer events the keyboard's focus sends aren't the mouse.
         if !self.key_focus_quiet() {
@@ -11732,14 +11688,18 @@ impl<'a> Game<'a> {
             horizon_client::save::LevelShape::OVERWORLD,
         ));
         let prepared = prepared.map(Ok).unwrap_or_else(|| {
-            GameCpuResources::load_for_side(
+            GameCpuResources::load_for_game(
                 &horizon_assets::resource_source::ResourceRoot::new(
                     root.clone(),
                     packs::cache_dir(),
                     pack.source.clone(),
                 ),
                 None,
-                options.execution_role.is_logical_server(),
+                if options.execution_role.is_logical_server() {
+                    resource_loader::CatalogLoad::DeferredServer
+                } else {
+                    resource_loader::CatalogLoad::Client
+                },
             )
         })?;
         let world = Game::world_for_mods(res.facts().air, 0);
@@ -11805,6 +11765,7 @@ impl<'a> Game<'a> {
             world,
             streaming,
             lod: None,
+            lod_request: None,
             lod_source_attempted: false,
             lod_cache_invalidated: false,
             lod_cache_validated: false,
@@ -11941,7 +11902,8 @@ impl<'a> Game<'a> {
             text_patches: Default::default(),
             prepared_model_draws: Default::default(),
             particle_quads: Default::default(),
-            world_geometry: Some(Default::default()),
+            // Only a client draws a view. Region games never submit world geometry.
+            world_geometry: (!role.is_logical_server()).then(Default::default),
             debug_renderers: Vec::new(),
             debug_renderers_version: None,
             debug_hitboxes: Vec::new(),
@@ -12068,6 +12030,7 @@ impl<'a> Game<'a> {
             equipment_modifiers_applied: false,
             experience: Experience::default(),
             orbs: Default::default(),
+            orb_grid: Default::default(),
             xp_delay: 0,
             ordered: Default::default(),
             level_up_sound: Default::default(),
@@ -12374,6 +12337,7 @@ impl<'a> Game<'a> {
             text_selection: Default::default(),
             saved_for_exit: false,
             client_quit: std::cell::Cell::new(ClientQuit::Running),
+            pointer_request: std::cell::Cell::new(None),
             pending_save: None,
             pending_dropped_files: Vec::new(),
             server_tick_deadline: None,
@@ -12643,7 +12607,9 @@ pub(crate) fn run_with(
         .mods
         .select(&std::env::current_dir()?, &early_settings.mods.enabled);
     let mod_phase = mod_api::__private::PhaseOwner::new(mod_api::__private::ModPhase::Packages);
+    horizon_client::spans::startup::tick("mods.packages");
     api_values::install_packages(options.mods.native.packages(), &options.mods.selected)?;
+    horizon_client::spans::startup::tick("mods.registration_data");
     mods::install_registration_data(&vanilla_root)?;
     {
         use mod_api::__private::game::RegistrationContextNew;
@@ -12653,6 +12619,7 @@ pub(crate) fn run_with(
     }
     horizon_engine_slots::seal().expect("engine registration seals once at startup");
     mod_phase.advance(mod_api::__private::ModPhase::Registration)?;
+    horizon_client::spans::startup::tick("mods.parts");
     crate::game::part_admission::admit_parts(mod_api::__private::mods())?;
     // The structure types those mods registered, handed to the engine before
     // any world opens, as its StructureRegistry reads them.
@@ -12679,6 +12646,7 @@ pub(crate) fn run_with(
     native_density_function::install();
     native_feature_types::install();
     native_holder_set_kinds::install();
+    horizon_client::spans::startup::tick("mods.components");
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);
     mods::register_layer_definitions(options.execution_role, &vanilla_root);
@@ -12687,11 +12655,13 @@ pub(crate) fn run_with(
     mods::register_map_decoration_types();
     mods::register_range_select_item_model_properties(options.execution_role);
     mods::register_select_item_model_properties(options.execution_role);
+    horizon_client::spans::startup::tick("mods.resource_sources");
     mods::register_resource_sources(options.execution_role);
     mods::register_enchantment_damage_effects();
     mods::register_client_presentations(options.execution_role);
     mods::register_meshing(options.execution_role);
     mods::register_particles(options.execution_role);
+    horizon_client::spans::startup::tick("mods.freeze");
     mods::freeze_declarations()?;
     mod_phase.advance(mod_api::__private::ModPhase::Setup)?;
     if let Some(convert) = options.convert.as_ref() {

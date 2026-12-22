@@ -1193,6 +1193,11 @@ pub struct Streaming {
     /// those a mod holds a ticket for. Changed only through `set_forced_area`,
     /// `clear_forced`, `set_mod_forced` and `load_forced`, through `settle`.
     pub forced: HashSet<(i32, i32)>,
+    /// Subset of `forced` held by at least one compact-footprint mod ticket
+    /// (`TicketFootprint::Compact1x1` or `Compact3x3`), recording whether a
+    /// vanilla `/forceload` or vanilla mod ticket also holds the chunk.
+    /// Kept in `forced` too so `FORCED_FULL_RING = 2` keeps the border resident.
+    pub compact_forced: FxHashMap<(i32, i32), crate::mod_chunk_tickets::CompactForced>,
     /// The `/forceload`ed chunks, the ones saved in `chunk_tickets.dat`.
     commanded: HashSet<(i32, i32)>,
     mod_tickets: ModTickets,
@@ -1607,7 +1612,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         {
             return true;
         }
-        let started = job_stats::enabled().then(|| {
+        let started = (job_stats::enabled() || matches!(job.job, Job::Mesh(..))).then(|| {
             let kind = match &job.job {
                 Job::Generate(..) => 1,
                 Job::Decorate(..) => 2,
@@ -1930,6 +1935,7 @@ impl Streaming {
             center: (0, 0),
             radius: 8,
             forced: HashSet::new(),
+            compact_forced: FxHashMap::default(),
             commanded: HashSet::new(),
             mod_tickets: ModTickets::default(),
             unknown_tickets: UnknownTickets::default(),
@@ -3034,9 +3040,9 @@ impl Streaming {
                 let ranges = self.ranges();
                 for (&(x, z), proto) in &self.protos {
                     if proto.is_none()
+                        || !ranges.in_range(x, z, 1)
                         || world.chunks.contains_key(&(x, z))
                         || self.finishing.contains(&(x, z))
-                        || !ranges.in_range(x, z, 1)
                         || !self.owns(x, z)
                     {
                         continue;
@@ -3408,10 +3414,15 @@ impl Streaming {
                 .unwrap()
                 .tables
                 .has_section_geometry();
+            // `self.meshing.len()` is the in-flight job proxy for admission: a
+            // resubmitted section replaces its pending job but keeps one
+            // `meshing` entry, so this is a section count, not a job count.
             let (submitted, resolved) = submit_mesh_candidates(
                 world,
                 &mut candidates,
                 room,
+                self.workers,
+                self.meshing.len(),
                 &settings,
                 &mut self.meshed,
                 &mut self.meshing,
@@ -4157,6 +4168,7 @@ impl Streaming {
         self.mod_tickets = ModTickets::from_saved(tickets);
         self.commanded = commanded;
         self.forced.clear();
+        self.compact_forced.clear();
         let held: Vec<_> = self.commanded.iter().copied().collect();
         for chunk in held {
             self.settle(chunk);
@@ -4179,10 +4191,15 @@ impl Streaming {
     /// Hold or release a mod's ticket: true when the ticket set changed. A
     /// chunk stays forced while `/forceload` or any ticket holds it; one
     /// newly forced is ranked for decoration as `/forceload add` does.
-    pub fn set_mod_forced(&mut self, ticket: ModTicket, forced: bool) -> bool {
+    pub fn set_mod_forced(
+        &mut self,
+        ticket: ModTicket,
+        footprint: crate::mod_chunk_tickets::TicketFootprint,
+        forced: bool,
+    ) -> bool {
         let chunk = ticket.chunk;
         let changed = if forced {
-            self.mod_tickets.insert(ticket)
+            self.mod_tickets.insert_with_footprint(ticket, footprint)
         } else {
             self.mod_tickets.remove(&ticket)
         };
@@ -4196,11 +4213,13 @@ impl Streaming {
     pub fn set_transient_forced(
         &mut self,
         ticket: crate::mod_chunk_tickets::TransientTicket,
+        footprint: crate::mod_chunk_tickets::TicketFootprint,
         forced: bool,
     ) -> bool {
         let chunk = ticket.chunk;
         let changed = if forced {
-            self.mod_tickets.insert_transient(ticket)
+            self.mod_tickets
+                .insert_transient_with_footprint(ticket, footprint)
         } else {
             self.mod_tickets.remove_transient(&ticket)
         };
@@ -4209,10 +4228,17 @@ impl Streaming {
         }
         changed
     }
-    /// Bring `forced` in line with who holds `chunk`: true when it just
-    /// became forced. The one writer of `forced`.
+    /// Bring `forced` and `compact_forced` in line with who holds `chunk`: true
+    /// when it just became forced. The one writer of both sets.
     fn settle(&mut self, chunk: (i32, i32)) -> bool {
-        if self.commanded.contains(&chunk) || self.mod_tickets.holds(chunk) {
+        let commanded = self.commanded.contains(&chunk);
+        if let Some(mut compact) = self.mod_tickets.compact_at(chunk) {
+            compact.also_vanilla |= commanded;
+            self.compact_forced.insert(chunk, compact);
+        } else {
+            self.compact_forced.remove(&chunk);
+        }
+        if commanded || self.mod_tickets.holds(chunk) {
             self.forced.insert(chunk)
         } else {
             self.forced.remove(&chunk);
@@ -4976,6 +5002,22 @@ const INLINE_RELIGHT_MAX: usize = 4096;
 /// a job finishes, 5 ms apart at most); a window updates once a frame.
 const UPDATE_PERIOD: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// Whether a mesh job may be admitted for the current in-flight work: cold
+/// (no mesh timing estimate yet) and an empty workload (no job in flight yet,
+/// so an oversized first job always runs) admit, otherwise the in-flight jobs
+/// plus this candidate may take at most half a 20 Hz tick per worker (25 ms
+/// each) before more is queued.
+fn mesh_admission_fits(in_flight: usize, estimate: Option<u64>, workers: usize) -> bool {
+    let Some(estimate) = estimate else {
+        return true;
+    };
+    if in_flight == 0 {
+        return true;
+    }
+    ((in_flight as u128) + 1).saturating_mul(estimate as u128)
+        <= (workers as u128).saturating_mul(25_000_000)
+}
+
 /// The most update periods' worth of jobs one update keeps in flight
 /// (`in_flight_scale`). Ticks up to 400 ms (2.5 a second; the spread bench of
 /// #11755 warmed up at 195 ms) keep their workers fed, and the update after a
@@ -5187,6 +5229,8 @@ fn submit_mesh_candidates(
     world: &mut World,
     candidates: &mut Vec<(i64, i32, i32, SectionMask)>,
     room: usize,
+    workers: usize,
+    in_flight_jobs: usize,
     settings: &MeshSettings,
     meshed: &mut FxHashSet<(i32, i32)>,
     meshing: &mut FxHashMap<(i32, i32, i32), u64>,
@@ -5210,6 +5254,7 @@ fn submit_mesh_candidates(
     let mut remaining = room;
     let mut submitted = 0usize;
     let mut resolved = 0usize;
+    let mut in_flight = in_flight_jobs;
     let mut order_buf = [0i32; SectionMask::CAPACITY];
     for &(dist, x, z, sections) in &*candidates {
         if remaining == 0 {
@@ -5237,17 +5282,21 @@ fn submit_mesh_candidates(
                 })
         };
         let job_count = order_buf[..count].iter().filter(|&&sy| !is_air(sy)).count();
-        let first = if job_count <= remaining {
-            meshed.insert((x, z))
-        } else {
-            !meshed.contains(&(x, z))
-        };
+        let all_fit = job_count <= remaining;
+        let first = !meshed.contains(&(x, z));
         let bias = if first { 2 } else { 0 };
         let priority = dist * 4 + bias;
         let mut leftover = SectionMask::EMPTY;
+        let mut gated = false;
         for &sy in &order_buf[..count] {
+            if gated {
+                leftover.insert(sy as usize);
+                continue;
+            }
             if is_air(sy) {
-                meshing.remove(&(x, sy, z));
+                if meshing.remove(&(x, sy, z)).is_some() {
+                    in_flight = in_flight.saturating_sub(1);
+                }
                 *sequence += 1;
                 compile_started.insert((x, sy, z), *sequence);
                 uploads.push(((x, sy, z), SectionMesh::default()));
@@ -5255,6 +5304,11 @@ fn submit_mesh_candidates(
                 continue;
             }
             if remaining == 0 {
+                leftover.insert(sy as usize);
+                continue;
+            }
+            if !mesh_admission_fits(in_flight + submitted, job_stats::ewma_nanos(5), workers) {
+                gated = true;
                 leftover.insert(sy as usize);
                 continue;
             }
@@ -5279,8 +5333,14 @@ fn submit_mesh_candidates(
             submitted += 1;
             remaining -= 1;
         }
+        if all_fit && !gated {
+            meshed.insert((x, z));
+        }
         if !leftover.is_empty() {
             world.dirty_sections.insert_column_mask((x, z), leftover);
+        }
+        if gated {
+            break;
         }
     }
     (submitted, resolved)
@@ -6676,6 +6736,8 @@ mod tests {
             &mut world,
             &mut candidates,
             3,
+            7,
+            0,
             &settings,
             &mut meshed,
             &mut meshing,
@@ -6715,6 +6777,8 @@ mod tests {
             &mut world,
             &mut candidates,
             22,
+            7,
+            0,
             &settings,
             &mut meshed,
             &mut meshing,
@@ -6746,6 +6810,8 @@ mod tests {
             &mut world,
             &mut candidates,
             10,
+            7,
+            0,
             &settings,
             &mut meshed,
             &mut meshing,
@@ -6843,6 +6909,8 @@ mod tests {
             &mut world,
             &mut candidates,
             10,
+            7,
+            0,
             &settings,
             &mut meshed,
             &mut meshing,
@@ -6896,6 +6964,8 @@ mod tests {
             &mut world,
             &mut candidates,
             10,
+            7,
+            0,
             &settings,
             &mut meshed,
             &mut meshing,
@@ -6951,6 +7021,8 @@ mod tests {
             &mut world,
             &mut candidates,
             10,
+            7,
+            0,
             &settings,
             &mut meshed,
             &mut meshing,
@@ -7010,6 +7082,8 @@ mod tests {
             &mut world,
             &mut candidates,
             10,
+            7,
+            0,
             &settings,
             &mut meshed,
             &mut meshing,
@@ -7154,6 +7228,86 @@ mod tests {
         for gap in [ms(2_000), std::time::Duration::from_secs(3_600)] {
             assert_eq!(in_flight_scale(gap, UPDATE_PERIOD), 8, "{gap:?}");
         }
+    }
+
+    #[test]
+    fn mesh_admission_gate_cold_empty_heavy_light() {
+        let ms = |n: u64| Some(n * 1_000_000);
+        assert!(mesh_admission_fits(100, None, 7), "cold admits");
+        assert!(mesh_admission_fits(0, ms(500), 7), "empty pool admits");
+        assert!(mesh_admission_fits(4, ms(30), 7), "5*30ms fits 7*25ms");
+        assert!(!mesh_admission_fits(5, ms(30), 7), "6*30ms exceeds 7*25ms");
+        assert!(mesh_admission_fits(100, ms(1), 7), "101*1ms fits 175ms");
+        assert!(
+            !mesh_admission_fits(1, ms(200), 7),
+            "1 in flight plus a heavy candidate exceeds"
+        );
+        assert!(mesh_admission_fits(0, ms(200), 7), "empty pool admits");
+    }
+
+    #[test]
+    fn mesh_admission_simulation_keeps_workers_busy_for_fewer_ticks() {
+        const WORKERS: usize = 7;
+        const JOBS: usize = 28;
+        const JOB_MS: u64 = 30;
+        let estimate = Some(JOB_MS * 1_000_000);
+        let simulate = |gated: bool| -> (usize, u64) {
+            let mut remaining = JOBS;
+            let mut queued = 0usize;
+            let mut slots = [0u64; WORKERS];
+            let mut busy_ticks = 0usize;
+            let mut first_start = u64::MAX;
+            for tick in 0..=JOBS as u64 {
+                if gated {
+                    while remaining > 0
+                        && mesh_admission_fits(
+                            queued + slots.iter().filter(|&&s| s > 0).count(),
+                            estimate,
+                            WORKERS,
+                        )
+                    {
+                        queued += 1;
+                        remaining -= 1;
+                    }
+                } else {
+                    queued += remaining;
+                    remaining = 0;
+                }
+                if queued + slots.iter().filter(|&&s| s > 0).count() > 0 {
+                    first_start = first_start.min(tick);
+                }
+                for _ in 0..50 {
+                    for slot in &mut slots {
+                        if *slot > 0 {
+                            *slot -= 1;
+                            if *slot == 0 && queued > 0 {
+                                queued -= 1;
+                                *slot = JOB_MS;
+                            }
+                        } else if queued > 0 {
+                            queued -= 1;
+                            *slot = JOB_MS;
+                        }
+                    }
+                }
+                if slots.iter().all(|&s| s > 0) {
+                    busy_ticks += 1;
+                }
+                if remaining == 0 && queued == 0 && slots.iter().all(|&s| s == 0) {
+                    break;
+                }
+            }
+            (busy_ticks, first_start)
+        };
+        let (gated_busy_ticks, gated_first_start) = simulate(true);
+        let (ungated_busy_ticks, ungated_first_start) = simulate(false);
+        assert!(
+            gated_busy_ticks < ungated_busy_ticks,
+            "gated {gated_busy_ticks} ticks vs count-only {ungated_busy_ticks}"
+        );
+        assert_eq!(gated_first_start, 0);
+        assert_eq!(ungated_first_start, 0);
+        assert!(gated_first_start <= ungated_first_start);
     }
 
     #[test]

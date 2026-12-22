@@ -396,10 +396,8 @@ mod inside_walk_tests {
                     effects_from_blocks(&mut mob, w, &mut level.level(), &mut events);
                 });
                 let contacts = CONTACTS.lock().unwrap().clone();
-                let x_first: Vec<_> = contacts.iter().filter(|p| p[2] == 1).collect();
-                let z_last: Vec<_> = contacts.iter().filter(|p| p[2] == 2).collect();
                 assert_eq!(
-                    x_first.len(),
+                    contacts.iter().filter(|p| p[2] == 1).count(),
                     2,
                     "the x cells of the move come first: {contacts:?}"
                 );
@@ -408,7 +406,6 @@ mod inside_walk_tests {
                         > contacts.iter().rposition(|p| p[2] == 1),
                     "the z cell the box enters comes after the x cells: {contacts:?}"
                 );
-                let _ = z_last;
             },
         );
         assert!(ran, "the vanilla test resources must be available");
@@ -1401,7 +1398,7 @@ fn ai_and_finish_tick(
         drop_tiny_motion(m);
         let ridden = m.alive() && !m.ai.ai_paused && super::equine::controlled(m);
         if ridden {
-            super::equine::ridden_step(m, w.loop_context);
+            super::equine::ridden_step(m, w.loop_context, Some(w));
         }
         // A mod asked this mob's navigation and move control to run on (`BehaviourFlags::
         // navigation_ticks`): what `serverAiStep` does after the decisions, then the jump and
@@ -3695,7 +3692,7 @@ pub(super) fn server_ai_step(
     }
     // A saddled mount follows its rider instead of its goals.
     if super::equine::controlled(m) {
-        super::equine::ridden_step(m, w.loop_context);
+        super::equine::ridden_step(m, w.loop_context, Some(w));
         return;
     }
     // React to hits and dead targets before the selectors can replace them,
@@ -7684,30 +7681,35 @@ mod in_wall_tests {
 }
 
 #[cfg(test)]
+fn build_with(
+    block: &'static str,
+) -> impl FnOnce(&mut crate::world::World, &horizon_world::registry::BlockRegistry) {
+    use std::sync::Arc;
+
+    move |world, registry| {
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let state = registry.default_state(block).unwrap();
+        for cx in -1..1 {
+            for cz in -1..1 {
+                world
+                    .chunks
+                    .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+            }
+        }
+        for x in -4..4 {
+            for z in -4..4 {
+                world.set(x, 63, z, stone).unwrap();
+            }
+        }
+        world.set(0, 64, 0, state).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod burn_and_rose_tests {
     use super::*;
     use horizon_world::registry::BlockRegistry;
     use std::sync::Arc;
-
-    fn build_with(block: &'static str) -> impl FnOnce(&mut crate::world::World, &BlockRegistry) {
-        move |world, registry| {
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            let state = registry.default_state(block).unwrap();
-            for cx in -1..1 {
-                for cz in -1..1 {
-                    world
-                        .chunks
-                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
-                }
-            }
-            for x in -4..4 {
-                for z in -4..4 {
-                    world.set(x, 63, z, stone).unwrap();
-                }
-            }
-            world.set(0, 64, 0, state).unwrap();
-        }
-    }
 
     fn golem(types: &crate::mobs::MobTypes) -> Mob {
         let kind = Arc::new(types.types["minecraft:iron_golem"].clone());
@@ -8206,28 +8208,7 @@ mod burn_and_rose_tests {
 mod wither_block_slowdown_tests {
     use super::*;
     use crate::mobs::world::with_built_test_world;
-    use horizon_world::registry::BlockRegistry;
     use std::sync::Arc;
-
-    fn build_with(block: &'static str) -> impl FnOnce(&mut crate::world::World, &BlockRegistry) {
-        move |world, registry| {
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            let state = registry.default_state(block).unwrap();
-            for cx in -1..1 {
-                for cz in -1..1 {
-                    world
-                        .chunks
-                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
-                }
-            }
-            for x in -4..4 {
-                for z in -4..4 {
-                    world.set(x, 63, z, stone).unwrap();
-                }
-            }
-            world.set(0, 64, 0, state).unwrap();
-        }
-    }
 
     fn mob(types: &crate::mobs::MobTypes, id: &str) -> Mob {
         let kind = Arc::new(types.types[id].clone());

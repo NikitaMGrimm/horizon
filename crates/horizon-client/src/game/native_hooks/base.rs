@@ -2860,7 +2860,7 @@ impl Game<'_> {
     ) {
         self.fire_anvil_craft_post(player, name, pos, craft);
     }
-    /// A smithing result was prepared for a server player at `pos`. Change it before it is sent.
+    /// Supply a result when no smithing recipe matched. To change or clear an existing result, use `prepare_smithing_result`.
     pub(in crate::game) fn native_prepare_smithing(
         &mut self,
         player: u128,
@@ -2870,7 +2870,7 @@ impl Game<'_> {
     ) {
         self.fire_prepare_smithing(player, name, pos, result);
     }
-    /// A crafting-grid result was prepared for a server player; `pos` is the crafting table, or None for the inventory grid. Change `result` before it is sent.
+    /// Supply a result when no crafting recipe matched. To change or clear an existing result, use `prepare_item_craft_result`.
     pub(in crate::game) fn native_prepare_item_craft(
         &mut self,
         player: u128,
@@ -5134,8 +5134,18 @@ impl Game<'_> {
     pub(in crate::game) fn screen_title(&self) -> Option<String> {
         self.remote_menu_title().map(|t| t.plain())
     }
-    /// Where the mouse is, in GUI pixels.
+    /// Where the mouse is, in GUI pixels: where a mod moves it (`set_pointer`) from the call on.
     pub(in crate::game) fn cursor(&self) -> [f32; 2] {
+        let (x, y) = self
+            .pointer_request
+            .get()
+            .unwrap_or_else(|| self.cursor.input());
+        [x, y]
+    }
+    /// Where the screens hear the mouse, in GUI pixels (`MouseHandler.xpos`, `ypos`): a mod's
+    /// `set_pointer` moves it when the move is made, as the cursor callback moves vanilla's, so a
+    /// press and the slot it lands on agree.
+    pub(in crate::game) fn screen_mouse(&self) -> [f32; 2] {
         self.cursor.input().into()
     }
     /// A line of text at `(x, y)` in GUI pixels, in `argb` as vanilla's `GuiGraphics` takes it

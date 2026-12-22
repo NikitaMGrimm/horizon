@@ -30,16 +30,21 @@ impl Hub {
 
     /// ServerboundPongPacket: the client has handled every packet of the server tick `id` (the ping
     /// [`Hub::anticheat_ping`] sent at its end).
-    pub(super) fn anticheat_pong(&mut self, i: usize, id: i32) {
+    /// True when the pong answers one of the record's pings (not a mod's).
+    pub(super) fn anticheat_pong(&mut self, i: usize, id: i32) -> bool {
         let ticks = self.ticks;
+        let mut heard = false;
         if self.recording() {
             self.guests.update(i, |g| {
                 // Ids are server ticks, cut to 32 bits.
-                g.record
-                    .get_or_insert_default()
-                    .pong(u64::from(id as u32), ticks);
+                // A region transfer carries the record and any outstanding pings.
+                // Its source may have run ahead of this region's deadline clock.
+                let record = g.record.get_or_insert_default();
+                let sent = record.last_pinged().unwrap_or(ticks);
+                heard = record.pong(u64::from(id as u32), sent);
             });
         }
+        heard
     }
 
     /// The end of a server tick, after everything it sent: a ping whose id is the tick to each
@@ -50,8 +55,19 @@ impl Hub {
             return;
         }
         // What the tick sent the players that changes their movement went out before this ping.
+        // A shared hub visits each dimension in a server tick. Only the player's
+        // own dimension sends the ping. The server and region tick loops own the clock.
         let ticks = self.ticks;
+        let dimension = &self.config.dimension;
+        let ping = horizon_protocol::packets::play::Clientbound::Ping(
+            horizon_protocol::packets::configuration::Ping {
+                id: ticks as u32 as i32,
+            },
+        );
         self.guests.update_all(|g| {
+            if g.dimension != dimension.as_str() {
+                return;
+            }
             let changes = g
                 .changes
                 .get_mut()
@@ -75,17 +91,16 @@ impl Hub {
                     record.start(Worn::Effects(body.status.clone()));
                 }
                 if placed {
+                    // A player can change dimension between the two passes.
+                    if record.last_pinged().is_some_and(|last| last >= ticks) {
+                        return;
+                    }
                     record.pinged(ticks);
                 }
             }
+            if placed {
+                g.send(&ping);
+            }
         });
-        let ping = horizon_protocol::packets::play::Clientbound::Ping(
-            horizon_protocol::packets::configuration::Ping {
-                id: self.ticks as u32 as i32,
-            },
-        );
-        for g in self.guests.iter().filter(|g| g.placed) {
-            g.send(&ping);
-        }
     }
 }
