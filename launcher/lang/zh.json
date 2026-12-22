@@ -1407,6 +1407,7 @@
   "{title} wasn't updated: {error}": "{title} 未更新：{error}",
   "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.": "{title} 目前不会改变 Horizon 中的任何内容：Horizon 还不会读取它的 {files}。",
   "{title} {version} waits for you: code mods update only when you choose to update them.": "{title} {version} 正在等待您：代码模组仅在您选择更新时才会更新。",
+  "{title} {version} waits for you: it also needs {mods}. Update it on the Mods page when you're ready.": "{title} {version} 正在等待你处理：它还需要 {mods}。准备好后请在“模组”页面更新它。",
   "{title} {version} waits for you: it no longer has {ids}, which your worlds may use. Update it on the Mods page when you're ready.": "{title} {version} 正在等待你处理：它不再包含 {ids}，而你的世界可能会用到这些。准备好后请在“模组”页面更新它。",
   "{tps} TPS": "{tps} TPS",
   "{url} must use HTTPS": "{url} 必须使用 HTTPS",

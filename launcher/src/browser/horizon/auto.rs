@@ -7,7 +7,8 @@
 //!   whole, when the player asks;
 //! - code mods, which update only when the player asks;
 //! - a data pack: it lives in a world, not in the browser's list;
-//! - a version for another Minecraft than the one installed, and anything older than what is installed.
+//! - a version for another Minecraft than the one installed, and anything older than what is installed;
+//! - a version that needs another mod installed or turned on: the notice says which.
 //!
 //! Play doesn't wait for updates: a folder with no registry project installed fetches nothing, one
 //! updated in the last ten minutes isn't updated again, and the start's run in progress is stopped
@@ -19,7 +20,7 @@
 //! worlds): the notice says which. The file an update replaces is kept in
 //! `mod-browser/replaced/` until the next start: an update cut short (a crash between moving the
 //! file and saving the list) is rolled back from it then.
-use super::{install_version_guarded, Files, Index, Loaded};
+use super::{install_version_guarded, Files, Index, InstallPlanner, Loaded};
 use crate::browser::{installed, Kind, SourceId};
 use crate::i18n::trf;
 use horizon_platform::mod_package::index;
@@ -542,6 +543,21 @@ fn update(
     };
     if current.version != entry.version {
         return Ok(None);
+    }
+    // Only this mod is updated: what the new version needs besides is the player's to install.
+    let mut planner = InstallPlanner::new(index, home, &list);
+    planner.add(p, v, false, 0)?;
+    let needed = planner.steps.iter().filter(|s| s.dependency);
+    let needed: Vec<_> = needed.map(|s| s.project.name.as_str()).collect();
+    if !needed.is_empty() {
+        return Ok(Some(trf(
+            "{title} {version} waits for you: it also needs {mods}. Update it on the Mods page when you're ready.",
+            &[
+                ("title", &p.name),
+                ("version", &v.version),
+                ("mods", &needed.join(", ")),
+            ],
+        )));
     }
     let old: Option<PathBuf> = entry.path(home).filter(|p| p.is_file());
     let held = RefCell::new(None);

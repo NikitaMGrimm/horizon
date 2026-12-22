@@ -704,6 +704,37 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn an_update_that_needs_another_mod_waits_for_the_player() {
+    let dir = scratch("auto-new-dependency");
+    let v1 = ruby(&dir, "1.0.0", &["a"], &[]);
+    let v2 = dir.join("ruby-1.1.0.hmod");
+    let manifest = format!("{MANIFEST}version = \"1.1.0\"\n[dependencies]\ncore = \"^1\"\n");
+    let block = [("data/ruby/horizon/block/a.json", BLOCK)];
+    let bytes = horizon_platform::mod_package::Package::write_files(&manifest, &block).unwrap();
+    fs::write(&v2, bytes).unwrap();
+    let home = with_ruby(&dir, &v1);
+
+    let mut index = index_of(&[("1.1.0", GAME, &v2), ("1.0.0", GAME, &v1)]);
+    let mut core = index.project("ruby").unwrap().clone();
+    core.id = "core".into();
+    core.name = "Core".into();
+    core.versions.truncate(1);
+    core.versions[0].version = "1.0.0".into();
+    index.projects.push(core);
+    let ruby = index.projects.iter_mut().find(|p| p.id == "ruby").unwrap();
+    ruby.versions[0].dependencies = vec![index::Requirement {
+        id: "core".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
+    assert_eq!(installed_ruby(&home).0, "1.0.0", "{report:?}");
+    assert!(report.held[0].contains("also needs Core"), "{report:?}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Ruby 1.0.0 installed in a new game folder in `dir`, from its file `v1`.
 fn with_ruby(dir: &Path, v1: &Path) -> PathBuf {
     let home = dir.join("home");

@@ -1942,6 +1942,7 @@
   "{title} wasn't updated: {error}": "{title} wasn't updated: {error}",
   "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.": "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.",
   "{title} {version} waits for you: code mods update only when you choose to update them.": "{title} {version} waits for you: code mods update only when you choose to update them.",
+  "{title} {version} waits for you: it also needs {mods}. Update it on the Mods page when you're ready.": "{title} {version} waits for you: it also needs {mods}. Update it on the Mods page when you're ready.",
   "{title} {version} waits for you: it no longer has {ids}, which your worlds may use. Update it on the Mods page when you're ready.": "{title} {version} waits for you: it no longer has {ids}, which your worlds may use. Update it on the Mods page when you're ready.",
   "{tps} TPS": "{tps} TPS",
   "{url} must use HTTPS": "{url} must use HTTPS",
