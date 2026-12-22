@@ -785,6 +785,28 @@ fn an_update_another_installed_mod_cant_use_waits_for_the_player() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The game goes by a mod's manifest id, so a file put in by hand can have any name.
+#[test]
+fn an_update_waits_for_an_installed_mod_whatever_its_file_is_called() {
+    let dir = scratch("auto-dependent-file");
+    let ruby1 = ruby(&dir, "1.0.0", &["a"], &[]);
+    let ruby2 = ruby(&dir, "2.0.0", &["a"], &[]);
+    let home = with_ruby(&dir, &ruby1);
+    let manifest = "id = \"app\"\nname = \"App\"\napi = \"0.2\"\nside = \"both\"\n\
+                    capabilities = [\"registries\"]\nversion = \"1.0.0\"\n\
+                    [dependencies]\nruby = \"^1\"\n";
+    let block = [("data/app/horizon/block/a.json", BLOCK)];
+    let bytes = horizon_platform::mod_package::Package::write_files(manifest, &block).unwrap();
+    fs::write(home.join(java::MODS_DIR).join("app-1.0.hmod"), bytes).unwrap();
+    java::set_enabled(&home, "app", true).unwrap();
+
+    let index = index_of(&[("2.0.0", GAME, &ruby2), ("1.0.0", GAME, &ruby1)]);
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
+    assert_eq!(installed_ruby(&home).0, "1.0.0", "{report:?}");
+    assert!(report.held[0].contains("App can't use"), "{report:?}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Ruby 1.0.0 installed in a new game folder in `dir`, from its file `v1`.
 fn with_ruby(dir: &Path, v1: &Path) -> PathBuf {
     let home = dir.join("home");

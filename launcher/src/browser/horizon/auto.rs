@@ -555,14 +555,13 @@ fn broken_by(
         .iter()
         .filter_map(|f| fs::read_dir(home.join(f)).ok());
     for file in files.flatten().flatten() {
-        let name = file.file_name();
-        let id = name.to_str().map(|n| n.strip_suffix(".hmod").unwrap_or(n));
-        if !id.is_some_and(|id| id != p.id && java::is_enabled_in(&enabled, id)) {
-            continue;
-        }
         let Ok(manifest) = Package::read(&file.path()).map(|package| package.manifest) else {
             continue;
         };
+        // The game turns a mod on by its manifest's id, whatever its file is called.
+        if manifest.id == p.id || !java::is_enabled_in(&enabled, &manifest.id) {
+            continue;
+        }
         // An optional dependency counts too: it is installed, and the game checks its version.
         let needs = dependencies::from_manifest(&manifest.dependencies, Side::Both);
         let refuses = dependencies::rules(&manifest, Side::Both);
@@ -581,7 +580,7 @@ fn broken_by(
         .iter()
         .filter(|e| e.source == SourceId::Horizon)
     {
-        let on = super::mod_id(entry).is_some_and(|id| java::is_enabled_in(&enabled, id));
+        let on = java::is_enabled_in(&enabled, &entry.project);
         let project = index.project(&entry.project).filter(|_| on);
         let Some((other, version)) = project.and_then(|other| {
             let installed = other.versions.iter().find(|v| v.version == entry.version)?;
