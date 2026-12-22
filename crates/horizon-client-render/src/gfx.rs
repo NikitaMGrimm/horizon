@@ -4045,36 +4045,19 @@ impl Renderer {
         let overlay_crosshair =
             (overlay_format != frame_format || linear_light).then(|| crosshair(false));
         drop(terrain_step);
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Horizon globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let hand_globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("First-person hand globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let celestial_after_solid_globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Sky celestial globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let crosshair_globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Debug crosshair globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mirror_globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Water mirror globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let make_globals = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: std::mem::size_of::<Globals>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let globals = make_globals("Horizon globals");
+        let hand_globals = make_globals("First-person hand globals");
+        let celestial_after_solid_globals = make_globals("Sky celestial globals");
+        let crosshair_globals = make_globals("Debug crosshair globals");
+        let mirror_globals = make_globals("Water mirror globals");
         let prepared = match prepared {
             Some(prepared) => prepared.resplit(layers, split),
             None => PreparedTextures::with_split(
@@ -4316,24 +4299,20 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let prepared_instance_capacity = 64;
-        let prepared_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Prepared model instances"),
-            size: prepared_instance_capacity * std::mem::size_of::<PreparedModelInstance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let outline = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Outline"),
-            size: 32 * 2 * MAX_OUTLINE_EDGES,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let debug_line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Debug lines"),
-            size: 32 * 4096,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buffer = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let prepared_instance_buffer = vertex_buffer(
+            "Prepared model instances",
+            prepared_instance_capacity * std::mem::size_of::<PreparedModelInstance>() as u64,
+        );
+        let outline = vertex_buffer("Outline", 32 * 2 * MAX_OUTLINE_EDGES);
+        let debug_line_buffer = vertex_buffer("Debug lines", 32 * 4096);
         let (atlas_pixels, atlas_width, atlas_height) = hud_atlas;
         let limit = device.limits().max_texture_dimension_2d;
         if atlas_width.max(atlas_height) > limit {
@@ -4651,12 +4630,8 @@ impl Renderer {
             bind_group_layouts: &[Some(&entity_bindings), Some(&cloud_bindings)],
             ..Default::default()
         });
-        let cloud_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud vertices"),
-            size: 4 * std::mem::size_of::<Vertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let cloud_buffer =
+            vertex_buffer("Cloud vertices", 4 * std::mem::size_of::<Vertex>() as u64);
         let cloud_index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud tile indices"),
             size: 6 * std::mem::size_of::<u32>() as u64,
@@ -5088,12 +5063,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let border_vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("World border vertices"),
-            size: 16 * std::mem::size_of::<crate::border_render::BorderVertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let border_vertices = vertex_buffer(
+            "World border vertices",
+            16 * std::mem::size_of::<crate::border_render::BorderVertex>() as u64,
+        );
         let border_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("World border bindings"),
             entries: &[
@@ -5290,25 +5263,18 @@ impl Renderer {
             })
         });
         let screen_capacity = 64;
-        let screen_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Screen effect vertices"),
-            size: screen_capacity
-                * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let celestial_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Celestial vertices"),
-            size: 2048 * 4 * std::mem::size_of::<Vertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let sunrise_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Sunrise fan vertices"),
-            size: (sunrise_fan::VERTICES * 5 * std::mem::size_of::<f32>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let screen_buffer = vertex_buffer(
+            "Screen effect vertices",
+            screen_capacity * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
+        );
+        let celestial_buffer = vertex_buffer(
+            "Celestial vertices",
+            2048 * 4 * std::mem::size_of::<Vertex>() as u64,
+        );
+        let sunrise_buffer = vertex_buffer(
+            "Sunrise fan vertices",
+            (sunrise_fan::VERTICES * 5 * std::mem::size_of::<f32>()) as u64,
+        );
         let entity_capacity = 1 << 14;
         let compute = animate::SpriteAnimator::compute(&adapter, &device);
         let entity_skin = entity_skin::EntitySkin::new(&device, compute);
@@ -7814,6 +7780,10 @@ impl Renderer {
             return;
         }
         let pack = self.pack_post.as_ref().and_then(|p| p.1.as_ref()).is_some();
+        if packed::set_greedy_decodable(!pack) && crate::mesher::greedy_meshing() {
+            self.sections_dropped = true;
+            self.clear_sections(self.layout);
+        }
         let want = want_packed_layout(
             self.flat.is_some(),
             pack,

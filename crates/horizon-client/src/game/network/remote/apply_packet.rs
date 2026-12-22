@@ -1963,16 +1963,17 @@ impl Game<'_> {
                 if !p.overlay && self.hides_matched_name(&text) {
                     return Ok(());
                 }
-                if !self.chat_received(true, p.overlay, 0, None, None, &mut text) {
+                let Some(narration) = self.chat_received(true, p.overlay, 0, None, None, &mut text)
+                else {
                     return Ok(());
-                }
+                };
                 if p.overlay {
-                    self.say_system_queued(&text);
+                    self.say_system_queued(&narration);
                     self.titles.set_overlay(text, false);
                 } else if self.add_chat_line(text.clone(), horizon_client::chat::ChatSource::Server)
                 {
                     // handleSystemMessage: said once the chat takes it.
-                    self.say_system_chat_queued(&text);
+                    self.say_system_chat_queued(&narration);
                 }
             }
             C::PlayerChat(p) => {
@@ -2076,7 +2077,8 @@ impl Game<'_> {
                     }
                     return Ok(());
                 };
-                let listened = mod_api::__private::listened(mod_api::HookId::ClientChatReceived);
+                let listened = mod_api::__private::listened(mod_api::HookId::ClientChatReceived)
+                    || mod_api::__private::listened(mod_api::HookId::ClientChatReceiveGame);
                 let player =
                     listened.then(|| chat_received::player_chat_info(&p, signature.is_some()));
                 self.handle_player_chat(QueuedChat {
@@ -2292,20 +2294,12 @@ impl Game<'_> {
                     r.simulation_distance = p.distance;
                 }
             }
-            C::SetChunkCacheRadius(p) => {
-                self.streaming.radius = self.streaming_render_distance(Some(p.distance));
-                if let Some(r) = self.remote.as_mut() {
-                    r.view_distance = p.distance;
-                    let center = r.chunk_center;
-                    // ClientChunkCache.updateViewRadius: a new storage of that size.
-                    self.drop_remote_chunks_out_of_range(center, p.distance);
-                }
-            }
+            C::SetChunkCacheRadius(p) => self.set_remote_chunk_cache_radius_body(p.distance),
             C::SetChunkCacheCenter(p) => {
                 if let Some(r) = self.remote.as_mut() {
+                    // ClientChunkCache.updateViewCenter: moving the view centre only
+                    // shifts Storage's range window without dropping cached columns.
                     r.chunk_center = (p.x, p.z);
-                    let distance = r.view_distance;
-                    self.drop_remote_chunks_out_of_range((p.x, p.z), distance);
                 }
             }
             C::BlockEntityData(p) => self.remote_block_entity_packet(p),

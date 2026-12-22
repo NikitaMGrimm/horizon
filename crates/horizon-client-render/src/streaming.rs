@@ -10,7 +10,7 @@ use crate::{
     chunk::block_entity::BlockEntity,
     chunk_map::ChunkMembershipDelta,
     graphics::LeafCullingMode,
-    light::{LightChanges, LightTables, light_chunk},
+    light::{LightChanges, LightScratch, LightTables, light_chunk_with_scratch},
     mesher::{MeshScratch, MeshTables, ModelData, Region, SectionMesh, borrow},
     world::World,
 };
@@ -19,7 +19,8 @@ use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source};
 use horizon_world::worldgen::decoration_order::DecorationOrder;
 use std::{
     collections::{BinaryHeap, HashSet, VecDeque},
-    sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, TryLockError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError},
+    time::Instant,
 };
 
 /// How long a worker waits with nothing to do before it gives back its
@@ -61,7 +62,8 @@ impl ProtoSnapshot<'_> {
 /// (FEATURES, which may write into neighbours), then conversion of a chunk
 /// whose eight neighbours are decorated into a final column. Implementations
 /// must be thread-safe; each worker of the shared pool
-/// (`horizon_threads::jobs`) keeps one `Worker` per streamer.
+/// (`horizon_threads::jobs`) keeps one `Worker` per streamer, shared with the streamer's
+/// forks ([`Streaming::fork`]).
 pub trait ChunkGenerator: Send + Sync + 'static {
     type Worker: Send + 'static;
     fn worker(&self) -> Self::Worker;
@@ -508,13 +510,124 @@ pub fn upload_mesh_bytes(mesh: &SectionMesh) -> u64 {
     solid.saturating_add(translucent)
 }
 
-/// Section meshes queued for budgeted or frame-paced GPU upload, stored in a
-/// hash map for `O(1)` dedup and membership checks and prioritized nearest
-/// first via a compact 16-byte min-heap rebuilt only when `(centre, cam_y)`
-/// changes or tombstones exceed a bounded threshold.
+const MESH_SLAB_CHUNK_SHIFT: u32 = 8;
+const MESH_SLAB_CHUNK_SIZE: usize = 1 << MESH_SLAB_CHUNK_SHIFT;
+const MESH_SLAB_CHUNK_MASK: usize = MESH_SLAB_CHUNK_SIZE - 1;
+
+/// Chunked slot storage for queued [`SectionMesh`] payloads so
+/// [`PendingUploads`]'s hash map holds only compact 16-byte `(key, slot)`
+/// entries instead of ~400-byte inline `SectionMesh` structs. Fixed-size
+/// chunks never reallocate or copy existing meshes when growing, and freed
+/// slots are reused in LIFO order without per-mesh heap allocations.
+#[derive(Default)]
+struct MeshSlab {
+    chunks: Vec<Vec<Option<SectionMesh>>>,
+    free: Vec<u32>,
+}
+
+impl MeshSlab {
+    #[inline(always)]
+    fn insert(&mut self, mesh: SectionMesh) -> u32 {
+        if let Some(slot) = self.free.pop() {
+            let chunk = (slot >> MESH_SLAB_CHUNK_SHIFT) as usize;
+            let offset = (slot as usize) & MESH_SLAB_CHUNK_MASK;
+            let entry = &mut self.chunks[chunk][offset];
+            debug_assert!(
+                entry.is_none(),
+                "reusing live PendingUploads slab slot {slot}"
+            );
+            *entry = Some(mesh);
+            return slot;
+        }
+        self.insert_fresh(mesh)
+    }
+
+    #[cold]
+    fn alloc_chunk(&mut self) {
+        self.chunks.push(Vec::with_capacity(MESH_SLAB_CHUNK_SIZE));
+    }
+
+    #[inline(always)]
+    fn insert_fresh(&mut self, mesh: SectionMesh) -> u32 {
+        let need_new = self
+            .chunks
+            .last()
+            .is_none_or(|chunk| chunk.len() == MESH_SLAB_CHUNK_SIZE);
+        if need_new {
+            self.alloc_chunk();
+        }
+        let chunk_idx = self.chunks.len() - 1;
+        let chunk = &mut self.chunks[chunk_idx];
+        let offset = chunk.len();
+        chunk.push(Some(mesh));
+        u32::try_from((chunk_idx << MESH_SLAB_CHUNK_SHIFT) | offset)
+            .expect("PendingUploads slab exceeded u32::MAX slots")
+    }
+
+    #[inline(always)]
+    fn get(&self, slot: u32) -> Option<&SectionMesh> {
+        let chunk = (slot >> MESH_SLAB_CHUNK_SHIFT) as usize;
+        let offset = (slot as usize) & MESH_SLAB_CHUNK_MASK;
+        self.chunks[chunk][offset].as_ref()
+    }
+
+    #[inline(always)]
+    fn replace(&mut self, slot: u32, mesh: SectionMesh) -> Option<SectionMesh> {
+        let chunk = (slot >> MESH_SLAB_CHUNK_SHIFT) as usize;
+        let offset = (slot as usize) & MESH_SLAB_CHUNK_MASK;
+        self.chunks[chunk][offset].replace(mesh)
+    }
+
+    #[inline(always)]
+    fn take_raw(&mut self, slot: u32) -> Option<SectionMesh> {
+        let chunk = (slot >> MESH_SLAB_CHUNK_SHIFT) as usize;
+        let offset = (slot as usize) & MESH_SLAB_CHUNK_MASK;
+        self.chunks[chunk][offset].take()
+    }
+
+    #[inline(always)]
+    fn take(&mut self, slot: u32) -> Option<SectionMesh> {
+        let mesh = self.take_raw(slot);
+        debug_assert!(
+            mesh.is_some(),
+            "double-take of PendingUploads slab slot {slot}"
+        );
+        if mesh.is_some() {
+            self.free.push(slot);
+        }
+        mesh
+    }
+
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.free.clear();
+    }
+
+    fn shrink_to_fit_empty(&mut self) {
+        self.clear();
+        self.chunks.shrink_to_fit();
+        self.free.shrink_to_fit();
+    }
+
+    fn shrink_to_fit_compacted(&mut self) {
+        for chunk in &mut self.chunks {
+            chunk.shrink_to_fit();
+        }
+        self.chunks.shrink_to_fit();
+        self.free.shrink_to_fit();
+    }
+}
+
+/// Section meshes queued for budgeted or frame-paced GPU upload, indexed by a
+/// compact 16-byte `(key, slot)` hash map backed by a swap-free chunked slab
+/// (`O(1)` dedup/membership without copying large `SectionMesh` values during
+/// table scans or rehashes) and prioritized nearest first via a 16-byte
+/// min-heap rebuilt only when `(centre, cam_y)` changes or tombstones exceed a
+/// bounded threshold.
 #[derive(Default)]
 pub struct PendingUploads {
-    meshes: FxHashMap<(i32, i32, i32), SectionMesh>,
+    index: FxHashMap<(i32, i32, i32), u32>,
+    slots: MeshSlab,
     heap: BinaryHeap<std::cmp::Reverse<(u32, (i32, i32, i32))>>,
     origin: Option<((i32, i32), i32)>,
     chunks_revision: u64,
@@ -529,24 +642,25 @@ impl PendingUploads {
     /// Number of live section meshes currently waiting to upload.
     #[inline]
     pub fn len(&self) -> usize {
-        self.meshes.len()
+        self.index.len()
     }
 
     /// Whether no live section meshes are waiting to upload.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.meshes.is_empty()
+        self.index.is_empty()
     }
 
     /// Whether `key` has a mesh waiting to upload (`O(1)`).
     #[inline]
     pub fn contains(&self, key: &(i32, i32, i32)) -> bool {
-        self.meshes.contains_key(key)
+        self.index.contains_key(key)
     }
 
     /// Discard all queued meshes and reset cached priority state.
     pub fn clear(&mut self) {
-        self.meshes.clear();
+        self.index.clear();
+        self.slots.clear();
         self.heap.clear();
         self.origin = None;
         self.chunks_revision = 0;
@@ -555,7 +669,19 @@ impl PendingUploads {
     /// Gives back the capacity the queue grew to at the peak view: a render distance that went
     /// down leaves a map and a heap sized for the view that is no longer there (#19332).
     pub fn shrink_to_fit(&mut self) {
-        self.meshes.shrink_to_fit();
+        if self.index.is_empty() {
+            self.slots.shrink_to_fit_empty();
+        } else {
+            let mut compacted = MeshSlab::default();
+            for slot in self.index.values_mut() {
+                if let Some(mesh) = self.slots.take_raw(*slot) {
+                    *slot = compacted.insert(mesh);
+                }
+            }
+            compacted.shrink_to_fit_compacted();
+            self.slots = compacted;
+        }
+        self.index.shrink_to_fit();
         self.heap.shrink_to_fit();
     }
 
@@ -565,7 +691,14 @@ impl PendingUploads {
         self.heap.clear();
         self.origin = None;
         self.chunks_revision = 0;
-        self.meshes.drain().collect()
+        let mut drained = Vec::with_capacity(self.index.len());
+        for (key, slot) in self.index.drain() {
+            if let Some(mesh) = self.slots.take_raw(slot) {
+                drained.push((key, mesh));
+            }
+        }
+        self.slots.clear();
+        drained
     }
 
     /// Remove any queued meshes for `keys`, pushing them into `spent` for
@@ -576,11 +709,13 @@ impl PendingUploads {
         keys: impl IntoIterator<Item = (i32, i32, i32)>,
         spent: &mut Vec<((i32, i32, i32), SectionMesh)>,
     ) {
-        if self.meshes.is_empty() {
+        if self.index.is_empty() {
             return;
         }
         for key in keys {
-            if let Some(mesh) = self.meshes.remove(&key) {
+            if let Some(slot) = self.index.remove(&key)
+                && let Some(mesh) = self.slots.take(slot)
+            {
                 spent.push((key, mesh));
             }
         }
@@ -594,13 +729,20 @@ impl PendingUploads {
         unloaded: &FxHashSet<(i32, i32)>,
         spent: &mut Vec<((i32, i32, i32), SectionMesh)>,
     ) {
-        if self.meshes.is_empty() || unloaded.is_empty() {
+        if self.index.is_empty() || unloaded.is_empty() {
             return;
         }
-        spent.extend(
-            self.meshes
-                .extract_if(|k, _| unloaded.contains(&(k.0, k.2))),
-        );
+        let slots = &mut self.slots;
+        self.index.retain(|&k, &mut slot| {
+            if unloaded.contains(&(k.0, k.2)) {
+                if let Some(mesh) = slots.take(slot) {
+                    spent.push((k, mesh));
+                }
+                false
+            } else {
+                true
+            }
+        });
         self.maybe_compact_heap();
     }
 
@@ -615,7 +757,7 @@ impl PendingUploads {
         spent: &mut Vec<((i32, i32, i32), SectionMesh)>,
     ) {
         let rev = chunks.membership_revision();
-        let prune_existing = !self.meshes.is_empty()
+        let prune_existing = !self.index.is_empty()
             && self.chunks_revision != rev
             && chunks
                 .deltas_since(self.chunks_revision)
@@ -650,33 +792,44 @@ impl PendingUploads {
     ) {
         let origin_changed = self.origin != Some(origin);
         if origin_changed {
-            // Pruning and rebuilding both scan every queued mesh; collect the
+            // Pruning and rebuilding both scan every queued key; collect the
             // survivors' heap entries during the prune scan (and the batch's
             // new keys as they land) instead of scanning the map a second
             // time to rebuild the heap.
             let mut entries = std::mem::take(&mut self.heap).into_vec();
             entries.clear();
-            if entries.capacity() > 4096 && entries.capacity() > self.meshes.len().saturating_mul(4)
-            {
-                entries.shrink_to(self.meshes.len().max(256));
+            let needed = self.index.len().saturating_add(uploads.len());
+            if entries.capacity() > 4096 && entries.capacity() > needed.saturating_mul(4) {
+                entries.shrink_to(needed.max(256));
             }
-            entries.reserve(self.meshes.len());
-            if !self.meshes.is_empty() {
-                let entries_ref = &mut entries;
-                spent.extend(self.meshes.extract_if(|k, _| {
-                    let live = loaded(k);
-                    if live {
-                        entries_ref.push(std::cmp::Reverse((section_distance_sq(origin, *k), *k)));
+            entries.reserve(needed);
+            if !self.index.is_empty() {
+                let slots = &mut self.slots;
+                self.index.retain(|&k, &mut slot| {
+                    if loaded(&k) {
+                        entries.push(std::cmp::Reverse((section_distance_sq(origin, k), k)));
+                        true
+                    } else {
+                        if let Some(mesh) = slots.take(slot) {
+                            spent.push((k, mesh));
+                        }
+                        false
                     }
-                    !live
-                }));
+                });
             }
             for (key, mesh) in uploads {
                 if loaded(&key) {
-                    match self.meshes.insert(key, mesh) {
-                        Some(old) => spent.push((key, old)),
-                        None => {
-                            entries.push(std::cmp::Reverse((section_distance_sq(origin, key), key)))
+                    match self.index.entry(key) {
+                        std::collections::hash_map::Entry::Occupied(entry) => {
+                            if let Some(old) = self.slots.replace(*entry.get(), mesh) {
+                                spent.push((key, old));
+                            }
+                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let slot = self.slots.insert(mesh);
+                            entry.insert(slot);
+                            entries
+                                .push(std::cmp::Reverse((section_distance_sq(origin, key), key)));
                         }
                     }
                 } else {
@@ -687,32 +840,47 @@ impl PendingUploads {
             self.heap = BinaryHeap::from(entries);
             return;
         }
-        if prune_existing && !self.meshes.is_empty() {
-            spent.extend(self.meshes.extract_if(|k, _| !loaded(k)));
+        if prune_existing && !self.index.is_empty() {
+            let slots = &mut self.slots;
+            self.index.retain(|&k, &mut slot| {
+                if loaded(&k) {
+                    true
+                } else {
+                    if let Some(mesh) = slots.take(slot) {
+                        spent.push((k, mesh));
+                    }
+                    false
+                }
+            });
         }
-        {
-            for (key, mesh) in uploads {
-                if loaded(&key) {
-                    if let Some(old) = self.meshes.insert(key, mesh) {
-                        spent.push((key, old));
-                    } else {
+        for (key, mesh) in uploads {
+            if loaded(&key) {
+                match self.index.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        if let Some(old) = self.slots.replace(*entry.get(), mesh) {
+                            spent.push((key, old));
+                        }
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let slot = self.slots.insert(mesh);
+                        entry.insert(slot);
                         self.heap
                             .push(std::cmp::Reverse((section_distance_sq(origin, key), key)));
                     }
-                } else {
-                    spent.push((key, mesh));
                 }
+            } else {
+                spent.push((key, mesh));
             }
-            self.maybe_compact_heap();
         }
+        self.maybe_compact_heap();
     }
 
     /// Return the nearest live queued section and its mesh without removing it,
     /// discarding any stale tombstones at the top of the heap.
     pub fn peek_nearest(&mut self) -> Option<((i32, i32, i32), &SectionMesh)> {
         while let Some(&std::cmp::Reverse((_, key))) = self.heap.peek() {
-            if let Some(mesh) = self.meshes.get(&key) {
-                return Some((key, mesh));
+            if let Some(&slot) = self.index.get(&key) {
+                return self.slots.get(slot).map(|mesh| (key, mesh));
             }
             self.heap.pop();
         }
@@ -723,11 +891,14 @@ impl PendingUploads {
     /// discarding any stale tombstones encountered along the way.
     pub fn pop_nearest(&mut self) -> Option<((i32, i32, i32), SectionMesh)> {
         while let Some(std::cmp::Reverse((_, key))) = self.heap.pop() {
-            if let Some(mesh) = self.meshes.remove(&key) {
-                if self.meshes.is_empty() {
+            if let Some(slot) = self.index.remove(&key) {
+                let mesh = self.slots.take(slot);
+                if self.index.is_empty() {
                     self.heap.clear();
                 }
-                return Some((key, mesh));
+                if let Some(mesh) = mesh {
+                    return Some((key, mesh));
+                }
             }
         }
         None
@@ -737,12 +908,12 @@ impl PendingUploads {
         self.origin = Some(origin);
         let mut entries = std::mem::take(&mut self.heap).into_vec();
         entries.clear();
-        if entries.capacity() > 4096 && entries.capacity() > self.meshes.len().saturating_mul(4) {
-            entries.shrink_to(self.meshes.len().max(256));
+        if entries.capacity() > 4096 && entries.capacity() > self.index.len().saturating_mul(4) {
+            entries.shrink_to(self.index.len().max(256));
         }
-        entries.reserve(self.meshes.len());
+        entries.reserve(self.index.len());
         entries.extend(
-            self.meshes
+            self.index
                 .keys()
                 .map(|&key| std::cmp::Reverse((section_distance_sq(origin, key), key))),
         );
@@ -750,11 +921,11 @@ impl PendingUploads {
     }
 
     fn maybe_compact_heap(&mut self) {
-        if self.meshes.is_empty() {
+        if self.index.is_empty() {
             self.heap.clear();
             return;
         }
-        if self.heap.len() > self.meshes.len().saturating_mul(2).saturating_add(64)
+        if self.heap.len() > self.index.len().saturating_mul(2).saturating_add(64)
             && let Some(origin) = self.origin
         {
             self.rebuild_heap(origin);
@@ -863,13 +1034,6 @@ impl Mailbox {
             Err(TryLockError::WouldBlock) => None,
             Err(TryLockError::Poisoned(e)) => panic!("{e}"),
         }
-    }
-    /// Every finished job, or none while a worker is sending.
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn take(&self) -> VecDeque<Done> {
-        self.try_lock()
-            .map(|mut done| std::mem::take(&mut *done))
-            .unwrap_or_default()
     }
     /// Swap every finished job into `dst`, reusing both queues' heap buffers across frames.
     fn take_into(&self, dst: &mut VecDeque<Done>) {
@@ -1561,21 +1725,62 @@ impl GenerationScan {
         }
     }
 }
-/// What a pool worker keeps for one streamer between its jobs: the
-/// generator's worker, and the face visibility table and its occlusion
+/// The generator's worker of each pool worker: one set for a streamer and its forks, so
+/// a level split into regions does not make one per region (each holds megabytes of
+/// sampling buffers, caches and the compiled surface rule).
+struct GeneratorWorkers<W> {
+    /// Each with when its last job ended.
+    slots: Box<[Mutex<Option<(W, Instant)>>]>,
+}
+impl<W> GeneratorWorkers<W> {
+    fn new(workers: usize) -> Self {
+        Self {
+            slots: (0..workers.max(1)).map(|_| Mutex::new(None)).collect(),
+        }
+    }
+    /// `f` with pool worker `worker`'s generator worker, made by `init` the first time.
+    fn with<R>(&self, worker: usize, init: impl FnOnce() -> W, f: impl FnOnce(&mut W) -> R) -> R {
+        let mut slot = self.slots[worker % self.slots.len()]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (state, used) = slot.get_or_insert_with(|| (init(), Instant::now()));
+        let done = f(state);
+        *used = Instant::now();
+        done
+    }
+    /// `release` on pool worker `worker`'s generator worker if no streamer sharing it has
+    /// had a job on it for [`IDLE_RELEASE`]: one quiet region must not take the buffers
+    /// from under the busy ones.
+    fn release_idle(&self, worker: usize, release: impl FnOnce(&mut W)) {
+        let mut slot = match self.slots[worker % self.slots.len()].try_lock() {
+            Ok(slot) => slot,
+            // A job that panicked while holding it, which `with` recovers from too.
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            // A job is running on it.
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if let Some((state, used)) = slot.as_mut()
+            && used.elapsed() >= IDLE_RELEASE
+        {
+            release(state);
+        }
+    }
+}
+/// What a pool worker keeps for one streamer between its jobs: the face visibility table and its occlusion
 /// cache (like vanilla's per-thread cache: cloning it per job copied every
-/// state and face shape) and the mesher's scratch.
-struct WorkerLocal<W> {
-    worker: W,
+/// state and face shape), the mesher's scratch, and the chunk lighting scratch.
+struct WorkerLocal {
     faces: Faces,
     mesh_scratch: MeshScratch,
+    light_scratch: Option<LightScratch>,
 }
 /// A streamer's jobs, run by the process's shared pool (`horizon_threads::jobs`).
 struct Jobs<G: ChunkGenerator> {
     shared: Arc<Shared>,
     generator: Arc<G>,
     light: Arc<LightTables>,
-    locals: PerWorker<WorkerLocal<G::Worker>>,
+    locals: PerWorker<WorkerLocal>,
+    workers: Arc<GeneratorWorkers<G::Worker>>,
 }
 impl<G: ChunkGenerator> Source for Jobs<G> {
     fn next(&self) -> Option<Rank> {
@@ -1666,12 +1871,18 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             || {
                 let _tag = horizon_threads::heap_tag("stream.worker_state");
                 WorkerLocal {
-                    worker: self.generator.worker(),
                     faces: None,
                     mesh_scratch: MeshScratch::default(),
+                    light_scratch: None,
                 }
             },
-            |local| self.run_job(job.job, local),
+            |local| {
+                self.workers.with(
+                    worker,
+                    || self.generator.worker(),
+                    |generator| self.run_job(job.job, generator, local),
+                )
+            },
         );
         if let Some((kind, started)) = started {
             // A generation job that found the column saved loaded it.
@@ -1695,12 +1906,14 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
     fn idle(&self, worker: usize) {
         // A server nobody is on, a client standing still: free the
-        // generator's buffers (and the mesher's face cache and scratch)
-        // until the next job needs them.
+        // generator's buffers (and the mesher's face cache and scratch,
+        // and the lighting scratch) until the next job needs them.
+        self.workers
+            .release_idle(worker, |generator| self.generator.idle(generator));
         self.locals.with_existing(worker, |local| {
-            self.generator.idle(&mut local.worker);
             local.faces = None;
             local.mesh_scratch = MeshScratch::default();
+            local.light_scratch = None;
         });
     }
     fn all_idle(&self) {
@@ -1712,12 +1925,12 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
 }
 impl<G: ChunkGenerator> Jobs<G> {
-    fn run_job(&self, job: Job, local: &mut WorkerLocal<G::Worker>) -> Option<Done> {
+    fn run_job(&self, job: Job, worker: &mut G::Worker, local: &mut WorkerLocal) -> Option<Done> {
         let (generator, shared, light) = (&self.generator, &self.shared, &self.light);
         let WorkerLocal {
-            worker,
             faces,
             mesh_scratch,
+            light_scratch,
         } = local;
         let done = match job {
             Job::Generate(x, z, read) => match generator.load(x, z) {
@@ -1785,7 +1998,19 @@ impl<G: ChunkGenerator> Jobs<G> {
                 return None;
             }
             Job::Light(x, z, region, seq, sky) => {
-                Done::Lit(x, z, light_chunk(&borrow(&region), light, sky), seq)
+                let scratch = light_scratch.get_or_insert_with(LightScratch::new);
+                Done::Lit(
+                    x,
+                    z,
+                    light_chunk_with_scratch(
+                        &borrow(&region),
+                        light,
+                        sky,
+                        scratch,
+                        horizon_simd::Isa::detect(),
+                    ),
+                    seq,
+                )
             }
             Job::Mesh(x, sy, z, region, model_data, seq, settings) => {
                 let context = shared.context.read().unwrap().clone();
@@ -1863,6 +2088,17 @@ impl Streaming {
         context: Arc<WorkerContext>,
         threads: usize,
     ) -> Self {
+        let workers = Arc::new(GeneratorWorkers::new(
+            horizon_threads::jobs::pool().threads(),
+        ));
+        Self::with_workers(generator, context, threads, workers)
+    }
+    fn with_workers<G: ChunkGenerator>(
+        generator: Arc<G>,
+        context: Arc<WorkerContext>,
+        threads: usize,
+        generator_workers: Arc<GeneratorWorkers<G::Worker>>,
+    ) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(BinaryHeap::new()),
             context: RwLock::new(context.clone()),
@@ -1880,6 +2116,7 @@ impl Streaming {
             generator: generator.clone(),
             light: context.light.clone(),
             locals: horizon_threads::jobs::PerWorker::new(pool.threads()),
+            workers: generator_workers.clone(),
         });
         let jobs = pool.register(source);
         // The work kept in flight is sized for the workers this streamer may
@@ -1887,7 +2124,14 @@ impl Streaming {
         let workers = threads.clamp(1, pool.threads());
         let forker: Arc<dyn Fn(Arc<WorkerContext>, usize) -> Streaming + Send + Sync> = {
             let generator = generator.clone();
-            Arc::new(move |context, threads| Streaming::new(generator.clone(), context, threads))
+            Arc::new(move |context, threads| {
+                Streaming::with_workers(
+                    generator.clone(),
+                    context,
+                    threads,
+                    generator_workers.clone(),
+                )
+            })
         };
         let non_air_sections = {
             let generator = generator.clone();
@@ -6641,6 +6885,116 @@ mod tests {
         assert!(pending.contains(&(2, 0, 0)));
     }
 
+    #[test]
+    fn pending_uploads_shrink_to_fit_compacts_non_empty_and_empty_slabs() {
+        let mut pending = PendingUploads::new();
+        let origin = ((0, 0), 0);
+        let mut spent = Vec::new();
+        // Push 600 sections across 3 slab chunks (256 slots/chunk).
+        pending.push_batch(
+            (0..600)
+                .map(|x| ((x, 0, 0), tagged_mesh(x as u64 + 1)))
+                .collect(),
+            |_| true,
+            origin,
+            false,
+            &mut spent,
+        );
+        assert_eq!(pending.slots.chunks.len(), 3);
+
+        // Remove the first 597 entries so only 3 entries in chunk 2 survive.
+        pending.remove_keys((0..597).map(|x| (x, 0, 0)), &mut spent);
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending.slots.chunks.len(), 3);
+        assert_eq!(pending.slots.free.len(), 597);
+
+        // Non-empty shrink_to_fit must compact live meshes into a single right-sized chunk.
+        pending.shrink_to_fit();
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending.slots.chunks.len(), 1);
+        assert_eq!(pending.slots.chunks[0].len(), 3);
+        assert!(pending.slots.free.is_empty());
+
+        let popped: Vec<_> = std::iter::from_fn(|| pending.pop_nearest())
+            .map(|(k, m)| (k, m.visibility))
+            .collect();
+        assert_eq!(
+            popped,
+            [((597, 0, 0), 598), ((598, 0, 0), 599), ((599, 0, 0), 600)]
+        );
+        assert!(pending.is_empty());
+
+        // Empty shrink_to_fit must release all chunk and free-list storage.
+        pending.shrink_to_fit();
+        assert!(pending.slots.chunks.is_empty());
+        assert_eq!(pending.slots.chunks.capacity(), 0);
+        assert!(pending.slots.free.is_empty());
+        assert_eq!(pending.slots.free.capacity(), 0);
+    }
+
+    #[test]
+    fn pending_uploads_clear_and_multi_chunk_slot_reuse() {
+        let mut pending = PendingUploads::new();
+        let origin = ((0, 0), 0);
+        let mut spent = Vec::new();
+        pending.push_batch(
+            (0..600)
+                .map(|x| ((x, 0, 0), tagged_mesh(x as u64)))
+                .collect(),
+            |_| true,
+            origin,
+            false,
+            &mut spent,
+        );
+        assert_eq!(pending.slots.chunks.len(), 3);
+
+        // Remove 300 entries spanning multiple chunks, then insert 300 new entries:
+        // freed slots must be reused without allocating additional chunks.
+        pending.remove_keys((0..300).map(|x| (x * 2, 0, 0)), &mut spent);
+        assert_eq!(pending.len(), 300);
+        assert_eq!(pending.slots.free.len(), 300);
+
+        pending.push_batch(
+            (1000..1300)
+                .map(|x| ((x, 0, 0), tagged_mesh(x as u64)))
+                .collect(),
+            |_| true,
+            origin,
+            false,
+            &mut spent,
+        );
+        assert_eq!(pending.len(), 600);
+        assert_eq!(pending.slots.chunks.len(), 3);
+        assert!(pending.slots.free.is_empty());
+
+        // Clearing resets the slab cleanly and allows fresh inserts afterwards.
+        pending.clear();
+        assert!(pending.is_empty());
+        assert!(pending.slots.chunks.is_empty());
+        assert!(pending.slots.free.is_empty());
+
+        pending.push_batch(
+            vec![((4, 0, 0), tagged_mesh(44)), ((1, 0, 0), tagged_mesh(11))],
+            |_| true,
+            origin,
+            false,
+            &mut spent,
+        );
+        assert_eq!(
+            pending.peek_nearest().map(|(k, m)| (k, m.visibility)),
+            Some(((1, 0, 0), 11))
+        );
+        assert_eq!(
+            pending.pop_nearest().map(|(k, m)| (k, m.visibility)),
+            Some(((1, 0, 0), 11))
+        );
+        assert_eq!(
+            pending.pop_nearest().map(|(k, m)| (k, m.visibility)),
+            Some(((4, 0, 0), 44))
+        );
+        assert!(pending.pop_nearest().is_none());
+    }
+
     /// The frame never waits for a worker: while one holds the mailbox, the
     /// frame takes nothing and finds the results, in order, the next time.
     #[test]
@@ -6649,20 +7003,19 @@ mod tests {
         let lit = |seq| Done::Lit(0, 0, Vec::new(), seq);
         mailbox.send(lit(1));
         mailbox.send(lit(2));
+        let mut finished = VecDeque::new();
         let sending = mailbox.done.lock().unwrap();
-        assert!(mailbox.take().is_empty());
+        mailbox.take_into(&mut finished);
+        assert!(finished.is_empty());
         assert!(mailbox.try_recv().is_none());
         drop(sending);
-        let seqs: Vec<u64> = mailbox
-            .take()
-            .into_iter()
-            .map(|done| match done {
-                Done::Lit(_, _, _, seq) => seq,
-                _ => unreachable!(),
-            })
-            .collect();
-        assert_eq!(seqs, [1, 2]);
-        assert!(mailbox.take().is_empty());
+        mailbox.take_into(&mut finished);
+        assert!(matches!(
+            finished.make_contiguous(),
+            [Done::Lit(_, _, _, 1), Done::Lit(_, _, _, 2)]
+        ));
+        mailbox.take_into(&mut finished);
+        assert!(finished.is_empty());
         let waiting = std::time::Instant::now();
         assert!(
             mailbox
@@ -9493,6 +9846,56 @@ mod reload_tests {
         assert_eq!(streaming.generation_scan.next, 0);
         assert!(streaming.foreign.capacity() < foreign_cap);
         assert!(streaming.failed.capacity() < failed_cap);
+    }
+
+    #[test]
+    fn a_streamer_and_its_forks_keep_one_generator_worker_per_pool_worker() {
+        use horizon_world::registry::BlockStateId;
+        /// The thread each generator worker was made on: a pool worker is one thread.
+        #[derive(Default)]
+        struct Made(std::sync::Mutex<Vec<std::thread::ThreadId>>);
+        impl ChunkGenerator for Made {
+            type Worker = ();
+            fn worker(&self) {
+                self.0.lock().unwrap().push(std::thread::current().id());
+            }
+            fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+                Box::new((x, z))
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+            fn load(&self, x: i32, z: i32) -> Option<Chunk> {
+                Some(Chunk::empty(x, z))
+            }
+        }
+        let (_scratch, assets, render, tables, biomes) = crate::mesher::source_tests::fixture();
+        let context = Arc::new(WorkerContext {
+            assets: Arc::new(assets),
+            render: Arc::new(render),
+            tables: Arc::new(tables),
+            biomes: Arc::new(biomes),
+            light: Arc::new(crate::light::tests::tables()),
+            hidden_states: Arc::from([]),
+            part_tables: Default::default(),
+        });
+        let generator = Arc::new(Made::default());
+        let mut level = Streaming::new(generator.clone(), context, 2);
+        level.mesh = false;
+        level.radius = 3;
+        let regions: Vec<_> = (0..8).map(|_| level.fork()).collect();
+        for mut streaming in regions {
+            let mut world = World::new(BlockStateId(0), 0);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !world.chunks.contains_key(&(3, 3)) || !world.chunks.contains_key(&(-3, -3)) {
+                assert!(std::time::Instant::now() < deadline, "columns not loaded");
+                let _ = streaming.update(&mut world);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        let made = generator.0.lock().unwrap();
+        let threads: std::collections::HashSet<_> = made.iter().collect();
+        assert_eq!(made.len(), threads.len(), "{made:?}");
     }
 
     #[test]

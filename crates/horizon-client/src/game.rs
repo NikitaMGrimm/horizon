@@ -794,6 +794,10 @@ struct WorldRest {
     recipes: Arc<Recipes>,
     transformers: horizon_client::block_transform::Transformers,
     mob_types: HashMap<String, Arc<MobType>>,
+    spawn_mob_types: horizon_client::fast_hash::FxHashMap<
+        String,
+        horizon_client::mobs::spawn_selection::MobType,
+    >,
     mob_data: horizon_client::mobs::MobData,
     providers: Providers,
     block_entity_render: BlockEntityRenderer,
@@ -2555,6 +2559,10 @@ struct Game<'a> {
     fangs: fangs::FangState,
     /// The local player as a model (third person, the inventory).
     player_model: Option<Mob>,
+    /// Whether a player model may still carry a pose a mod set (`set_player_pose`) in an earlier
+    /// frame: set while a mod listens, so the frame after the last listener left clears them once.
+    /// Each window's own, since splitscreen windows share the thread.
+    players_posed: bool,
     block_entity_tick_key: Option<block_entity_tick_items::Key>,
     block_entity_tick_items: Option<Box<block_entity_tick_items::Scope>>,
     /// Shapes a block entity published from inside its own tick (`block_entity_tick_shapes`).
@@ -2594,16 +2602,14 @@ fn ray_box(eye: [f64; 3], dir: [f64; 3], reach: f64, b: Aabb) -> Option<f64> {
     }
     (t0 <= t1).then_some(t0)
 }
-/// `Entity.calculateViewVector`, which `Minecraft.pick` aims with: float radians through `Mth.sin` and
-/// `Mth.cos`, vanilla's 65536-entry table. A placement's cursor and an interaction's point come from this ray, and
-/// the exact trigonometry below moved them by up to ~1e-4 of a block.
+/// `Entity.calculateViewVector`: float radians through `Mth.sin` and `Mth.cos`,
+/// vanilla's 65536-entry table.
 fn pick_view_vector(yaw: f32, pitch: f32) -> [f64; 3] {
-    let v = horizon_world::view_direction::view_vector(pitch, yaw);
-    [v.x, v.y, v.z]
+    view_vector(yaw, pitch)
 }
 fn view_vector(yaw: f32, pitch: f32) -> [f64; 3] {
-    let (y, p) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-    [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
+    let v = horizon_world::view_direction::view_vector(pitch, yaw);
+    [v.x, v.y, v.z]
 }
 /// `Level.canHaveWeather`: sky light, no ceiling, and not the End (the one
 /// level the rule names by id).
@@ -6580,6 +6586,7 @@ impl Game<'_> {
             self.read_raids();
         }
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: false });
+        self.announce_loot_tables_all_loaded(false);
         self.resolve_enchantment_answers();
         self.resolve_enchant_particles();
         self.announce_data_maps_updated(mod_api::DataMapsUpdateCause::ServerReload);
@@ -9224,6 +9231,10 @@ impl Game<'_> {
         if !title {
             self.extract_arm_poses();
             self.apply_local_player_skin_override();
+            // The mods' `set_player_pose`: each player model's body for this frame, before any
+            // is drawn, the inventory's preview of the player in the HUD as much as the entity
+            // pass.
+            self.pose_players(alpha as f32);
         }
         // GUI hooks project against this frame's camera, including its bob/spin and FOV.
         let mut hud = self.prepare_frame_hud(size, reload_frame);
@@ -9865,6 +9876,9 @@ impl Game<'_> {
             self.physical_buttons.clear();
             self.raw_physical_buttons.clear();
             self.drag_button = None;
+            if let Some(title) = &mut self.title {
+                title.release();
+            }
         }
         if let WindowEvent::ModifiersChanged(m) = &event {
             self.update_modifiers(m.state());
@@ -11181,7 +11195,9 @@ impl Game<'_> {
                             ) if code != KeyCode::Space
                                 || self.title.as_mut().is_some_and(|t| {
                                     !t.has_caret_field()
-                                        && (t.list_focused() || t.focused_button.is_some())
+                                        && (t.list_focused()
+                                            || t.focused_button.is_some()
+                                            || t.player_action_focused())
                                 }) =>
                             {
                                 let (action, sound) = self
@@ -12451,6 +12467,7 @@ impl<'a> Game<'a> {
             requested_camera_type: Default::default(),
             fangs: Default::default(),
             player_model: None,
+            players_posed: false,
         };
         game.reset_entity_residency();
         Ok(game)
