@@ -674,3 +674,7 @@ horizon_client_lib::multiplayer::valid_icon  kind=fn  #18759
 # A blast's collider table is a lazily read bit mask per column (`ColumnMask`), not a summed volume built up front.
 horizon_client::game::combat::AirMemo::built  kind=field  #26085
 horizon_core::geometry::summed_volume::SummedVolume  kind=struct  #26085
+
+# The numbers of a level's changes of hands are unique for the process, not for one split (`region_map::stamp`).
+horizon_client::game::region_map::SectionMap::changes  #26121
+horizon_client::game::region_map::SectionMap::stamp  #26121
