@@ -89,6 +89,22 @@ impl Game<'_> {
             .flatten()
     }
 
+    /// The vehicle whose saved passenger slots hold `id`, with none of
+    /// `passenger_vehicle`'s residency gates: the slot is the link
+    /// `link_loaded_passenger` made, so a slot-linked boat, cart or primed
+    /// TNT rides that vehicle even before residency publishes it.
+    pub(in crate::game) fn slot_passenger_vehicle(&self, id: u32) -> Option<u32> {
+        self.persist
+            .passenger_slots
+            .iter()
+            .find_map(|(&vehicle, slots)| {
+                slots
+                    .iter()
+                    .any(|slot| matches!(slot, PassengerSlot::Live(rider) if *rider == id))
+                    .then_some(vehicle)
+            })
+    }
+
     /// Merge fresh riders by boarding order only on mixed vehicles. The
     /// normal mob-only save keeps its indexed object walk.
     fn linked_passenger_ids(&self, vehicle: u32) -> Vec<u32> {
@@ -278,7 +294,7 @@ impl Game<'_> {
                 take_passengers(&mut tag)
             };
             let before = self.next_entity;
-            let key = super::chunk_of(at);
+            let key = self.world.chunks.canonical(super::chunk_of(at));
             let uuid = entity_nbt::uuid(&tag);
             let unknown_before = self.persist.unknown.get(&key).map_or(0, Vec::len);
             if is_mob {

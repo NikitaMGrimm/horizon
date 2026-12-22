@@ -27,9 +27,15 @@ fn ray_device_with_storage_limit(
         return None;
     }
     let mut limits = adapter.limits();
-    limits.max_storage_buffers_per_shader_stage = limits
+    // wgpu takes the maximum of these three limits when opening the device.
+    let budget = limits
         .max_storage_buffers_per_shader_stage
         .min(storage_buffers);
+    limits.max_storage_buffers_per_shader_stage = budget;
+    limits.max_storage_buffers_in_vertex_stage =
+        limits.max_storage_buffers_in_vertex_stage.min(budget);
+    limits.max_storage_buffers_in_fragment_stage =
+        limits.max_storage_buffers_in_fragment_stage.min(budget);
     let desc = wgpu::DeviceDescriptor {
         required_features: features,
         required_limits: limits,
@@ -37,6 +43,7 @@ fn ray_device_with_storage_limit(
         ..Default::default()
     };
     let (device, queue) = crate::gfx::test_gpu::request_device(&adapter, &desc)?;
+    assert_eq!(device.limits().max_storage_buffers_per_shader_stage, budget);
     eprintln!("tracing on {backend:?}");
     Some((instance, device, queue))
 }
@@ -460,13 +467,12 @@ fn a_kept_post_pass_reads_its_previous_and_traces() {
     assert!(error.is_none(), "{error:?}");
 }
 
-/// What a pack makes, counted with `Instance::generate_report`, built and then over five
-/// frames: three with a scene, two with another (a TLAS regrown). A `[ray_tracing]` pack without
-/// kept resources makes what it made before them: the frame's layout, the chain's and the one
-/// with the scene; its passes' pipelines twice, the decode's and the tonemap's; its groups (a
-/// pass's and the tonemap's) on the first frame, and again for the other scene. One that keeps resources and traces from a
-/// `[[before_world]]` pass and a compute pass makes a layout a pass, each again with the scene,
-/// and its groups for both parities once, then once for the other scene. Nothing else, ever.
+/// Count live objects with wgpu's HAL at construction and over five frames,
+/// three with one scene and two with another (a regrown TLAS). The plain
+/// pack builds four layouts for the frame, the chain with and without the
+/// scene, and the decode pipeline's implicit group. Each post pass gets two
+/// pipelines, the decode and tonemap one each. The pass and tonemap groups
+/// are made on the first frame and again when the scene changes.
 #[test]
 fn a_traced_pack_makes_its_layouts_and_groups_once() {
     let Some((_instance, device, queue)) = ray_device() else {
@@ -487,10 +493,10 @@ fn a_traced_pack_makes_its_layouts_and_groups_once() {
         ];
         Some(counts.map(|c| c.read() as usize))
     };
-    // The counts are of live objects: every frame's groups are held to the end, so a group
-    // remade counts as made rather than netting to nothing.
-    let mut held = Vec::new();
-    let mut made = |manifest: &str, files: &[(&str, &str)]| {
+    let made = |manifest: &str, files: &[(&str, &str)]| {
+        // Keep every frame's groups alive so replacements count. Release them
+        // between packs so wgpu cannot reuse the first pack's tonemap layout.
+        let mut held = Vec::new();
         let mut counts = vec![count()?];
         let mut pack = pack(&device, &queue, &scene, manifest, files);
         counts.push(count()?);
@@ -519,9 +525,9 @@ fn a_traced_pack_makes_its_layouts_and_groups_once() {
     let post = "fn post(input: PostInput) -> vec4<f32> {\n    \
                 return vec4<f32>(trace(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), 8.0).distance);\n}\n";
     let plain = "[ray_tracing]\n[[post]]\nfile = \"a.wgsl\"\n[[post]]\nfile = \"b.wgsl\"\n";
-    // Without a report (a backend outside wgpu-core) there is nothing to count.
+    // The counters require wgpu-core.
     let Some(plain) = made(plain, &[("a.wgsl", post), ("b.wgsl", post)]) else {
-        crate::gfx::test_gpu::skip_or_fail("backend provides no instance report");
+        crate::gfx::test_gpu::skip_or_fail("backend provides no HAL counters");
         return;
     };
     eprintln!("traced chain: {plain:?}");
@@ -535,7 +541,7 @@ fn a_traced_pack_makes_its_layouts_and_groups_once() {
     assert_eq!(
         plain,
         [
-            [3, 1, 6, 0],
+            [4, 1, 6, 0],
             [0, 3, 0, 0],
             [0, 0, 0, 0],
             [0, 0, 0, 0],
@@ -543,14 +549,14 @@ fn a_traced_pack_makes_its_layouts_and_groups_once() {
             [0, 0, 0, 0]
         ]
     );
-    // The frame's and the chain's layouts, a kept layout a pass (before-world, compute, post),
-    // each again with the scene; the post pass's pipeline twice, the decode's and the tonemap's;
-    // the two compute passes' pipelines twice. Groups: the chain's three for each parity and the
-    // before-world pass's for each parity.
+    // Frame, chain and implicit decode layouts, plus two layouts per kept
+    // pass (before-world, compute, post) for tracing with and without a scene.
+    // Two pipelines per pass plus decode and tonemap. The chain's three
+    // groups and the before-world group are built for both parities.
     assert_eq!(
         kept,
         [
-            [8, 1, 4, 4],
+            [9, 1, 4, 4],
             [0, 8, 0, 0],
             [0, 0, 0, 0],
             [0, 0, 0, 0],

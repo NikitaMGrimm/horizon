@@ -1989,6 +1989,52 @@ fn armor_stand_drops_a_motion_component_past_ten() {
     assert_eq!(a.velocity, Vec3::new(10.0, 0.0, -10.0), "10 itself stays");
 }
 
+/// `Entity.load`'s Motion clamp binds every loaded entity, not only the
+/// armor stand's: a mob, a dropped item and an arrow with a component past
+/// 10 blocks a tick load that component as 0, the others as saved.
+#[test]
+fn mobs_items_and_arrows_drop_a_motion_component_past_ten_on_load() {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:cow".into();
+    ty.species = crate::mobs::Species::Cow;
+    let types = [("minecraft:cow".into(), kind)].into();
+    let tag = Tag::compound([
+        ("id", string("minecraft:cow")),
+        ("Pos", doubles(&[0.0, 64.0, 0.0])),
+        ("Motion", doubles(&[20.0, -0.5, -10.5])),
+    ]);
+    let m = mob_from_nbt(&tag, &types, 1, None).unwrap();
+    assert_eq!(m.velocity, Vec3::new(0.0, -0.5, 0.0));
+
+    let item_tag = horizon_core::nbt::parse_snbt(
+        "{Pos:[0d,64d,0d],Item:{id:\"minecraft:stone\",count:1},Motion:[20d,-0.5d,-10.5d]}",
+    )
+    .unwrap()
+    .0;
+    let item = item_entity_from_nbt(&item_tag, 1, 0.0).unwrap();
+    assert_eq!(item.velocity, Vec3::new(0.0, -0.5, 0.0));
+    let item_tag = horizon_core::nbt::parse_snbt(
+        "{Pos:[0d,64d,0d],Item:{id:\"minecraft:stone\",count:1},Motion:[10d,0d,-10d]}",
+    )
+    .unwrap()
+    .0;
+    let item = item_entity_from_nbt(&item_tag, 1, 0.0).unwrap();
+    assert_eq!(
+        item.velocity,
+        Vec3::new(10.0, 0.0, -10.0),
+        "10 itself stays"
+    );
+
+    let tag = Tag::compound([
+        ("id", string("minecraft:arrow")),
+        ("Pos", doubles(&[0.0, 64.0, 0.0])),
+        ("Motion", doubles(&[20.0, -0.5, -10.5])),
+    ]);
+    let (arrow, _) = arrow_from_nbt(&tag, None, |_| None).unwrap();
+    assert_eq!(arrow.velocity, Vec3::new(0.0, -0.5, 0.0));
+}
+
 fn falling_decode_registry() -> BlockRegistry {
     let door = |facing: &str, open: &str| {
         Tag::compound([
@@ -3110,7 +3156,7 @@ fn a_stand_with_a_min_duration_effect_loads_and_drops_it_without_ticking() {
     let input = horizon_core::nbt::parse_snbt(r#"{id:"minecraft:armor_stand",Pos:[2.5d,200d,4.5d],active_effects:[{id:"minecraft:speed",duration:-2147483648,hidden_effect:{duration:-2147483648}}]}"#).unwrap().0;
     let mut stand = armor_stand_from_nbt(&input, 7).unwrap();
     assert_eq!(stand.effects[0].duration, i32::MIN);
-    stand.tick_effects();
+    stand.tick_effects(20.0);
     assert!(stand.effects.is_empty(), "the spent effect dropped");
     assert!(
         stand.effect_chains.is_empty(),

@@ -1798,7 +1798,7 @@ impl Game<'_> {
     /// `MobEffectInstance.tickServer` for a content mod's effect: its
     /// `shouldApplyEffectTickThisTick`, then its `applyEffectTick`, which
     /// may end it. Whether it stays.
-    fn mod_effect_tick(
+    pub(in crate::game) fn mod_effect_tick(
         &self,
         effect: mod_api::EffectKey,
         entity: Option<i32>,
@@ -5385,7 +5385,7 @@ mod arrow_contents {
             .default_state("minecraft:stone")
             .unwrap();
         game.world.set(0, 64, 0, stone).unwrap();
-        assert_eq!(rows.len(), 5, "all five arrow cases must execute");
+        assert_eq!(rows.len(), 7, "all seven arrow cases must execute");
         let mut results = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             let id = row["id"].clone();

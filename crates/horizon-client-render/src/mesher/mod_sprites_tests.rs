@@ -176,6 +176,7 @@ fn world_with(ctm: bool) -> World {
         &mut sprites,
         |_| false,
         |_, _| Some(u32::from(casing)),
+        |_| None,
     );
     assert_eq!(connected.is_empty(), !ctm);
     let ctm_tile = sprites
@@ -234,7 +235,7 @@ fn world_with(ctm: bool) -> World {
         full_faces: vec![0; 3],
         ao_info: lighting::AoInfo::build_table(&info),
         state_flags: StateFlags::build_table(&info),
-        info,
+        info: info.into(),
         visibility: FaceVisibility::empty(),
         water_still: 0,
         water_flow: 0,

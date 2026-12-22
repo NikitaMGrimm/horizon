@@ -22,7 +22,9 @@ use super::pack_timing::PassTiming;
 pub use super::SectionLists;
 pub use super::rt::scene::{RayScene, Traced, TracedEntities};
 pub use super::weather::Weather;
-use super::{Cull, EffectiveOutput, Frame, Frustum, Sides, facing_runs, frustum};
+use super::{
+    Cull, EffectiveOutput, Frame, Frustum, Quads, Sides, facing_runs, facing_runs_from, frustum,
+};
 
 /// What a world frame gives an external pipeline at its points: the frame's own values, and
 /// the display's from the renderer's one output snapshot (`EffectiveOutput`: whether HDR is on,
@@ -69,6 +71,24 @@ pub trait ExternalPipeline: Send + std::any::Any {
     }
     /// Every section is gone (a new world, a new dimension).
     fn world_cleared(&mut self) {}
+    /// Each block state's texel of the blocks around the camera its passes read
+    /// (`block_grid::word`), handed over once it runs.
+    fn set_block_words(&mut self, _words: super::block_grid::Words) {}
+    /// Whether its passes read the blocks around the camera: the game then hands over
+    /// `set_block_words` and feeds `feed_blocks` every world frame.
+    fn reads_blocks(&self) -> bool {
+        false
+    }
+    /// The world's blocks this frame, around the player's `camera`, with their revision (any
+    /// change to a block or to the loaded chunks moves it).
+    fn feed_blocks(
+        &mut self,
+        _queue: &wgpu::Queue,
+        _camera: glam::DVec3,
+        _chunks: &crate::chunk_map::ChunkMap,
+        _revision: (u64, u64),
+    ) {
+    }
     /// Forget what was kept from earlier frames: the next is drawn as a fresh pipeline's first.
     fn reset_history(&mut self) {}
     /// The window's drawable size changed.
@@ -693,12 +713,13 @@ pub(super) fn sort_shadow_sections(sections: &mut [super::resident::Visible], li
     sections.sort_unstable_by_key(|s| (s.distance, s.key));
 }
 
-/// The runs of a section's solid quads the shadow pass draws: every face within the unculled
-/// distance, or everywhere for `every_face`; else the quads that can face the light.
+/// The runs of a section's solid quads (`part`) the shadow pass draws: every face within the
+/// unculled distance, or everywhere for `every_face`; else the quads that can face the light.
 pub(super) fn shadow_runs(
     sides: &Sides,
     view: &ShadowView,
     origin: [f32; 3],
+    part: Quads,
     draw: impl FnMut(u32, u32),
 ) {
     let unculled = view.unculled.is_some_and(|d| {
@@ -706,5 +727,9 @@ pub(super) fn shadow_runs(
         o.x.abs().max(o.z.abs()) <= d + 8.0
     });
     let toward = (!unculled && !view.every_face).then_some(view.light * 1.0e5);
-    facing_runs(sides, toward, origin, draw);
+    if part == Quads::All {
+        facing_runs(sides, toward, origin, draw);
+    } else {
+        facing_runs_from(sides, toward, None, origin, part, draw);
+    }
 }

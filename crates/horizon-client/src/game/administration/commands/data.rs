@@ -777,6 +777,8 @@ impl Game<'_> {
                     new.join = slot.join;
                     new.vehicle = slot.vehicle;
                     new.fall_fly_ticks = slot.fall_fly_ticks;
+                    // Keep the live tick count (not saved), including the effect phase.
+                    new.age = slot.age;
                     // Entity.load on a live stand does not overwrite its current body yaw.
                     new.body_yaw = slot.body_yaw;
                     new.previous_body_yaw = slot.previous_body_yaw;
@@ -915,7 +917,7 @@ impl Game<'_> {
                     .ok_or_else(stale)?;
                 tnt.position = position;
                 tnt.previous = position;
-                tnt.velocity = entity_nbt::motion(&tag);
+                tnt.velocity = entity_nbt::loaded_motion(&tag);
                 tnt.rotation = entity_nbt::loaded_rotation_over(&tag, tnt.rotation);
                 tnt.fuse = super::super::persist::tnt_fuse(&tag);
                 tnt.on_ground = entity_nbt::flag(&tag, "OnGround");
@@ -1145,7 +1147,7 @@ impl Game<'_> {
                             p.position = pos;
                             p.previous = pos;
                         }
-                        p.velocity = entity_nbt::motion(&tag);
+                        p.velocity = entity_nbt::loaded_motion(&tag);
                         let [yaw, pitch] = entity_nbt::rotation(&tag);
                         p.yaw = yaw;
                         p.pitch = pitch;

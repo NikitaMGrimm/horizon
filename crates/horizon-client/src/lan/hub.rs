@@ -5,7 +5,7 @@
 //! turns what they send into events for the gameplay code. It runs on the
 //! game thread inside the tick, only when the world is open to the network.
 use super::{
-    Lan, NetEvent,
+    Lan, NetEvent, SystemLine,
     chunk_watch::{ChunkWatchKind, ChunkWatchLog},
     chunks::ChunkEncoder,
     data::SyncData,
@@ -2056,6 +2056,19 @@ impl Hub {
     /// `actor` (`sees_from` locally, `sees` across regions) in addition to `hears`. When `actor`
     /// is not hidden, identical to [`Self::system_message_to`].
     pub fn system_message_about(&self, actor: u128, content: Tag, hears: impl Fn(&str) -> bool) {
+        self.system_line_about(actor, None, content, hears);
+    }
+    /// [`Self::system_message_about`] for a `line` (a death or an advancement): a player who asked not to be sent
+    /// that line (`player_hide_messages`) is not sent it.
+    pub fn system_line_about(
+        &self,
+        actor: u128,
+        line: Option<SystemLine>,
+        content: Tag,
+        hears: impl Fn(&str) -> bool,
+    ) {
+        let kept =
+            |uuid: u128| uuid == actor || line.is_none_or(|l| !self.lan.shared.hides_line(uuid, l));
         if self.hidden.contains_key(&actor) {
             self.system_message_to_guests(
                 content,
@@ -2063,14 +2076,20 @@ impl Hub {
                     g.participates_online()
                         && (g.uuid == actor || self.sees_from(g, actor))
                         && hears(&g.name)
+                        && kept(g.uuid)
                 },
                 |e| {
                     (e.uuid == actor || self.sees(e.permission, actor))
                         && e.info.name.as_deref().is_some_and(&hears)
+                        && kept(e.uuid)
                 },
             );
         } else {
-            self.system_message_to(content, hears);
+            self.system_message_to_guests(
+                content,
+                |g| g.participates_online() && hears(&g.name) && kept(g.uuid),
+                |e| e.info.name.as_deref().is_some_and(&hears) && kept(e.uuid),
+            );
         }
     }
     /// `ServerPlayer.sendSystemMessage` to the guest with `uuid`, in any dimension.
@@ -2783,12 +2802,15 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.conn != conn && g.participates_online())
             {
-                if self.sees_from(g, uuid) {
+                if self.sees_from(g, uuid) && !self.lan.shared.hides_line(g.uuid, SystemLine::Join)
+                {
                     g.sender.send(joined.clone());
                 }
             }
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, uuid) {
+                if self.sees(e.permission, uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Join)
+                {
                     e.sender.send(joined.clone());
                 }
             }
@@ -2978,7 +3000,8 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.participates_online() && g.conn != conn)
             {
-                if self.sees_from(g, uuid) {
+                if self.sees_from(g, uuid) && !self.lan.shared.hides_line(g.uuid, SystemLine::Join)
+                {
                     g.sender.send(joined.clone());
                 }
             }
@@ -4193,7 +4216,10 @@ impl Hub {
             .collect();
         self.guests.update_all(|o| {
             o.tab_hidden.remove(&g.uuid);
-            if told.contains(&o.conn) && !g.quiet_leave {
+            if told.contains(&o.conn)
+                && !g.quiet_leave
+                && !self.lan.shared.hides_line(o.uuid, SystemLine::Leave)
+            {
                 o.sender.send(left.clone());
             }
         });
@@ -4201,7 +4227,9 @@ impl Hub {
         // is their own region's to handle.
         if !g.quiet_leave {
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, g.uuid) {
+                if self.sees(e.permission, g.uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Leave)
+                {
                     e.sender.send(left.clone());
                 }
             }
@@ -4251,12 +4279,17 @@ impl Hub {
             })
             .encode();
             self.guests.update_all(|o| {
-                if o.placed && !o.tab_hidden.remove(&uuid) {
+                if o.placed
+                    && !o.tab_hidden.remove(&uuid)
+                    && !self.lan.shared.hides_line(o.uuid, SystemLine::Leave)
+                {
                     o.sender.send(left.clone());
                 }
             });
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, uuid) {
+                if self.sees(e.permission, uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Leave)
+                {
                     e.sender.send(left.clone());
                 }
             }
@@ -4905,6 +4938,12 @@ impl Hub {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
+            ring.serve(g.conn);
+            // The columns not sent yet that the next batches need are looked for, unless the view
+            // filled this one.
+            let window = ring.window(if near.len() < budget { budget } else { 0 });
+            let looks = super::far::LOOKS.max(2 * window);
+            let mut pending = 0;
             // Walk from the first waiting column, including reads that could not join
             // the full queue. Reserve half the scan for advancing past stalled reads.
             // Offsets from the retry point keep both ranges disjoint across a wrap.
@@ -4917,11 +4956,15 @@ impl Hub {
             let revisit = if g.far_retry_deferred {
                 0
             } else {
-                forward.min(super::far::LOOKS / 2)
+                forward.min(looks / 2)
             };
             let mut next = 0;
-            for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
-                if left == 0 {
+            // Where the scan stood when the batch filled: the cursor goes no further for
+            // what is only read ahead.
+            let mut filled = (left == 0).then_some(0);
+            for offset in (0..revisit).chain(forward..len).take(looks) {
+                // A batch with quota left scans on whatever is waiting.
+                if left == 0 && pending >= window {
                     break;
                 }
                 if next < offset {
@@ -4933,6 +4976,7 @@ impl Hub {
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
                 }
+                ring.ahead = left == 0;
                 let column = match world.chunks.get(&(x, z)) {
                     // Far columns carry all their own saved light layers. They need no
                     // neighbour views, including at the edge of the level's loading buffer.
@@ -4940,9 +4984,10 @@ impl Hub {
                     // A protected resident column may still need light or a worker's
                     // filtered body. Keep its place just like a pending disk read.
                     Some(_) if rules.is_some() => {
-                        if len > super::far::LOOKS {
+                        if len > looks || window > 0 {
                             retry.get_or_insert(idx);
                         }
+                        pending += 1;
                         continue;
                     }
                     _ => match if let Some(rules) = &rules {
@@ -4953,20 +4998,30 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > super::far::LOOKS {
+                            if len > looks || window > 0 {
                                 retry.get_or_insert(idx);
                             }
+                            pending += 1;
                             continue;
                         }
                     },
                 };
+                if left == 0 {
+                    // Read ahead: it waits for the next batch, which starts here.
+                    retry.get_or_insert(idx);
+                    pending += 1;
+                    continue;
+                }
                 left -= 1;
+                if left == 0 {
+                    filled = Some(next);
+                }
                 far.push((idx, column));
             }
             if next < forward {
                 retry.get_or_insert((start + next) % len);
             }
-            cursor = (start + next.max(forward)) % len.max(1);
+            cursor = (start + filled.unwrap_or(next).max(forward)) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }
