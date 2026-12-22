@@ -36,6 +36,7 @@ use super::region_map::{Area, Claim, Kind, RegionId, Section, SectionMap};
 use super::region_profile::{SplitLaps, Step};
 use super::{Dim, Game, Mob, Resources};
 use horizon_client::Result;
+use horizon_client::streaming::Tenure;
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::position::ChunkPos;
@@ -754,25 +755,19 @@ impl SetShared {
     /// [`SectionMap::claim`] for a region that takes ground it was not lent. A section nobody owned may still be
     /// the server's in part: its chunks count as held by the server until its next [`Self::set_server_held`].
     pub(super) fn claim(&self, id: RegionId, section: Section, kind: Kind) -> Claim {
-        if self.map.owner(section).is_some() {
-            return self.map.claim(id, section, kind);
-        }
-        // Held over the claim, with the flag up first: whoever sees the new owner also sees that the server has
-        // not answered.
-        let mut held = self
-            .server_held
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.check_server_held.store(true, Ordering::Release);
-        let claim = self.map.claim(id, section, kind);
-        if claim == Claim::Held {
+        #[cfg(test)]
+        ownership_tests::meanwhile();
+        // Under the section's lock: whoever sees the new owner also sees that the server has not answered.
+        self.map.claim_with(id, section, kind, || {
+            let mut held = self
+                .server_held
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             held.claims += 1;
             let number = held.claims;
             held.unanswered.insert(section, number);
-        }
-        self.check_server_held
-            .store(!held.is_empty(), Ordering::Release);
-        claim
+            self.check_server_held.store(true, Ordering::Release);
+        })
     }
 
     /// Whether the server's game still holds chunk `(x, z)` of a region's section, or may hold it.
@@ -1456,17 +1451,20 @@ impl Game<'_> {
     pub(super) fn own_region_streaming(&mut self, link: &RegionLink) {
         let (shared, id) = (Arc::clone(&link.shared), link.id);
         let leaving = Arc::clone(&self.regions.leaving);
-        self.streaming.own = Some(Arc::new(move |x, z| {
-            shared
+        self.streaming.set_own(Some(Arc::new(move |x, z| {
+            let owner = shared
                 .map
                 .owner_of_chunk((x, z))
-                .is_some_and(|o| o.id == id)
-                && !shared.server_holds((x, z))
-                && !leaving
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .contains(&(x >> SECTION_SHIFT, z >> SECTION_SHIFT))
-        }));
+                .filter(|o| o.id == id)?;
+            Some(Tenure {
+                since: owner.since,
+                open: !shared.server_holds((x, z))
+                    && !leaving
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains(&(x >> SECTION_SHIFT, z >> SECTION_SHIFT)),
+            })
+        })));
         self.streaming.paused = false;
         self.streaming.remote = false;
     }
@@ -2237,7 +2235,10 @@ impl Game<'_> {
         // The server's own streamer keeps to what no resident region owns; a region's streamer loads, lights and
         // saves its own.
         let own = Arc::clone(&set.shared);
-        self.streaming.own = Some(Arc::new(move |x, z| own.server_owns((x, z))));
+        self.streaming.set_own(Some(Arc::new(move |x, z| {
+            let since = own.map.vacant_since((x, z))?;
+            Some(Tenure { since, open: true })
+        })));
         // The level as its regions read it at the start of their ticks.
         set.shared.set_forced(&self.streaming.forced);
         self.publish_global();
@@ -2593,7 +2594,7 @@ impl Game<'_> {
         self.route_region_chat(Some(&mut set));
         self.streaming.lent = None;
         // Everything is home: the server's streamer owns the level again, once the regions' chunks are in.
-        self.streaming.own = None;
+        self.streaming.set_own(None);
         // One still ticking is waited for (the watchdog's limit at most: one that hangs or failed is let go alone),
         // and the regions it split off are among the set.
         let until = std::time::Instant::now() + super::region_cell::hang_limit();
@@ -2847,14 +2848,17 @@ impl Game<'_> {
             })
         } else {
             let set = self.regions.resident.get(&self.dim);
-            if set.is_some_and(|set| set.shared.server_holds(key)) {
-                return false;
-            }
-            self.streaming
+            // The owner first: a region that claims the section between the two reads is only seen to hold it
+            // where its claim is seen to be unanswered too, and only this thread answers.
+            let taken = self
+                .streaming
                 .lent
                 .as_deref()
                 .is_some_and(|lent| lent.contains(&key))
-                || set.is_some_and(|set| !set.shared.server_owns(key))
+                || set.is_some_and(|set| !set.shared.server_owns(key));
+            #[cfg(test)]
+            ownership_tests::meanwhile();
+            taken && !set.is_some_and(|set| set.shared.server_holds(key))
         }
     }
 
@@ -4424,6 +4428,54 @@ fn is_chunk_owned_elsewhere(
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+    use horizon_core::nbt::Tag;
+
+    thread_local! {
+        static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Where another thread could get in between two steps of this one: runs what a test set for it.
+    pub(super) fn meanwhile() {
+        if let Some(other) = MEANWHILE.with(|m| m.borrow_mut().take()) {
+            other();
+        }
+    }
+
+    pub(super) fn set_meanwhile(other: impl FnOnce() + 'static) {
+        MEANWHILE.with(|m| *m.borrow_mut() = Some(Box::new(other)));
+    }
+
+    /// A section its owner gives up just as another region claims it is a vacant one, which the server may have
+    /// loaded a chunk of.
+    #[test]
+    fn a_section_released_while_another_region_claims_it_waits_for_the_server_too() {
+        let shared = Arc::new(SetShared::default());
+        assert_eq!(shared.claim(1, (0, 0), Kind::View), Claim::Held);
+        shared.set_server_held(std::iter::empty());
+        assert!(!shared.server_holds((1, 1)));
+        let other = Arc::clone(&shared);
+        set_meanwhile(move || other.map.release(1, (0, 0)));
+        assert_eq!(shared.claim(2, (0, 0), Kind::View), Claim::Held);
+        assert!(shared.server_holds((1, 1)), "the server has not answered");
+        shared.set_server_held(std::iter::empty());
+        assert!(!shared.server_holds((1, 1)));
+    }
+
+    /// Regions that claim while the server answers: whatever the server had said before a claim, the claimer
+    /// waits for the answer after it.
+    #[test]
+    fn no_claim_is_answered_by_what_the_server_said_before_it() {
+        let shared = Arc::new(SetShared::default());
+        // The answer that is being worked out as the claim comes: it looked at the chunks before.
+        let other = Arc::clone(&shared);
+        let chunks = [(1, 1)].into_iter().inspect(move |_| {
+            assert_eq!(other.claim(1, (0, 0), Kind::View), Claim::Held);
+        });
+        shared.set_server_held(chunks);
+        assert!(shared.server_holds((1, 1)) && shared.server_holds((2, 2)));
+        shared.set_server_held(std::iter::empty());
+        assert!(!shared.server_holds((1, 1)));
+    }
 
     /// A region that claims ground nobody owns reads no chunk of it before the server has said which it holds:
     /// the server may have loaded one since it last did.
@@ -4442,6 +4494,43 @@ mod ownership_tests {
         assert!(!shared.server_holds(free));
         shared.set_server_held(std::iter::empty());
         assert!(!shared.server_holds(held));
+    }
+
+    /// A region that claims a chunk's section just as the server unloads the chunk: its entities are saved with it.
+    #[test]
+    #[ignore = "daily"]
+    fn entities_of_a_chunk_claimed_while_it_unloads_are_saved_with_it() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let key = (0, 0);
+            let shared = Arc::new(SetShared::default());
+            let set = ResidentSet {
+                games: Vec::new(),
+                lent: Default::default(),
+                shared: Arc::clone(&shared),
+            };
+            game.regions.resident.insert(game.dim, set);
+            let pos = [5.5f64, 65.0, 5.5].map(|v| Tag::Double(v.to_bits()));
+            let stand = Tag::compound([
+                ("id", Tag::String("minecraft:armor_stand".into())),
+                ("UUID", Tag::IntArray(vec![26, 12, 22, 1])),
+                ("Pos", Tag::List(pos.into())),
+            ]);
+            game.world.queue_entity_nbt(key, vec![stand]);
+            game.spawn_loaded_entities();
+            assert_eq!(game.armor_stands.len(), 1);
+
+            set_meanwhile(move || {
+                assert_eq!(shared.claim(1, (0, 0), Kind::View), Claim::Held);
+            });
+            assert!(
+                !game.chunk_owned_by_other_region(key),
+                "the server has it, so it saves it"
+            );
+            let saved = game.entity_chunks(&[key].into_iter().collect(), true);
+            let records: usize = saved.iter().map(|(_, tags)| tags.len()).sum();
+            assert_eq!((records, game.armor_stands.len()), (1, 0));
+            game.regions.resident.clear();
+        });
     }
 
     /// `level_delete_chunks` skips chunks owned by any other resident region, held by the server,

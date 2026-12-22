@@ -2238,6 +2238,66 @@ fn entities_of_a_chunk_the_server_held_are_neither_doubled_nor_lost_when_a_regio
     });
 }
 
+/// The server's thread stands still for some seconds while a player walks, which it hands on to the player's region
+/// only later, and is teleported by their region onto ground nobody owned: no answer comes for the ground the
+/// region claims, so its chunks wait. The player neither falls nor is thrown out, and the chunks come once the
+/// server goes on.
+#[test]
+#[ignore = "daily"]
+fn a_player_on_claimed_ground_keeps_their_place_while_the_server_stands_still() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, y) = regions_apart(&mut resources, "region-stall", &["Alpha", "Bravo"]);
+        let bravo = &bots[1];
+        let lost = |b: &Bot| b.seen.lock().unwrap().left.clone();
+        let place = |game: &mut Game<'_>| {
+            in_region(game, "Bravo", |w| {
+                let host = w.lan.as_ref().unwrap();
+                let g = host.hub.guests.iter().find(|g| g.name == "Bravo").unwrap();
+                let at = g.position;
+                let chunk = (at[0].floor() as i32 >> 4, at[2].floor() as i32 >> 4);
+                (at, chunk, w.world.chunks.contains_key(&chunk))
+            })
+            .expect("Bravo in their region")
+        };
+        until(&mut game, "Bravo can walk", 120, |g| {
+            find(g, "Bravo").is_some_and(|b| b.moves) && place(g).2
+        });
+        let mut x = 4800.5;
+        // Nothing here ticks the server; the regions tick on their own threads.
+        for _ in 0..60 {
+            x += 1.0;
+            bravo.step_to(x, y, 5.5);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (at, _, loaded) = place(&mut game);
+        assert_eq!((at[1], loaded, lost(bravo)), (y, true, None));
+
+        let far = 5600.5;
+        let conn = guest_conn_in(&mut game, "Bravo");
+        in_region(&mut game, "Bravo", |w| {
+            w.teleport_to(Target::Guest(conn), [far, y, 5.5], None, true, false)
+        });
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(100));
+            let (at, _, loaded) = place(&mut game);
+            assert_eq!((at[1], lost(bravo)), (y, None));
+            assert!(!loaded || at[0] < far - 1.0, "no answer, no chunk");
+        }
+        let stalled = place(&mut game);
+        println!("teleported to {far}, 3 s later: {stalled:?}");
+
+        until(&mut game, "Bravo on loaded ground", 120, |g| {
+            find(g, "Bravo").is_some_and(|b| b.region.is_some()) && {
+                let (at, _, loaded) = place(g);
+                loaded && at == [far, y, 5.5]
+            }
+        });
+        ticks(&mut game, "Bravo stays there", 40);
+        assert_eq!((place(&mut game).0, lost(bravo)), ([far, y, 5.5], None));
+    });
+}
+
 /// The cell of the region that holds the player `name` (its game home a moment, then left for the next turn).
 fn cell_of(game: &mut Game<'_>, name: &str) -> Arc<super::region_cell::RegionCell> {
     let uid = region_of_player(game, name).expect("the player is in a region");
