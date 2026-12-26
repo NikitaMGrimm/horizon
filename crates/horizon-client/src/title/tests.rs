@@ -200,16 +200,14 @@ mod multiplayer_parent_navigation {
                 address: String::new(),
                 focus: 0,
                 packs: None,
-                save_failed: false,
-            },
+                },
             Screen::Edit {
                 index: Some(0),
                 name: String::new(),
                 address: String::new(),
                 focus: 0,
                 packs: None,
-                save_failed: false,
-            },
+                },
         ] {
             for escape in [false, true] {
                 let mut f = Fixture::new();
@@ -3368,7 +3366,6 @@ fn the_multiplayer_screens_have_their_own_ids() {
             address: String::new(),
             focus: 0,
             packs: None,
-            save_failed: false,
         }
         .id(),
         "add_server"
@@ -3380,7 +3377,6 @@ fn the_multiplayer_screens_have_their_own_ids() {
             address: String::new(),
             focus: 0,
             packs: None,
-            save_failed: false,
         }
         .id(),
         "edit_server"
