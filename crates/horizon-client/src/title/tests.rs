@@ -1796,7 +1796,6 @@ fn tab_walks_the_edit_server_screen_through_its_buttons() {
         address: "localhost".into(),
         focus: 0,
         packs: None,
-        save_failed: false,
     });
     let focus = |f: &Fixture| match &f.title.mode {
         Mode::Multiplayer(Screen::Edit { focus, .. }) => (*focus, f.title.focused_button),
@@ -1841,7 +1840,6 @@ fn server_fields_edit_at_their_cursor() {
         address: String::new(),
         focus: 1,
         packs: None,
-        save_failed: false,
     });
     f.title.type_text("localhost");
     for _ in 0..4 {
