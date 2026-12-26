@@ -517,6 +517,20 @@ impl Game<'_> {
             self.world.random.next_int_bound(n).unwrap_or(0)
         })
     }
+    /// ServerPlayer.adjustSpawnLocation for a server's new player. This stable
+    /// entry point is also consumed by the port ledger and native integrations.
+    pub(super) fn server_player_spawn(
+        &mut self,
+        spawn: [f64; 3],
+        state: &mut Option<PlayerSpawnFinder>,
+    ) -> std::result::Result<[f64; 3], (i32, i32)> {
+        let suggestion = state.as_ref().map_or_else(
+            || spawn.map(|v| v.floor() as i32),
+            |finder| finder.suggestion,
+        );
+        self.search_spawn(suggestion, state)
+            .map(|feet| [feet.x, feet.y, feet.z])
+    }
     /// The chunks of the 7x7 around `feet`'s chunk that are not there yet
     /// (neither resident nor lit): `PrepareSpawnTask.Preparing` loads that
     /// area (`addTicketAndLoadWithRadius(PLAYER_SPAWN, spawnChunk, 3)`) and
