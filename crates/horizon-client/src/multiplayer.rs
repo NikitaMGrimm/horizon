@@ -88,11 +88,11 @@ fn player_list(players: &serde_json::Value, online: i64) -> Vec<Text> {
     lines
 }
 type Pings = Arc<Mutex<HashMap<String, Ping>>>;
-/// A saved server being dragged: current row and where to put it back on failure.
+/// A saved server being dragged: where it is now, and whether it moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     row: usize,
-    origin: usize,
+    moved: bool,
 }
 /// Server icons by address as 64x64 RGBA (FaviconTexture), from servers.dat
 /// and then from each ping's favicon.
@@ -122,7 +122,6 @@ pub enum Screen {
         /// Server Resource Packs (`acceptTextures`): Enabled, Disabled, or
         /// none for Prompt.
         packs: Option<bool>,
-        save_failed: bool,
     },
     Direct {
         address: String,
@@ -508,13 +507,6 @@ fn update_servers(
     true
 }
 
-fn save_failure_message() -> String {
-    crate::lang::get_or(
-        "horizon.multiplayer.save_failed",
-        "Could not save the server list.",
-    )
-}
-
 /// Save the list after a move or delete, keeping the icons pings stored in
 /// servers.dat since it was loaded, and the Code of Conduct accepted on a server.
 fn save_servers(file: &Path, servers: &mut [ServerEntry]) -> bool {
@@ -888,7 +880,6 @@ impl Screen {
             address: String::new(),
             focus: 1,
             packs: None,
-            save_failed: false,
         }
     }
 
@@ -1173,23 +1164,14 @@ impl Screen {
             Self::List { .. } => {
                 ScreenInfo::new("multiplayer", get("multiplayer.title", "Play Multiplayer"))
             }
-            Self::Edit {
-                index, save_failed, ..
-            } => {
-                let title = if index.is_some() {
+            Self::Edit { index, .. } => ScreenInfo::new(
+                "multiplayer/edit",
+                if index.is_some() {
                     get("manageServer.edit.title", "Edit Server Info")
                 } else {
                     get("manageServer.add.title", "Add Server")
-                };
-                ScreenInfo::new(
-                    "multiplayer/edit",
-                    if *save_failed {
-                        join(&[&title, &save_failure_message()])
-                    } else {
-                        title
-                    },
-                )
-            }
+                },
+            ),
             Self::Direct { .. } => ScreenInfo::new(
                 "multiplayer/direct",
                 get("selectServer.direct", "Direct Connection"),
@@ -1623,17 +1605,8 @@ impl Screen {
                 name,
                 address,
                 focus,
-                save_failed,
                 ..
             } => {
-                if *save_failed {
-                    centered(
-                        batch,
-                        &save_failure_message(),
-                        quarter(h) + 99.0,
-                        rgba(255, 85, 85, 255),
-                    );
-                }
                 centered(
                     batch,
                     &if index.is_some() {
@@ -1904,7 +1877,6 @@ impl Screen {
                         address: s.ip,
                         focus: 0,
                         packs: s.accept_textures,
-                        save_failed: false,
                     }));
                 }
             }
@@ -2020,7 +1992,10 @@ impl Screen {
                     *selected = Some(index);
                     // The press that selects a saved server can drag it.
                     if let Some(Row::Server(k)) = row {
-                        *held = Some(Held { row: k, origin: k });
+                        *held = Some(Held {
+                            row: k,
+                            moved: false,
+                        });
                     }
                 }
             }
@@ -2038,12 +2013,11 @@ impl Screen {
                     name,
                     address,
                     packs,
-                    save_failed,
                     ..
                 },
                 Some(50),
             ) => {
-                *save_failed = !update_servers(&servers_file(saves), |mut list| {
+                let saved = update_servers(&servers_file(saves), |mut list| {
                     let mut entry = ServerEntry::new(name.trim(), address.trim());
                     entry.accept_textures = *packs;
                     match index.and_then(|i| list.shown.get_mut(i)) {
@@ -2067,7 +2041,7 @@ impl Screen {
                     }
                     list.save()
                 });
-                if !*save_failed {
+                if saved {
                     return Outcome::Open(Box::new(Self::list(saves)));
                 }
             }
@@ -2250,6 +2224,7 @@ impl Screen {
                 let server = servers.remove(held.row);
                 servers.insert(to, server);
                 held.row = to;
+                held.moved = true;
                 *selected = Some(to);
             }
         }
@@ -2261,18 +2236,12 @@ impl Screen {
             servers,
             scroll,
             held,
-            selected,
             ..
         } = self
         {
             scroll.release();
-            if let Some(h) = held.take()
-                && h.row != h.origin
-                && !save_servers(&servers_file(saves), servers)
-            {
-                let server = servers.remove(h.row);
-                servers.insert(h.origin, server);
-                *selected = Some(h.origin);
+            if held.take().is_some_and(|h| h.moved) {
+                save_servers(&servers_file(saves), servers);
             }
         }
     }
@@ -2761,7 +2730,6 @@ mod tests {
                 address: address.into(),
                 focus: 1,
                 packs: None,
-                save_failed: false,
             };
             assert_eq!(enabled(&edit, 50), Some(valid), "Done: {address}");
             let direct = Screen::Direct {
@@ -3420,7 +3388,6 @@ mod tests {
             address: "example.org".into(),
             focus: 1,
             packs: Some(false),
-            save_failed: false,
         };
         let submit = |screen: &mut Screen| {
             assert!(matches!(
@@ -3430,7 +3397,7 @@ mod tests {
             assert!(matches!(
                 screen,
                 Screen::Edit {
-                    index: Some(0), name, address, focus: 1, packs: Some(false), save_failed: true,
+                    index: Some(0), name, address, focus: 1, packs: Some(false),
                 } if name == "  My server " && address == "example.org"
             ));
         };
