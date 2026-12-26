@@ -1680,7 +1680,7 @@ struct Game<'a> {
     /// whether the feet are a returning player's saved place.
     pending_spawns: Vec<(
         u32,
-        Option<horizon_client::world_spawn::PlayerSpawnFinder>,
+        initial_spawn::JoinSpawn,
         Vec<horizon_client::lan::entity::EntityState>,
         [f64; 3],
         Option<String>,

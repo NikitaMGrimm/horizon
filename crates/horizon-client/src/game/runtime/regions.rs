@@ -2520,10 +2520,10 @@ impl Game<'_> {
             // A search the server's game started: it reads the finder's columns wherever they are, so each game
             // takes it as far as its own ground goes.
             for p in &mut self.pending_spawns {
-                if p.5.is_some() || p.1.is_none() {
+                if p.5.is_some() || p.1.chosen().is_some() {
                     continue;
                 }
-                match w.server_player_spawn(p.3, &mut p.1) {
+                match p.1.ready(w) {
                     Ok(feet) => p.5 = Some(feet),
                     Err(c) if owned(c) => w.regions.join_load.push(c),
                     Err(_) => {}

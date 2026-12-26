@@ -3805,8 +3805,8 @@ impl Game<'_> {
             // (`managedBlock`); the join waits with it, resuming from
             // `resume_pending_spawns` once the chunk is in.
             let feet = if self.dim == super::Dim::Overworld {
-                let mut state = None;
-                match self.server_player_spawn(spawn, &mut state) {
+                let mut state = super::initial_spawn::JoinSpawn::around(self, spawn);
+                match state.ready(self) {
                     Ok(feet) => {
                         // `PrepareSpawnTask` after the candidate: the 7x7
                         // around the spawn chunk loads and its entities are
@@ -3871,7 +3871,7 @@ impl Game<'_> {
                 );
                 self.pending_spawns.push((
                     conn,
-                    None,
+                    super::initial_spawn::JoinSpawn::Returning(feet),
                     entities.to_vec(),
                     spawn,
                     None,
@@ -4001,9 +4001,9 @@ impl Game<'_> {
             // A chosen place (a finished search, or a returning player's
             // saved one) is held until its 7x7 is lit; only an unchosen
             // search runs here.
-            let feet = match chosen {
+            let feet = match state.chosen() {
                 Some(feet) => feet,
-                None => match self.server_player_spawn(spawn, &mut state) {
+                None => match state.ready(self) {
                     Ok(feet) => feet,
                     Err(chunk) => {
                         self.spawn_wait.push((super::Dim::Overworld, chunk));

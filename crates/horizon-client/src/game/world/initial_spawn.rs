@@ -24,6 +24,36 @@ use horizon_world::{
     worldgen::terrain::TerrainBlockStates,
 };
 
+/// The owned state of a player join while its candidate or 7x7 area loads.
+pub(super) enum JoinSpawn {
+    Searching(PlayerSpawnFinder),
+    New([f64; 3]),
+    Returning([f64; 3]),
+}
+impl JoinSpawn {
+    pub(super) fn around(game: &mut Game<'_>, spawn: [f64; 3]) -> Self {
+        Self::Searching(game.spawn_finder(spawn.map(|v| v.floor() as i32)))
+    }
+    pub(super) fn chosen(&self) -> Option<[f64; 3]> {
+        match self {
+            Self::Searching(_) => None,
+            Self::New(feet) | Self::Returning(feet) => Some(*feet),
+        }
+    }
+    pub(super) fn ready(
+        &mut self,
+        game: &mut Game<'_>,
+    ) -> std::result::Result<[f64; 3], (i32, i32)> {
+        match self {
+            Self::Searching(finder) => {
+                let feet = game.search_spawn_columns(finder).map(|p| [p.x, p.y, p.z])?;
+                *self = Self::New(feet);
+                Ok(feet)
+            }
+            Self::New(feet) | Self::Returning(feet) => Ok(*feet),
+        }
+    }
+}
 /// The loaded world as the spawn searches query it.
 struct Columns<'a, 'r> {
     world: &'a World,
@@ -405,13 +435,22 @@ impl Game<'_> {
         let mut finder = state
             .take()
             .unwrap_or_else(|| self.spawn_finder(suggestion));
+        let result = self.search_spawn_columns(&mut finder);
+        if result.is_err() {
+            *state = Some(finder);
+        }
+        result
+    }
+
+    fn search_spawn_columns(
+        &mut self,
+        finder: &mut PlayerSpawnFinder,
+    ) -> std::result::Result<Vec3, (i32, i32)> {
         let suggestion = finder.suggestion;
         loop {
             let Some(candidate) = finder.next_candidate() else {
-                // Another game may have looked through the last columns (`serve_waiting_joins`).
                 let chunk = (suggestion[0] >> 4, suggestion[2] >> 4);
                 if !self.streaming.is_lit(chunk.0, chunk.1) {
-                    *state = Some(finder);
                     return Err(chunk);
                 }
                 return Ok(self.fixup_spawn_height(suggestion));
@@ -422,7 +461,6 @@ impl Game<'_> {
             };
             if !self.streaming.is_lit(x >> 4, z >> 4) {
                 finder.retry();
-                *state = Some(finder);
                 return Err((x >> 4, z >> 4));
             }
             match candidate {
@@ -478,24 +516,6 @@ impl Game<'_> {
         PlayerSpawnFinder::new(suggestion, radius, |n| {
             self.world.random.next_int_bound(n).unwrap_or(0)
         })
-    }
-    /// ServerPlayer.adjustSpawnLocation for a server's new player: where
-    /// PlayerSpawnFinder.findSpawn puts their feet around the world spawn
-    /// (`spawn`, the feet there), so that players new to a world don't all
-    /// stand in one spot. As in vanilla, each candidate's chunk is waited
-    /// for rather than passed over: `Err` is the chunk to load (kept in
-    /// `state`'s finder, retried by the caller), `Ok` the feet.
-    pub(super) fn server_player_spawn(
-        &mut self,
-        spawn: [f64; 3],
-        state: &mut Option<PlayerSpawnFinder>,
-    ) -> std::result::Result<[f64; 3], (i32, i32)> {
-        let suggestion = state.as_ref().map_or_else(
-            || spawn.map(|v| v.floor() as i32),
-            |finder| finder.suggestion,
-        );
-        self.search_spawn(suggestion, state)
-            .map(|feet| [feet.x, feet.y, feet.z])
     }
     /// The chunks of the 7x7 around `feet`'s chunk that are not there yet
     /// (neither resident nor lit): `PrepareSpawnTask.Preparing` loads that
@@ -740,7 +760,9 @@ mod preset_spawn_tests {
 
 #[cfg(test)]
 mod server_spawn_tests {
+    use super::JoinSpawn;
     use crate::game::native_guest_turn_tests::with_guests;
+    use horizon_client::world_spawn::PlayerSpawnFinder;
 
     /// `ServerPlayer.adjustSpawnLocation` waits for each candidate's chunk:
     /// a new guest whose spawn columns are unloaded is not placed (passed
@@ -790,6 +812,33 @@ mod server_spawn_tests {
             assert_eq!(guest.position[0], 1000.5);
             assert_eq!(guest.position[2], 1000.5);
         });
+    }
+
+    /// A pending join owns the random finder that selected its first column.
+    /// Re-running the wait before that chunk arrives must retry that column,
+    /// rather than drawing a new random walk and selecting another one.
+    #[test]
+    fn a_pending_join_keeps_its_first_random_candidate() {
+        let suggestion = [1000, 64, 1000];
+        let mut finder = PlayerSpawnFinder::new(suggestion, 10, |_| 137);
+        let first = finder.next_candidate();
+        assert!(matches!(
+            first,
+            Some(horizon_client::world_spawn::SpawnCandidate::Column(..))
+        ));
+
+        // This is the operation search_spawn_columns performs when the
+        // candidate's chunk is unlit. The finder stays owned by the join.
+        finder.retry();
+        let pending = JoinSpawn::Searching(finder);
+        let resumed = match pending {
+            JoinSpawn::Searching(mut finder) => finder.next_candidate(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            resumed, first,
+            "the first candidate was replaced while waiting"
+        );
     }
 
     /// `spawn_wait` is tagged by level: a pending Overworld spawn's wait
