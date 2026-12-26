@@ -201,10 +201,10 @@ impl Game<'_> {
             self.crafter_slot_clicked(*slot, *button, *input);
         }
         let split = self.split_click(ops);
-        let ops = ops.to_vec();
-        let done = self.menu_session(move |menu, env, to_menu| {
-            let mut clicks = Vec::new();
-            for &(slot, button, input) in &ops {
+        let done = self.menu_session(|menu, env, to_menu| {
+            // Validate the entire drag before applying its first click.
+            let mut clicks = Vec::with_capacity(ops.len());
+            for &(slot, button, input) in ops {
                 let menu_slot = match slot {
                     Some(g) => {
                         if g == 200 && input != Input::QuickMove {

@@ -88,11 +88,11 @@ fn player_list(players: &serde_json::Value, online: i64) -> Vec<Text> {
     lines
 }
 type Pings = Arc<Mutex<HashMap<String, Ping>>>;
-/// A saved server being dragged: where it is now, and whether it moved.
+/// A saved server being dragged: current row and where to put it back on failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     row: usize,
-    moved: bool,
+    origin: usize,
 }
 /// Server icons by address as 64x64 RGBA (FaviconTexture), from servers.dat
 /// and then from each ping's favicon.
@@ -122,6 +122,7 @@ pub enum Screen {
         /// Server Resource Packs (`acceptTextures`): Enabled, Disabled, or
         /// none for Prompt.
         packs: Option<bool>,
+        save_failed: bool,
     },
     Direct {
         address: String,
@@ -495,31 +496,64 @@ fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) 
             });
     }
 }
+fn update_servers(
+    file: &Path,
+    update: impl FnOnce(servers::ServerList<'_>) -> std::io::Result<()>,
+) -> bool {
+    let _guard = servers::lock();
+    if let Err(e) = servers::ServerList::load_for_update(file).and_then(update) {
+        log::warn!("could not save {}: {e}", file.display());
+        return false;
+    }
+    true
+}
+
+fn save_failure_message() -> String {
+    crate::lang::get_or(
+        "horizon.multiplayer.save_failed",
+        "Could not save the server list.",
+    )
+}
+
 /// Save the list after a move or delete, keeping the icons pings stored in
 /// servers.dat since it was loaded, and the Code of Conduct accepted on a server.
-fn save_servers(file: &Path, servers: &mut [ServerEntry]) {
-    let _guard = servers::lock();
-    let saved = servers::load(file);
-    for entry in servers.iter_mut() {
-        if let Some(s) = saved.iter().find(|s| s.ip == entry.ip) {
-            entry.icon = s.icon.clone();
-            entry.accepted_code_of_conduct = s.accepted_code_of_conduct;
+fn save_servers(file: &Path, servers: &mut [ServerEntry]) -> bool {
+    update_servers(file, |saved| {
+        for entry in servers.iter_mut() {
+            if let Some(s) = saved.shown.iter().find(|s| s.ip == entry.ip) {
+                entry.icon.clone_from(&s.icon);
+                entry.accepted_code_of_conduct = s.accepted_code_of_conduct;
+            }
         }
+        saved.save_shown(servers)
+    })
+}
+
+fn swap_servers(saves: &Path, servers: &mut [ServerEntry], from: usize, to: usize) -> bool {
+    servers.swap(from, to);
+    if save_servers(&servers_file(saves), servers) {
+        return true;
     }
-    let _ = servers::save(file, servers);
+    servers.swap(from, to);
+    false
 }
 /// Store `icon` on the entries for `address` (OnlineServerEntry.updateServerList).
 fn save_icon(file: &Path, address: &str, icon: Option<String>) {
-    let _guard = servers::lock();
-    let mut list = servers::load(file);
-    let mut changed = false;
-    for entry in list.iter_mut().filter(|e| e.ip == address) {
-        changed |= entry.icon != icon;
-        entry.icon = icon.clone();
-    }
-    if changed {
-        let _ = servers::save(file, &list);
-    }
+    update_servers(file, |mut list| {
+        let mut changed = false;
+        for entry in list
+            .shown
+            .iter_mut()
+            .filter(|e| e.ip == address && e.icon != icon)
+        {
+            entry.icon.clone_from(&icon);
+            changed = true;
+        }
+        if changed {
+            list.save()?;
+        }
+        Ok(())
+    });
 }
 
 /// `ServerList.saveSingleServer`, behind `handleServerData`: the joined
@@ -544,22 +578,18 @@ pub fn save_server_icon(
     };
     let icon = crate::lan::base64(png);
     let file = servers_file(saves);
-    let _guard = servers::lock();
-    let (mut shown, mut hidden) = servers::load_all(&file);
-    let matches = |entry: &ServerEntry| {
-        entry.ip == address && server_name.is_none_or(|name| entry.name == name)
-    };
-    let entry = match shown.iter_mut().find(|e| matches(e)) {
-        Some(entry) => entry,
-        None => match hidden.iter_mut().find(|e| matches(e)) {
-            Some(entry) => entry,
-            None => return,
-        },
-    };
-    if entry.icon.as_deref() != Some(icon.as_str()) {
-        entry.icon = Some(icon);
-        let _ = servers::save_all(&file, &shown, &hidden);
-    }
+    update_servers(&file, |mut list| {
+        if let Some(entry) =
+            list.shown.iter_mut().chain(&mut list.hidden).find(|entry| {
+                entry.ip == address && server_name.is_none_or(|name| entry.name == name)
+            })
+            && entry.icon.as_deref() != Some(icon.as_str())
+        {
+            entry.icon = Some(icon);
+            list.save()?;
+        }
+        Ok(())
+    });
 }
 
 /// The address, kind and saved name of list row `index`: saved servers, then
@@ -858,6 +888,7 @@ impl Screen {
             address: String::new(),
             focus: 1,
             packs: None,
+            save_failed: false,
         }
     }
 
@@ -1142,14 +1173,23 @@ impl Screen {
             Self::List { .. } => {
                 ScreenInfo::new("multiplayer", get("multiplayer.title", "Play Multiplayer"))
             }
-            Self::Edit { index, .. } => ScreenInfo::new(
-                "multiplayer/edit",
-                if index.is_some() {
+            Self::Edit {
+                index, save_failed, ..
+            } => {
+                let title = if index.is_some() {
                     get("manageServer.edit.title", "Edit Server Info")
                 } else {
                     get("manageServer.add.title", "Add Server")
-                },
-            ),
+                };
+                ScreenInfo::new(
+                    "multiplayer/edit",
+                    if *save_failed {
+                        join(&[&title, &save_failure_message()])
+                    } else {
+                        title
+                    },
+                )
+            }
             Self::Direct { .. } => ScreenInfo::new(
                 "multiplayer/direct",
                 get("selectServer.direct", "Direct Connection"),
@@ -1583,8 +1623,17 @@ impl Screen {
                 name,
                 address,
                 focus,
+                save_failed,
                 ..
             } => {
+                if *save_failed {
+                    centered(
+                        batch,
+                        &save_failure_message(),
+                        quarter(h) + 99.0,
+                        rgba(255, 85, 85, 255),
+                    );
+                }
                 centered(
                     batch,
                     &if index.is_some() {
@@ -1795,9 +1844,7 @@ impl Screen {
             return false;
         };
         let to = if down { k + 1 } else { k.wrapping_sub(1) };
-        if to < servers.len() {
-            servers.swap(k, to);
-            save_servers(&servers_file(saves), servers);
+        if to < servers.len() && swap_servers(saves, servers, k, to) {
             *selected = Some(to);
         }
         true
@@ -1857,6 +1904,7 @@ impl Screen {
                         address: s.ip,
                         focus: 0,
                         packs: s.accept_textures,
+                        save_failed: false,
                     }));
                 }
             }
@@ -1887,11 +1935,15 @@ impl Screen {
                     && let Self::List {
                         servers, selected, ..
                     } = &mut list
-                    && let Some(i) = selected.take()
+                    && let Some(i) = *selected
                     && i < servers.len()
                 {
-                    servers.remove(i);
-                    save_servers(&servers_file(saves), servers);
+                    let removed = servers.remove(i);
+                    if save_servers(&servers_file(saves), servers) {
+                        *selected = None;
+                    } else {
+                        servers.insert(i, removed);
+                    }
                 }
                 return Outcome::Open(Box::new(list));
             }
@@ -1938,9 +1990,9 @@ impl Screen {
                         None
                     };
                     if let Some(to) = to {
-                        servers.swap(k, to);
-                        save_servers(&servers_file(saves), servers);
-                        *selected = Some(to);
+                        if swap_servers(saves, servers, k, to) {
+                            *selected = Some(to);
+                        }
                         return Outcome::None;
                     }
                 }
@@ -1968,10 +2020,7 @@ impl Screen {
                     *selected = Some(index);
                     // The press that selects a saved server can drag it.
                     if let Some(Row::Server(k)) = row {
-                        *held = Some(Held {
-                            row: k,
-                            moved: false,
-                        });
+                        *held = Some(Held { row: k, origin: k });
                     }
                 }
             }
@@ -1989,37 +2038,38 @@ impl Screen {
                     name,
                     address,
                     packs,
+                    save_failed,
                     ..
                 },
                 Some(50),
             ) => {
-                // Held through the save: a ping storing an icon meanwhile would undo the edit.
-                let guard = servers::lock();
-                let (mut list, mut hidden) = servers::load_all(&servers_file(saves));
-                let mut entry = ServerEntry::new(name.trim(), address.trim());
-                entry.accept_textures = *packs;
-                match index.and_then(|i| list.get_mut(i)) {
-                    Some(e) => {
-                        e.name = entry.name;
-                        e.ip = entry.ip;
-                        e.accept_textures = entry.accept_textures;
-                    }
-                    // addServerCallback: ServerList.unhide brings back a hidden entry
-                    // for the address, given the new name and icon
-                    // (copyNameIconFrom); it keeps its other settings.
-                    None => match hidden.iter().position(|h| h.ip == entry.ip) {
-                        Some(h) => {
-                            let mut e = hidden.remove(h);
+                *save_failed = !update_servers(&servers_file(saves), |mut list| {
+                    let mut entry = ServerEntry::new(name.trim(), address.trim());
+                    entry.accept_textures = *packs;
+                    match index.and_then(|i| list.shown.get_mut(i)) {
+                        Some(e) => {
                             e.name = entry.name;
-                            e.icon = entry.icon;
-                            list.push(e);
+                            e.ip = entry.ip;
+                            e.accept_textures = entry.accept_textures;
                         }
-                        None => list.push(entry),
-                    },
+                        // addServerCallback: ServerList.unhide brings back a hidden entry
+                        // for the address, given the new name and icon
+                        // (copyNameIconFrom); it keeps its other settings.
+                        None => match list.hidden.iter().position(|h| h.ip == entry.ip) {
+                            Some(h) => {
+                                let mut e = list.hidden.remove(h);
+                                e.name = entry.name;
+                                e.icon = entry.icon;
+                                list.shown.push(e);
+                            }
+                            None => list.shown.push(entry),
+                        },
+                    }
+                    list.save()
+                });
+                if !*save_failed {
+                    return Outcome::Open(Box::new(Self::list(saves)));
                 }
-                let _ = servers::save_all(&servers_file(saves), &list, &hidden);
-                drop(guard);
-                return Outcome::Open(Box::new(Self::list(saves)));
             }
             (
                 Self::Friend {
@@ -2130,9 +2180,9 @@ impl Screen {
             Some(k) if shift => {
                 // A LAN game has no place to move to.
                 let to = if up { k.checked_sub(1) } else { Some(k + 1) };
-                if let Some(to) = to.filter(|&to| k < servers.len() && to < servers.len()) {
-                    servers.swap(k, to);
-                    save_servers(&servers_file(saves), servers);
+                if let Some(to) = to.filter(|&to| k < servers.len() && to < servers.len())
+                    && swap_servers(saves, servers, k, to)
+                {
                     Some(to)
                 } else {
                     Some(k)
@@ -2199,10 +2249,7 @@ impl Screen {
             {
                 let server = servers.remove(held.row);
                 servers.insert(to, server);
-                *held = Held {
-                    row: to,
-                    moved: true,
-                };
+                held.row = to;
                 *selected = Some(to);
             }
         }
@@ -2214,12 +2261,18 @@ impl Screen {
             servers,
             scroll,
             held,
+            selected,
             ..
         } = self
         {
             scroll.release();
-            if held.take().is_some_and(|h| h.moved) {
-                save_servers(&servers_file(saves), servers);
+            if let Some(h) = held.take()
+                && h.row != h.origin
+                && !save_servers(&servers_file(saves), servers)
+            {
+                let server = servers.remove(h.row);
+                servers.insert(h.origin, server);
+                *selected = Some(h.origin);
             }
         }
     }
@@ -2408,15 +2461,18 @@ pub fn remember_direct_join(saves: &Path, address: &str) {
         return;
     }
     let file = servers_file(saves);
-    let _guard = servers::lock();
-    let (shown, hidden) = servers::load_all(&file);
-    if shown.iter().chain(&hidden).any(|s| s.ip == address) {
-        return;
-    }
-    let name = crate::lang::get_or("selectServer.defaultName", "Minecraft Server");
-    if let Err(e) = servers::add_hidden(&file, ServerEntry::new(&name, address)) {
-        log::warn!("could not save {}: {e}", file.display());
-    }
+    update_servers(&file, |list| {
+        if list
+            .shown
+            .iter()
+            .chain(&list.hidden)
+            .any(|s| s.ip == address)
+        {
+            return Ok(());
+        }
+        let name = crate::lang::get_or("selectServer.defaultName", "Minecraft Server");
+        list.add_hidden(ServerEntry::new(&name, address))
+    });
 }
 
 /// Direct Connection's address; a full invite code pasted there joins the
@@ -2705,6 +2761,7 @@ mod tests {
                 address: address.into(),
                 focus: 1,
                 packs: None,
+                save_failed: false,
             };
             assert_eq!(enabled(&edit, 50), Some(valid), "Done: {address}");
             let direct = Screen::Direct {
@@ -3350,6 +3407,40 @@ mod tests {
         );
         assert_eq!(names(), ["Keep"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_list_failures_keep_the_edit_and_direct_joins_leave_corruption_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("player/saves");
+        let file = dir.path().join("player/servers.dat");
+        let mut screen = Screen::Edit {
+            index: Some(0),
+            name: "  My server ".into(),
+            address: "example.org".into(),
+            focus: 1,
+            packs: Some(false),
+            save_failed: false,
+        };
+        let submit = |screen: &mut Screen| {
+            assert!(matches!(
+                screen.click(Some(50), 0.0, 0.0, (427.0, 240.0), &saves),
+                Outcome::None
+            ));
+            assert!(matches!(
+                screen,
+                Screen::Edit {
+                    index: Some(0), name, address, focus: 1, packs: Some(false), save_failed: true,
+                } if name == "  My server " && address == "example.org"
+            ));
+        };
+        // Missing parent: the read sees a new list but writing it fails.
+        submit(&mut screen);
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(&file, b"not nbt").unwrap();
+        submit(&mut screen);
+        remember_direct_join(&saves, "example.org");
+        assert_eq!(std::fs::read(file).unwrap(), b"not nbt");
     }
 
     #[test]
