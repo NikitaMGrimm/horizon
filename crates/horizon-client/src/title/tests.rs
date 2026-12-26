@@ -200,14 +200,14 @@ mod multiplayer_parent_navigation {
                 address: String::new(),
                 focus: 0,
                 packs: None,
-                },
+            },
             Screen::Edit {
                 index: Some(0),
                 name: String::new(),
                 address: String::new(),
                 focus: 0,
                 packs: None,
-                },
+            },
         ] {
             for escape in [false, true] {
                 let mut f = Fixture::new();
