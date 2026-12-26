@@ -479,8 +479,8 @@ impl Game<'_> {
     /// player who has no position yet. None while a candidate's chunk loads.
     pub(super) fn find_player_spawn(&mut self, suggestion: [i32; 3]) -> Result<Option<Vec3>> {
         let mut state = self.player_spawn.take();
-        match self.search_spawn(suggestion, &mut state) {
-            Ok(feet) => Ok(Some(feet)),
+        match self.server_player_spawn(suggestion.map(f64::from), &mut state) {
+            Ok([x, y, z]) => Ok(Some(Vec3::new(x, y, z))),
             Err(chunk) => {
                 self.streaming.center = chunk;
                 self.player_spawn = state;
